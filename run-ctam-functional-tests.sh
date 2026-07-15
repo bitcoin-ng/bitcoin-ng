@@ -1,4 +1,8 @@
 #!/bin/bash
+# Builds bitcoind and bitcoin-cli, then runs the Python CTAM mining-flow test
+# against real daemon processes. Use this script for end-to-end integration
+# testing. It configures a missing build directory and forwards command-line
+# arguments to the functional test; environment variables below override defaults.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

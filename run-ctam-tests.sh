@@ -1,4 +1,8 @@
 #!/bin/bash
+# Builds the C++ test_bitcoin binary and runs the focused CTAM test suites:
+# mocked miner tests and live CTAM REST client tests (enabled with -ctam=1).
+# Use this script for fast component-level CTAM testing. The configured build
+# directory must already exist; environment variables below override defaults.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

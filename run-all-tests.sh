@@ -138,5 +138,5 @@ for build_dir in $TEST_BUILD_DIRS; do
 	run_ctest_dir "$build_dir"
 done
 
-#run_functional_tests
+run_functional_tests
 #run_ctam_functional_tests
