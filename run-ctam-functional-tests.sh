@@ -3,11 +3,13 @@
 # against real daemon processes. Use this script for end-to-end integration
 # testing. It configures a missing build directory and forwards command-line
 # arguments to the functional test; environment variables below override defaults.
+#
+# Note: make sure to run ctam server before running the live CTAM REST client tests.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BNG_REPO_DIR="${BNG_REPO_DIR:-$SCRIPT_DIR}"
-BUILD_DIR_NAME="${BUILD_DIR_NAME:-build_ctam_functional_test}"
+BUILD_DIR_NAME="${BUILD_DIR_NAME:-build_all_test}"
 BUILD_DIR="${BUILD_DIR:-$BNG_REPO_DIR/$BUILD_DIR_NAME}"
 BUILD_TARGETS="${BUILD_TARGETS:-bitcoind bitcoin-cli}"
 BUILD_JOBS="${BUILD_JOBS:-4}"

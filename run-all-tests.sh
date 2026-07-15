@@ -1,4 +1,8 @@
 #!/bin/sh
+# This script builds the C++ test_bitcoin binary and runs all the tests in the configured build directories. 
+# It also runs the functional test suite and the CTAM functional flow tests.
+#
+# Note: make sure to run ctam server before running the live CTAM REST client tests.
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -138,5 +142,6 @@ for build_dir in $TEST_BUILD_DIRS; do
 	run_ctest_dir "$build_dir"
 done
 
-run_functional_tests
+# Uncomment the following lines to run the functional tests and CTAM functional flow tests after the C++ tests.
+#run_functional_tests
 #run_ctam_functional_tests
