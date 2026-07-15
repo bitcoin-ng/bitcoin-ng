@@ -9,6 +9,8 @@ differently or unnecessary. None of that is planned work anymore.
 difficulty values adjustable, alternating weekly** — energy difficulty (`nBits`) adjusts on one
 week, memory difficulty (`nMajorWorkCtxSize`) on the other. Biweekly adjustment per difficulty.
 The concept is summarized in [energy-vs-mem.md](energy-vs-mem.md).
+The consensus ownership and validation order are specified in
+[`ContextualCheckBlockHeader.md`](ContextualCheckBlockHeader.md).
 
 ---
 

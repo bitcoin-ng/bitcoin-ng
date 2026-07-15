@@ -3,6 +3,13 @@
 **Status**: accepted
 **Created**: 2026-03-23
 
+Companion notes:
+
+- [`ContextualCheckBlockHeader.md`](ContextualCheckBlockHeader.md) defines the contextual difficulty checks, branch behavior, and the boundary between difficulty validation and CTAM proof validation.
+- [`energy-vs-mem.md`](energy-vs-mem.md) explains the two difficulty dimensions.
+- [`plan.md`](plan.md) records the implementation plan against the current GIP-0004 code.
+- [`test.md`](test.md) specifies adjustment and validation coverage.
+
 ## Abstract
 This GIP proposes an alternating mining schedule with two independently tracked difficulty lanes: an "energy" lane that preserves the inherited Bitcoin Core SHA256d proof-of-work rules, and a new memory-hard lane that uses CTAM-style context retention as the scarce resource. Odd-numbered weeks use the energy lane, even-numbered weeks use the memory lane, and the block header is extended to carry both compact targets so every block commits to both difficulty states.
 

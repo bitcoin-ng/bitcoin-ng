@@ -15,6 +15,7 @@ For individual proposals see [`doc/bng/gip/`](gip/).
 | [GIP-0006](gip/drafted/GIP-0006-pre-genesis-checks/README.md) | Pre-Genesis Checks | 📝 Drafted |
 | [GIP-0007](gip/drafted/GIP-0007-post-genesis-followups/TODO) | Post-Genesis Follow-Ups | 📝 Drafted |
 | [GIP-0008](gip/drafted/GIP-0008-bng-public-test-network/README.md) | BNG Public Test Network (bngsignet) | 📝 Drafted |
+| [GIP-0009](gip/drafted/GIP-0009-history-mmr-root/README.md) | History MMR Root Commitment | 📝 Drafted |
 
 ## Dependency & Phase Diagram
 
@@ -93,4 +94,3 @@ flowchart TD
 | GIP-0005 | Final opcode byte assignments (collision audit required) |
 | GIP-0006 | Final mainnet launch timestamp; confirmed production DNS seed operators |
 | GIP-0007 | Which block height/hash should become the first stable `nMinimumChainWork` / `defaultAssumeValid` checkpoint |
-
