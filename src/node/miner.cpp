@@ -180,7 +180,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     UpdateTime(pblock, chainparams.GetConsensus(), pindexPrev);
     pblock->nBits          = GetNextWorkRequired(pindexPrev, pblock, chainparams.GetConsensus());
     pblock->nNonce         = 0;
-    pblock->nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT;
+    pblock->nMajorWorkCtxSize = GetNextCtamMajor(pindexPrev, chainparams.GetConsensus());
     pblock->nMinorWorkRounds = BNG_MINOR_WORK_ROUNDS_FIXED;
 
     if (m_options.test_block_validity) {

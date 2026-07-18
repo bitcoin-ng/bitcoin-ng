@@ -13,7 +13,9 @@
 
 #include <boost/multiprecision/cpp_int.hpp>
 
+#include <algorithm>
 #include <iterator>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -47,10 +49,29 @@ arith_uint256 MulDiv(const arith_uint256& value, uint32_t mul, uint32_t div)
 }
 } // namespace
 
+DualPowAdjustment GetDualPowAdjustment(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    assert(pindexPrev != nullptr);
+    assert(params.dual_pow_week_seconds > 0);
+
+    const int64_t parent_mtp{pindexPrev->GetMedianTimePast()};
+    // Before the configured epoch, retain week-one (energy) semantics. This
+    // also makes the rule well-defined for synthetic chains used by tests.
+    const int64_t week_index{parent_mtp <= params.dual_pow_epoch ? 0 :
+        (parent_mtp - params.dual_pow_epoch) / params.dual_pow_week_seconds};
+    return week_index % 2 == 0 ? DualPowAdjustment::ENERGY : DualPowAdjustment::MEMORY;
+}
+
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params& params)
 {
     assert(pindexLast != nullptr);
     unsigned int nProofOfWorkLimit = UintToArith256(params.powLimit).GetCompact();
+
+    // GIP-0003 freezes energy difficulty throughout memory-adjustment weeks,
+    // including networks that otherwise permit temporary minimum-difficulty blocks.
+    if (GetDualPowAdjustment(pindexLast, params) != DualPowAdjustment::ENERGY) {
+        return pindexLast->nBits;
+    }
 
     // Only change once per difficulty adjustment interval
     if ((pindexLast->nHeight+1) % params.DifficultyAdjustmentInterval() != 0)
@@ -81,6 +102,38 @@ unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHead
     assert(pindexFirst);
 
     return CalculateNextWorkRequired(pindexLast, pindexFirst->GetBlockTime(), params);
+}
+
+uint16_t GetNextCtamMajor(const CBlockIndex* pindexPrev, const Consensus::Params& params)
+{
+    assert(pindexPrev != nullptr);
+
+    const uint16_t previous{std::max<uint16_t>(pindexPrev->nMajorWorkCtxSize, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
+    if ((pindexPrev->nHeight + 1) % params.DifficultyAdjustmentInterval() != 0 ||
+        params.fPowNoRetargeting ||
+        GetDualPowAdjustment(pindexPrev, params) != DualPowAdjustment::MEMORY) {
+        return previous;
+    }
+
+    const int first_height{pindexPrev->nHeight - static_cast<int>(params.DifficultyAdjustmentInterval() - 1)};
+    assert(first_height >= 0);
+    const CBlockIndex* pindexFirst{pindexPrev->GetAncestor(first_height)};
+    assert(pindexFirst != nullptr);
+
+    int64_t actual_timespan{pindexPrev->GetBlockTime() - pindexFirst->GetBlockTime()};
+    actual_timespan = std::clamp(actual_timespan, params.nPowTargetTimespan / 4, params.nPowTargetTimespan * 4);
+
+    // Context size is a base-2 exponent. Quantize the clamped timespan ratio
+    // into whole exponent steps without floating-point consensus arithmetic.
+    int delta{0};
+    if (actual_timespan <= params.nPowTargetTimespan / 4) delta = 2;
+    else if (actual_timespan <= params.nPowTargetTimespan / 2) delta = 1;
+    else if (actual_timespan >= params.nPowTargetTimespan * 4) delta = -2;
+    else if (actual_timespan >= params.nPowTargetTimespan * 2) delta = -1;
+
+    const int adjusted{std::clamp<int>(static_cast<int>(previous) + delta,
+        BNG_MAJOR_WORK_CTX_SIZE_DEFAULT, std::numeric_limits<uint16_t>::max())};
+    return static_cast<uint16_t>(adjusted);
 }
 
 unsigned int CalculateNextWorkRequired(const CBlockIndex* pindexLast, int64_t nFirstBlockTime, const Consensus::Params& params)

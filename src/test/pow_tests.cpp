@@ -28,7 +28,7 @@ BOOST_AUTO_TEST_CASE(get_next_work)
     // CalculateNextWorkRequired(); redoing the calculation here would be just
     // reimplementing the same code that is written in pow.cpp. Rather than
     // copy that code, we just hardcode the expected result.
-    unsigned int expected_nbits = 0x1d00d86aU;
+    unsigned int expected_nbits = 0x1d01b0d4U;
     BOOST_CHECK_EQUAL(CalculateNextWorkRequired(&pindexLast, nLastRetargetTime, chainParams->GetConsensus()), expected_nbits);
     BOOST_CHECK(PermittedDifficultyTransition(chainParams->GetConsensus(), pindexLast.nHeight+1, pindexLast.nBits, expected_nbits));
 }
@@ -52,10 +52,11 @@ BOOST_AUTO_TEST_CASE(get_next_work_pow_limit)
 BOOST_AUTO_TEST_CASE(get_next_work_lower_limit_actual)
 {
     const auto chainParams = CreateChainParams(*m_node.args, ChainType::MAIN);
-    int64_t nLastRetargetTime = 1279008237; // Block #66528
+    int64_t nLastRetargetTime;
     CBlockIndex pindexLast;
     pindexLast.nHeight = 68543;
     pindexLast.nTime = 1279297671;  // Block #68543
+    nLastRetargetTime = pindexLast.nTime - chainParams->GetConsensus().nPowTargetTimespan / 8;
     pindexLast.nBits = 0x1c05a3f4;
     unsigned int expected_nbits = 0x1c0168fdU;
     BOOST_CHECK_EQUAL(CalculateNextWorkRequired(&pindexLast, nLastRetargetTime, chainParams->GetConsensus()), expected_nbits);
@@ -80,6 +81,65 @@ BOOST_AUTO_TEST_CASE(get_next_work_upper_limit_actual)
     // Test that increasing nbits further would not be a PermittedDifficultyTransition.
     unsigned int invalid_nbits = expected_nbits+1;
     BOOST_CHECK(!PermittedDifficultyTransition(chainParams->GetConsensus(), pindexLast.nHeight+1, pindexLast.nBits, invalid_nbits));
+}
+
+namespace {
+std::vector<CBlockIndex> MakeRetargetChain(const Consensus::Params& consensus, uint32_t spacing, uint16_t major)
+{
+    std::vector<CBlockIndex> blocks(consensus.DifficultyAdjustmentInterval());
+    for (size_t i{0}; i < blocks.size(); ++i) {
+        blocks[i].pprev = i == 0 ? nullptr : &blocks[i - 1];
+        blocks[i].nHeight = i;
+        blocks[i].nTime = i * spacing;
+        blocks[i].nBits = 0x207fffff;
+        blocks[i].nMajorWorkCtxSize = major;
+        blocks[i].BuildSkip();
+    }
+    return blocks;
+}
+} // namespace
+
+BOOST_AUTO_TEST_CASE(dual_pow_week_parity_uses_parent_mtp)
+{
+    auto consensus{CreateChainParams(*m_node.args, ChainType::REGTEST)->GetConsensus()};
+    auto blocks{MakeRetargetChain(consensus, consensus.nPowTargetSpacing, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
+    const CBlockIndex* parent{&blocks.back()};
+
+    consensus.dual_pow_epoch = parent->GetMedianTimePast();
+    BOOST_CHECK(GetDualPowAdjustment(parent, consensus) == DualPowAdjustment::ENERGY);
+    consensus.dual_pow_epoch -= consensus.dual_pow_week_seconds;
+    BOOST_CHECK(GetDualPowAdjustment(parent, consensus) == DualPowAdjustment::MEMORY);
+}
+
+BOOST_AUTO_TEST_CASE(ctam_major_retarget_clamp_and_floor)
+{
+    auto consensus{CreateChainParams(*m_node.args, ChainType::REGTEST)->GetConsensus()};
+
+    auto fast{MakeRetargetChain(consensus, consensus.nPowTargetSpacing / 8, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
+    consensus.dual_pow_epoch = fast.back().GetMedianTimePast() - consensus.dual_pow_week_seconds;
+    BOOST_CHECK_EQUAL(GetNextCtamMajor(&fast.back(), consensus), BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 2);
+
+    auto slow{MakeRetargetChain(consensus, consensus.nPowTargetSpacing * 8, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 2)};
+    consensus.dual_pow_epoch = slow.back().GetMedianTimePast() - consensus.dual_pow_week_seconds;
+    BOOST_CHECK_EQUAL(GetNextCtamMajor(&slow.back(), consensus), BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
+
+    for (auto& block : slow) block.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT;
+    BOOST_CHECK_EQUAL(GetNextCtamMajor(&slow.back(), consensus), BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
+}
+
+BOOST_AUTO_TEST_CASE(dual_pow_carries_inactive_difficulty)
+{
+    auto consensus{CreateChainParams(*m_node.args, ChainType::REGTEST)->GetConsensus()};
+    auto blocks{MakeRetargetChain(consensus, consensus.nPowTargetSpacing / 8, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
+    const CBlockIndex* parent{&blocks.back()};
+
+    consensus.dual_pow_epoch = parent->GetMedianTimePast(); // energy week
+    BOOST_CHECK_EQUAL(GetNextCtamMajor(parent, consensus), parent->nMajorWorkCtxSize);
+
+    consensus.dual_pow_epoch -= consensus.dual_pow_week_seconds; // memory week
+    CBlockHeader candidate;
+    candidate.nTime = parent->nTime + consensus.nPowTargetSpacing;
+    BOOST_CHECK_EQUAL(GetNextWorkRequired(parent, &candidate, consensus), parent->nBits);
 }
 
 BOOST_AUTO_TEST_CASE(CheckProofOfWork_test_negative_target)

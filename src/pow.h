@@ -15,6 +15,11 @@ class CBlockIndex;
 class uint256;
 class arith_uint256;
 
+enum class DualPowAdjustment {
+    ENERGY,
+    MEMORY,
+};
+
 /**
  * Convert nBits value to target.
  *
@@ -28,6 +33,12 @@ std::optional<arith_uint256> DeriveTarget(unsigned int nBits, const uint256 pow_
 
 unsigned int GetNextWorkRequired(const CBlockIndex* pindexLast, const CBlockHeader *pblock, const Consensus::Params&);
 unsigned int CalculateNextWorkRequired(const CBlockIndex* pindexLast, int64_t nFirstBlockTime, const Consensus::Params&);
+
+/** Return the difficulty dimension scheduled using the parent block's median time past. */
+DualPowAdjustment GetDualPowAdjustment(const CBlockIndex* pindexPrev, const Consensus::Params&);
+
+/** Return the required CTAM major context-size exponent for the next block. */
+uint16_t GetNextCtamMajor(const CBlockIndex* pindexPrev, const Consensus::Params&);
 
 /** Check whether a block hash satisfies the proof-of-work requirement specified by nBits */
 bool CheckProofOfWork(uint256 hash, unsigned int nBits, const Consensus::Params&);

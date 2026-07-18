@@ -150,8 +150,10 @@ public:
         // BNG genesis uses nBits=0x1f00ffff, so the PoW limit must allow that target.
         // The corresponding maximum target is 0000ffff00000000000000000000000000000000000000000000000000000000.
         consensus.powLimit = uint256{"0000ffff00000000000000000000000000000000000000000000000000000000"};
-        consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
+        consensus.nPowTargetTimespan = 7 * 24 * 60 * 60; // one lane-adjustment week
         consensus.nPowTargetSpacing = 10 * 60;
+        consensus.dual_pow_epoch = 1769169600; // BNG mainnet genesis; week one adjusts energy
+        consensus.dual_pow_week_seconds = 7 * 24 * 60 * 60;
         consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.enforce_BIP94 = false;
         consensus.fPowNoRetargeting = false;
@@ -252,8 +254,10 @@ public:
         consensus.MinBIP9WarningHeight = 836640; // segwit activation height + miner confirmation window
         // BNG testnet genesis uses nBits=0x1f00ffff.
         consensus.powLimit = uint256{"0000ffff00000000000000000000000000000000000000000000000000000000"};
-        consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
+        consensus.nPowTargetTimespan = 7 * 24 * 60 * 60; // one lane-adjustment week
         consensus.nPowTargetSpacing = 10 * 60;
+        consensus.dual_pow_epoch = 1769169660; // BNG testnet genesis; week one adjusts energy
+        consensus.dual_pow_week_seconds = 7 * 24 * 60 * 60;
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.enforce_BIP94 = false;
         consensus.fPowNoRetargeting = false;
@@ -343,8 +347,10 @@ public:
         consensus.SegwitHeight = 1;
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
-        consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
+        consensus.nPowTargetTimespan = 7 * 24 * 60 * 60; // one lane-adjustment week
         consensus.nPowTargetSpacing = 10 * 60;
+        consensus.dual_pow_epoch = 1714777860; // testnet4 genesis; week one adjusts energy
+        consensus.dual_pow_week_seconds = 7 * 24 * 60 * 60;
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.enforce_BIP94 = true;
         consensus.fPowNoRetargeting = false;
@@ -481,8 +487,10 @@ public:
         consensus.BIP66Height = 1;
         consensus.CSVHeight = 1;
         consensus.SegwitHeight = 1;
-        consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
+        consensus.nPowTargetTimespan = 7 * 24 * 60 * 60; // one lane-adjustment week
         consensus.nPowTargetSpacing = 10 * 60;
+        consensus.dual_pow_epoch = 1598918400; // signet genesis; week one adjusts energy
+        consensus.dual_pow_week_seconds = 7 * 24 * 60 * 60;
         consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.enforce_BIP94 = false;
         consensus.fPowNoRetargeting = false;
@@ -560,11 +568,13 @@ public:
         consensus.SegwitHeight = 0; // Always active unless overridden
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
-        consensus.nPowTargetTimespan = 24 * 60 * 60; // one day
+        consensus.nPowTargetTimespan = 4 * 10 * 60; // four blocks
         consensus.nPowTargetSpacing = 10 * 60;
+        consensus.dual_pow_epoch = 1598880000; // regtest genesis; week one adjusts energy
+        consensus.dual_pow_week_seconds = 8 * 10 * 60; // two retarget periods per week
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.enforce_BIP94 = opts.enforce_bip94;
-        consensus.fPowNoRetargeting = true;
+        consensus.fPowNoRetargeting = false;
 
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = 0;

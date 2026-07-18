@@ -4238,6 +4238,9 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     if (block.nBits != expected_bits && (!ctam_test_bits || block.nBits != *ctam_test_bits)) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
     }
+    if (block.nMajorWorkCtxSize != GetNextCtamMajor(pindexPrev, consensusParams)) {
+        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-ctam-major", "incorrect CTAM major work context size");
+    }
 
     if (fCheckPOW && CtamPowValidationEnabled() && !CheckCtamProofOfWork(block, pindexPrev)) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", "proof of work failed");

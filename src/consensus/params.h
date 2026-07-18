@@ -118,6 +118,9 @@ struct Params {
     bool fPowNoRetargeting;
     int64_t nPowTargetSpacing;
     int64_t nPowTargetTimespan;
+    /** GIP-0003 epoch and duration used to alternate energy and memory retarget weeks. */
+    int64_t dual_pow_epoch;
+    int64_t dual_pow_week_seconds;
     std::chrono::seconds PowTargetSpacing() const
     {
         return std::chrono::seconds{nPowTargetSpacing};
