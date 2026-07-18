@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2021 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -143,6 +144,9 @@ public:
         std::unordered_map<Consensus::BuriedDeployment, int> activation_heights{};
         bool fastprune{false};
         bool enforce_bip94{false};
+        //! GIP-0003: enable the dual-difficulty retarget (nBits / nMajorWorkCtxSize)
+        //! on regtest; default keeps upstream frozen difficulty (fPowNoRetargeting).
+        bool pow_retargeting{false};
     };
 
     static std::unique_ptr<const CChainParams> RegTest(const RegTestOptions& options);

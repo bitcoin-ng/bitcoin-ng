@@ -1,0 +1,14 @@
+Outstanding implementation (per the agreed build order)
+
+☑ Step 1 — DONE 2026-07-19. Regtest frozen by default (fPowNoRetargeting = !opts.pow_retargeting, kernel/chainparams.cpp:580); opt-in implemented as -test=powretargeting via the enforce_bip94 pattern: RegTestOptions.pow_retargeting (kernel/chainparams.h), HasTestOption in ReadRegTestArgs (chainparams.cpp:48), TEST_OPTIONS_DOC entry (common/args.cpp:722). Verified: bitcoind rejects the flag off-regtest, accepts it on regtest; txindex_tests, wallet_tests and validation_block_tests (incl. the former SEGFAULT — retargeting-induced, not a separate defect) pass against a live daemon at ctx 27. Resolves open question 8 (upstream -test= style, both dials flip together).
+
+☐ Step 2 — not started. CtamRestClient still binds only AdminReset and admin/trunk/rewind (ctam_client.h:146). No AdminResizeContext binding for POST /admin/context-size, and no resize callers in SolveHeader/VerifyHeader/SyncCtamToActiveChain — ctam_client.cpp:669 still throws on mismatch instead of resizing.
+
+☐ Step 3 — not started, and diverges from what you described. You said the test "takes care of initializing the CTAM server" — it currently doesn't. feature_dual_pow.py:58 still runs with -ctammining=0 (the legacy SHA256d path the harden decision removes), has no -powretargeting=1, and is not registered in test_runner.py, so it never runs in CI at all.
+
+☐ Step 4 — not started. -ctammining still registered at init.cpp:679; the stateless fallback and all its test branches are still in place. Correctly sequenced last, so this is fine for now.
+
+Doc divergences worth fixing
+test.md:44,54 is stale: it names the test feature_biweekly_difficulty.py (actual: feature_dual_pow.py) and says "retargeting enabled (fPowNoRetargeting = false variant)" with no mention of the -powretargeting opt-in — it predates today's decision. Given your rewrite-over-overlay preference, it should be rewritten or explicitly marked superseded by pow-retarget-diff-tests.md.
+Unresolved substance, not just doc drift: the consensus ceiling mismatch (GetNextCtamMajor clamps at 65535 vs daemon ceiling < 64) and the validation_block_tests segfault are both flagged as prerequisites/tracked defects with no fix in the tree, and the 8 open questions in §7 (resize-under-load semantics, shrink policy, per-node daemon topology, flag naming) are still open — questions 1–4 directly shape how step 2 gets written.
+So: no contradictions between the two live planning docs, but essentially the whole implementation plan is outstanding. The natural next move is step 1's second half (the -powretargeting regtest arg mirroring enforce_bip94), since without it your current one-line change trades one broken test population for another.

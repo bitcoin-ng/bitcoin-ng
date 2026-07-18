@@ -574,7 +574,9 @@ public:
         consensus.dual_pow_week_seconds = 8 * 10 * 60; // two retarget periods per week
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.enforce_BIP94 = opts.enforce_bip94;
-        consensus.fPowNoRetargeting = false;
+        // Frozen difficulty by default (upstream regtest behaviour); GIP-0003
+        // retargeting of both dials only behind the -test=powretargeting opt-in.
+        consensus.fPowNoRetargeting = !opts.pow_retargeting;
 
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].bit = 28;
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].nStartTime = 0;

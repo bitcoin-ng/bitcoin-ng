@@ -21,11 +21,13 @@ Companions: [energy-vs-mem.md](energy-vs-mem.md) (concept),
    `fPowNoRetargeting = true` so the inherited Bitcoin Core test corpus (1-second
    block stamps, `TestChain100Setup`, ~300 functional tests) is valid again: both
    dials pinned — `nBits` at powLimit, `nMajorWorkCtxSize` at 27.
-3. **Retargeting becomes an explicit regtest opt-in**: a `RegTestOptions` field behind
-   a hidden regtest-only debug arg (working name `-powretargeting`), mirroring the
-   existing `enforce_bip94` pattern
-   ([`src/kernel/chainparams.cpp:576`](../../../../../src/kernel/chainparams.cpp)).
-   Exactly one functional test passes it.
+3. **Retargeting becomes an explicit regtest opt-in**: `RegTestOptions.pow_retargeting`
+   behind `-test=powretargeting`, riding the existing hidden, DEBUG_ONLY, regtest-only
+   `-test=<option>` mechanism exactly like `enforce_bip94`
+   ([`src/kernel/chainparams.cpp:576`](../../../../../src/kernel/chainparams.cpp),
+   [`src/chainparams.cpp:48`](../../../../../src/chainparams.cpp),
+   [`src/common/args.cpp:722`](../../../../../src/common/args.cpp)). **Implemented
+   2026-07-19.** Exactly one functional test passes it.
 4. **One dedicated functional test** — `test/functional/feature_dual_pow.py` — owns
    the weekly energy↔memory alternation scenario end-to-end.
 
@@ -112,11 +114,12 @@ Every functional test launches its own `bitcoind` with its own argument list:
 class FeatureDualPowTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
-        self.extra_args = [["-powretargeting=1", ...]]   # only THIS test's node
+        self.extra_args = [["-test=powretargeting", ...]]   # only THIS test's node
 ```
 
-`-powretargeting` is hidden, regtest-only, default off. The flag lives and dies with
-the one node this one test spawns; everything else runs frozen-difficulty regtest.
+`-test=<option>` is hidden (DEBUG_ONLY) and init errors when it is passed off-regtest;
+the option defaults off. The flag lives and dies with the one node this one test
+spawns; everything else runs frozen-difficulty regtest.
 
 ### Regtest numbers the test choreographs against
 
@@ -150,7 +153,7 @@ candidate's own timestamp cannot pick its week).
   climbs, `bits` frozen at Phase A's final value.
 
 The existing skeleton `test/functional/feature_dual_pow.py` already has this
-three-act structure; it needs constants retuned to this cadence, `-powretargeting=1`
+three-act structure; it needs constants retuned to this cadence, `-test=powretargeting`
 added, and its `-ctammining=0` removed (mining goes through the CTAM harness, as in
 `ctam_mining_flows.py`).
 
@@ -160,7 +163,10 @@ Phase C is *the* consumer of the resize orchestration — the moment consensus d
 ctx 29, the node must resize the daemon before solving, or we reproduce the `27 vs 29`
 refusal verbatim. Phases A/B work at ctx 27 today. Hence:
 
-1. `RegTestOptions.pow_retargeting` flag (+ regtest back to frozen default);
+1. ~~`RegTestOptions.pow_retargeting` flag (+ regtest back to frozen default)~~ —
+   **done 2026-07-19** as `-test=powretargeting`; the previously failing unit suites
+   (incl. the `validation_block_tests` segfault, which turned out to be
+   retargeting-induced) pass again against a live daemon at ctx 27;
 2. `AdminResizeContext` binding in `CtamRestClient` + resize orchestration in
    `SolveHeader`/`VerifyHeader`/`SyncCtamToActiveChain`;
 3. retune `feature_dual_pow.py`, register in `test_runner.py`;
@@ -225,6 +231,7 @@ curl -s -X POST http://127.0.0.1:8080/admin/context-size \
    is harmless. Retune to `+nPowTargetSpacing` anyway as hygiene (and to keep the
    option of enabling retargeting in unit tests later), or leave untouched to minimize
    churn against upstream?
-8. **Flag name.** Is `-powretargeting` the right name, or align with upstream naming
-   style (e.g. `-testretargeting`)? Confirm it should flip both dials together (single
-   `fPowNoRetargeting`), never independently.
+8. **Flag name.** *Resolved 2026-07-19*: upstream style — `-test=powretargeting` via
+   the existing `-test=<option>` mechanism (`TEST_OPTIONS_DOC` + `HasTestOption`), no
+   standalone arg. It flips both dials together (single `fPowNoRetargeting`), never
+   independently.

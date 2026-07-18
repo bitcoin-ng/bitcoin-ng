@@ -76,9 +76,9 @@ responsibility (open question 6 in
 Removal is the *last* step of the agreed build order — forcing CTAM before these are
 in place re-breaks the suite:
 
-1. Regtest returns to frozen difficulty by default (`fPowNoRetargeting = true`), with
-   retargeting behind the regtest-only `-powretargeting` opt-in — keeps generic tests
-   at ctx 27 so they never need a daemon resize.
+1. ~~Regtest returns to frozen difficulty by default (`fPowNoRetargeting = true`), with
+   retargeting behind the regtest-only `-test=powretargeting` opt-in — keeps generic
+   tests at ctx 27 so they never need a daemon resize.~~ **Done 2026-07-19.**
 2. Resize orchestration: `AdminResizeContext` binding for `POST /admin/context-size`
    plus callers in `SolveHeader` / `VerifyHeader` / `SyncCtamToActiveChain`, so a
    memory retarget cannot desync node and daemon.
