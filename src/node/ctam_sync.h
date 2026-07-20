@@ -1,0 +1,91 @@
+// Copyright (c) 2026 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_NODE_CTAM_SYNC_H
+#define BITCOIN_NODE_CTAM_SYNC_H
+
+#include <crypto/ctam_client.h>
+#include <kernel/cs_main.h>
+#include <validationinterface.h>
+
+#include <memory>
+
+class CBlockIndex;
+class ChainstateManager;
+
+namespace node {
+
+//! Reconcile CTAM's trunk to exactly match `target`'s BNG chain prefix.
+//! `target` may be any block-tree index, not just the active tip (a branch
+//! that never became active, e.g. while replaying test scenarios). Rewinds
+//! and replays to the last common ancestor when within retained rewind
+//! history; otherwise resets and replays from genesis. Headers are read from
+//! the block index only (CBlockIndex::GetBlockHeader()), so this works on a
+//! pruned node.
+//!
+//! Performs blocking CTAM REST calls proportional to the divergence between
+//! CTAM's current trunk and `target` (bounded by rewind_history_depth in the
+//! common case, worst-case O(target->nHeight) on reset+replay). Callers MUST
+//! NOT hold cs_main across this call -- see
+//! doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/reorg-n-ctam-orchestration.md.
+//! Throws std::runtime_error on unrecoverable daemon failure.
+void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target, CtamRestClient& client) EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+
+//! Node-scoped CTAM trunk owner: one CtamRestClient instance, used by the
+//! startup reconcile and by the steady-state tip-movement hooks below. All
+//! trunk-mutating call sites across the process (this class, and
+//! CtamMiningBackend::SolveHeader/VerifyHeader in node/ctam_miner.cpp) share
+//! one mutex (GetCtamTrunkMutex(), node/ctam_miner.h) so their
+//! read-status-then-mutate sequences cannot interleave against the daemon.
+class CtamNodeSync
+{
+public:
+    explicit CtamNodeSync(const CTAMClientOptions& client_options);
+
+    //! One-time startup reconciliation to `target` (normally the active
+    //! tip). See EnsureCtamAlignedTo. Must not be called with cs_main held.
+    void EnsureAlignedTo(ChainstateManager& chainman, const CBlockIndex* target) EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+
+    //! Steady-state O(1) advance: replay-and-commit the connecting block's
+    //! header onto the trunk. Idempotent no-op if the trunk already sits at
+    //! pindex (e.g. a self-mined block already committed by
+    //! CtamMiningBackend::SolveHeader). On failure, logs and returns rather
+    //! than propagating -- CTAM is a derived cache, never authoritative
+    //! (see persistence-n-reconciliation.md's Contract #1), so a failed
+    //! commit here simply means subsequent CTAM-checked validation degrades
+    //! fail-closed until the node is restarted (which re-runs
+    //! EnsureAlignedTo), rather than being silently patched over.
+    void CommitConnectedBlock(const CBlockIndex* pindex) noexcept EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+
+    //! Steady-state O(1) rewind: undo the disconnecting block's commit.
+    //! Idempotent no-op if the trunk isn't currently sitting at pindex.
+    //! Same fail-closed rationale as CommitConnectedBlock on failure.
+    void RewindDisconnectedBlock(const CBlockIndex* pindex) noexcept EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+
+private:
+    CtamRestClient m_client;
+};
+
+//! Bridges BNG tip movement to CtamNodeSync via the validation-interface
+//! signals, so trunk commits/rewinds fire once per connected/disconnected
+//! block on the validation-interface worker thread -- never synchronously
+//! under cs_main, and never inside consensus header validation (see "On
+//! VerifyAndCommit" in reorg-n-ctam-orchestration.md).
+class CtamChainNotifications final : public CValidationInterface
+{
+public:
+    explicit CtamChainNotifications(CtamNodeSync& sync) : m_sync{sync} {}
+
+protected:
+    void BlockConnected(ChainstateRole role, const std::shared_ptr<const CBlock>& block, const CBlockIndex* pindex) override EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+    void BlockDisconnected(const std::shared_ptr<const CBlock>& block, const CBlockIndex* pindex) override EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+
+private:
+    CtamNodeSync& m_sync;
+};
+
+} // namespace node
+
+#endif // BITCOIN_NODE_CTAM_SYNC_H

@@ -93,6 +93,8 @@ void RequireCtamTrunkState(const CtamRestClient::StatusResult& status, int expec
     }
 }
 
+} // namespace
+
 bool CtamTrunkMatchesBlock(const CtamRestClient::StatusResult& status, int height, const uint256& hash, uint32_t expected_context_size)
 {
     if (status.status != "running" || status.context_size != expected_context_size || height < 0) {
@@ -102,7 +104,11 @@ bool CtamTrunkMatchesBlock(const CtamRestClient::StatusResult& status, int heigh
            status.bng_block_hash && *status.bng_block_hash == hash.ToString();
 }
 
-} // namespace
+Mutex& GetCtamTrunkMutex()
+{
+    static Mutex g_ctam_trunk_mutex;
+    return g_ctam_trunk_mutex;
+}
 
 CtamMiningOptions GetCtamMiningOptions(const ArgsManager& args)
 {
@@ -155,11 +161,16 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
 
     CtamRestClient client{m_options.client_options};
     const CTAMDifficultyTriple difficulty = BuildCtamDifficulty(header);
-    // A memory retarget makes the candidate header demand a context the daemon
-    // does not have yet; reconcile the daemon (non-destructive resize) before
-    // enforcing the trunk-state precondition.
-    const auto status = client.EnsureContextSize(difficulty.major_ctam_difficulty_context_size);
-    RequireCtamTrunkState(status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size);
+    {
+        // A memory retarget makes the candidate header demand a context the
+        // daemon does not have yet; reconcile the daemon (non-destructive
+        // resize) before enforcing the trunk-state precondition. Locked so
+        // this read-then-mutate precondition check can't race a concurrent
+        // tip-movement commit/rewind or reconcile (node/ctam_sync.h).
+        LOCK(GetCtamTrunkMutex());
+        const auto status = client.EnsureContextSize(difficulty.major_ctam_difficulty_context_size);
+        RequireCtamTrunkState(status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size);
+    }
     const CtamHeaderMiningWork work = BuildHeaderWork(header);
 
     const uint32_t nonce_start = header.nNonce;
@@ -222,7 +233,13 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
     if (job.branch_key == 0) {
         throw std::runtime_error("CTAM mining job returned an invalid winning branch key");
     }
-    
+
+    // The job-submission/poll loop above doesn't touch trunk state (the job
+    // runs server-side attached to its own branch, independent of the trunk
+    // until committed below), so only the recheck-through-commit tail needs
+    // the shared trunk mutex -- taking it for the whole call would serialize
+    // every tip-movement commit/rewind behind an in-progress mining job.
+    LOCK(GetCtamTrunkMutex());
     const auto final_status = client.Status();
     RequireCtamTrunkState(final_status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size);
 
@@ -266,6 +283,14 @@ bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& h
 
 bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_trunk_height, const uint256& expected_trunk_hash) const
 {
+    // Deliberately does NOT take GetCtamTrunkMutex(): this runs under cs_main
+    // (via ContextualCheckBlockHeader), and that mutex is sometimes held
+    // while briefly acquiring cs_main (node::EnsureCtamAlignedTo), so taking
+    // it here too would create the opposite nesting and risk deadlock. This
+    // function only reads status and does a keep_branch=false (non-mutating)
+    // replay, so the narrow race with a concurrent commit/rewind can at worst
+    // cause a spurious fail-closed rejection here, not a torn trunk mutation.
+    // See GetCtamTrunkMutex()'s doc comment (node/ctam_miner.h).
     try {
         CtamRestClient client{m_options.client_options};
         const CTAMDifficultyTriple difficulty = BuildCtamDifficulty(header);

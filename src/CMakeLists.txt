@@ -219,6 +219,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   node/coins_view_args.cpp
   node/connection_types.cpp
   node/ctam_miner.cpp
+  node/ctam_sync.cpp
   node/context.cpp
   node/database_args.cpp
   node/eviction.cpp

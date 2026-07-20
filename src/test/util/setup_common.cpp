@@ -13,7 +13,6 @@
 #include <consensus/params.h>
 #include <consensus/validation.h>
 #include <crypto/ctam_client.h>
-#include <crypto/ctam_mining.h>
 #include <crypto/sha256.h>
 #include <init.h>
 #include <init/common.h>
@@ -26,6 +25,7 @@
 #include <node/chainstate.h>
 #include <node/context.h>
 #include <node/ctam_miner.h>
+#include <node/ctam_sync.h>
 #include <node/kernel_notifications.h>
 #include <node/mempool_args.h>
 #include <node/miner.h>
@@ -454,82 +454,16 @@ CBlock TestChain100Setup::CreateBlock(
 
 void TestChain100Setup::SyncCtamToActiveChain(const CBlockIndex* pindex)
 {
-    const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
     if (pindex == nullptr) {
         throw std::runtime_error("Cannot sync CTAM to a null active-chain index");
     }
+    if (!WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Contains(pindex))) {
+        throw std::runtime_error("Cannot sync CTAM to a non-active-chain index");
+    }
 
-    const uint64_t expected_height{static_cast<uint64_t>(pindex->nHeight)};
-    const std::string expected_hash{pindex->GetBlockHash().ToString()};
+    const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
     CtamRestClient client{options.client_options};
-    const auto status{client.Status()};
-    if (status.bng_height == expected_height && status.bng_block_hash == expected_hash) {
-        return;
-    }
-
-    // Fast path: if CTAM's trunk is ahead of the target (e.g. a block was
-    // committed to CTAM but later rejected/disconnected by BNG consensus, as in
-    // the double-spend tests), rewind the retained committed branches back to
-    // the target instead of resetting and replaying the whole prefix. Rewind is
-    // bounded by CTAM's retained history, so any failure falls through to the
-    // reset-and-replay path below, which always works.
-    if (status.bng_height && status.bng_block_hash && *status.bng_height > expected_height) {
-        try {
-            client.Rewind(*status.bng_height, *status.bng_block_hash, expected_height, expected_hash,
-                          /*num_of_commits=*/*status.bng_height - expected_height);
-            const auto rewound_status{client.Status()};
-            if (rewound_status.bng_height == expected_height && rewound_status.bng_block_hash == expected_hash) {
-                return;
-            }
-        } catch (const std::exception& e) {
-            LogWarning("CTAM rewind to height %d failed, falling back to reset+replay: %s\n",
-                       pindex->nHeight, e.what());
-        }
-    }
-
-    const auto reset{client.AdminReset(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
-    if (reset.status != "reset") {
-        throw std::runtime_error("CTAM reset failed while syncing to active chain");
-    }
-
-    std::vector<const CBlockIndex*> replay_indices;
-    {
-        LOCK(cs_main);
-        const CChain& active_chain{m_node.chainman->ActiveChain()};
-        if (!active_chain.Contains(pindex)) {
-            throw std::runtime_error("Cannot sync CTAM to a non-active-chain index");
-        }
-        replay_indices.reserve(pindex->nHeight);
-        for (int height{1}; height <= pindex->nHeight; ++height) {
-            replay_indices.push_back(active_chain[height]);
-        }
-    }
-
-    uint32_t live_context_size{reset.context_size};
-    for (const CBlockIndex* replay_index : replay_indices) {
-        CBlock block;
-        if (!m_node.chainman->m_blockman.ReadBlock(block, *replay_index)) {
-            throw std::runtime_error("Failed to read block while syncing CTAM to active chain");
-        }
-        const CBlockHeader header{block.GetBlockHeader()};
-        const CtamHeaderMiningWork work{BuildCtamHeaderMiningWork(header)};
-        const CTAMDifficultyTriple difficulty{node::BuildCtamDifficulty(header)};
-        // With retargeting enabled the chain's nMajorWorkCtxSize evolves along
-        // the replayed prefix; the daemon must be resized to each header's
-        // context before its digest can be replayed.
-        if (difficulty.major_ctam_difficulty_context_size != live_context_size) {
-            const auto resize{client.AdminResizeContext(difficulty.major_ctam_difficulty_context_size)};
-            live_context_size = resize.new_context_size;
-        }
-        const auto branch{client.PostCtaSha256Message(work.work_bytes, difficulty, /*keep_branch=*/true)};
-        if (!branch.branch_kept) {
-            throw std::runtime_error("CTAM did not retain replay branch while syncing to active chain");
-        }
-        const auto commit{client.CommitBranch(branch.branch_key, static_cast<uint64_t>(replay_index->nHeight), replay_index->GetBlockHash().ToString())};
-        if (commit.status != "committed") {
-            throw std::runtime_error("CTAM replay branch commit failed while syncing to active chain");
-        }
-    }
+    node::EnsureCtamAlignedTo(*m_node.chainman, pindex, client);
 }
 
 CBlock TestChain100Setup::CreateAndProcessBlock(

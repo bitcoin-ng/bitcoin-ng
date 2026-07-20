@@ -51,6 +51,8 @@
 #include <node/chainstate.h>
 #include <node/chainstatemanager_args.h>
 #include <node/context.h>
+#include <node/ctam_miner.h>
+#include <node/ctam_sync.h>
 #include <node/interface_ui.h>
 #include <node/kernel_notifications.h>
 #include <node/mempool_args.h>
@@ -313,6 +315,7 @@ void Shutdown(NodeContext& node)
     // Because these depend on each-other, we make sure that neither can be
     // using the other before destroying them.
     if (node.peerman && node.validation_signals) node.validation_signals->UnregisterValidationInterface(node.peerman.get());
+    if (node.ctam_notifications && node.validation_signals) node.validation_signals->UnregisterValidationInterface(node.ctam_notifications.get());
     if (node.connman) node.connman->Stop();
 
     StopTorControl();
@@ -330,6 +333,8 @@ void Shutdown(NodeContext& node)
     node.banman.reset();
     node.addrman.reset();
     node.netgroupman.reset();
+    node.ctam_notifications.reset();
+    node.ctam_sync.reset();
 
     if (node.mempool && node.mempool->GetLoadTried() && ShouldPersistMempool(*node.args)) {
         DumpMempool(*node.mempool, MempoolPath(*node.args));
@@ -1988,6 +1993,23 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     }
     LogInfo("nBestHeight = %d", chain_active_height);
     if (node.peerman) node.peerman->SetBestBlock(chain_active_height, std::chrono::seconds{best_block_time});
+
+    // CTAM trunk reconciliation: one-time startup align to the settled
+    // active tip. Must run here -- after chainstate load, before
+    // connman->Start() below makes inbound P2P blocks possible -- and
+    // without cs_main held (see node/ctam_sync.h). CTAM is mandatory on
+    // every path (harden-ctam-mining.md), so a reconcile failure here is a
+    // hard init error rather than starting in a silently misaligned state.
+    node.ctam_sync = std::make_unique<node::CtamNodeSync>(node::GetCtamMiningOptions(args).client_options);
+    if (const CBlockIndex* ctam_target = WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip())) {
+        try {
+            node.ctam_sync->EnsureAlignedTo(chainman, ctam_target);
+        } catch (const std::exception& e) {
+            return InitError(Untranslated(strprintf("Failed to align CTAM trunk state to the active chain: %s", e.what())));
+        }
+    }
+    node.ctam_notifications = std::make_unique<node::CtamChainNotifications>(*node.ctam_sync);
+    validation_signals.RegisterValidationInterface(node.ctam_notifications.get());
 
     // Map ports with NAT-PMP
     StartMapPort(args.GetBoolArg("-natpmp", DEFAULT_NATPMP));

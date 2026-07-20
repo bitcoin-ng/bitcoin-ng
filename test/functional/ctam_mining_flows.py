@@ -314,31 +314,6 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
             })
         return blocks
 
-    def replay_dumped_headers_to_ctam(self, ctam: CtamRestClient, blocks, *, commit_interval: int = 10):
-        tip_height = len(blocks)
-        branch_key = None
-        last_committed_height = 0
-
-        for block in blocks:
-            height = block["height"]
-            result = ctam.cta_sha256(
-                header_hex=block["header_hex"],
-                energy_difficulty=int(block["bits"], 16),
-                context_size=EXPECTED_CTAM_CONTEXT_SIZE,
-                clone_from=branch_key,
-            )
-            assert_equal(result["branch_kept"], True)
-            branch_key = int(result["branch_key"])
-
-            if height % commit_interval == 0:
-                self.commit_replay_branch(ctam, branch_key, height, block["hash"])
-                branch_key = None
-                last_committed_height = height
-
-        if tip_height != last_committed_height:
-            assert branch_key is not None
-            self.commit_replay_branch(ctam, branch_key, tip_height, blocks[-1]["hash"])
-
     def fast_forward_node_from_dumped_blocks(self, ctam: CtamRestClient, node, blocks):
         branch_key = None
 

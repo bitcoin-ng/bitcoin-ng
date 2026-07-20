@@ -697,6 +697,34 @@ CtamRestClient::RewindResult CtamRestClient::Rewind(uint64_t tip_height, std::st
     };
 }
 
+CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const CtamReplayStep> run) const
+{
+    StatusResult status = Status();
+    if (run.empty()) {
+        return status;
+    }
+
+    uint32_t live_context_size{status.context_size};
+    for (const CtamReplayStep& step : run) {
+        if (step.difficulty.major_ctam_difficulty_context_size != live_context_size) {
+            const auto resize = AdminResizeContext(step.difficulty.major_ctam_difficulty_context_size);
+            live_context_size = resize.new_context_size;
+        }
+
+        const auto branch = PostCtaSha256Message(step.work_bytes, step.difficulty, /*keep_branch=*/true);
+        if (!branch.branch_kept) {
+            throw std::runtime_error(strprintf("CTAM replay for BNG height %u did not retain a branch", step.bng_height));
+        }
+
+        const auto commit = CommitBranch(branch.branch_key, step.bng_height, step.bng_block_hash);
+        if (commit.status != "committed") {
+            throw std::runtime_error(strprintf("CTAM commit for BNG height %u failed with status: %s", step.bng_height, commit.status));
+        }
+    }
+
+    return Status();
+}
+
 CtamRestClient::StatusResult CtamRestClient::EnsureReadyForMining(const CTAMDifficultyTriple& difficulty) const
 {
     ValidateDifficultyTriple(difficulty);

@@ -142,6 +142,16 @@ public:
         uint64_t remaining_rewind_depth;
     };
 
+    //! One header to replay-and-commit as part of a ReplayAndCommitRun. The
+    //! caller owns work_bytes' backing storage (e.g. a CtamHeaderMiningWork)
+    //! for the duration of the call.
+    struct CtamReplayStep {
+        std::span<const unsigned char> work_bytes;
+        CTAMDifficultyTriple difficulty;
+        uint64_t bng_height;
+        std::string bng_block_hash;
+    };
+
     explicit CtamRestClient(const CTAMClientOptions& options);
     ~CtamRestClient();
 
@@ -164,6 +174,15 @@ public:
     RewindResult Rewind(uint64_t tip_height, std::string_view tip_block_hash,
                         uint64_t back_to_height, std::string_view back_to_block_hash,
                         std::optional<uint64_t> num_of_commits = std::nullopt) const;
+    //! Replay and checkpoint-commit an oldest-first run of headers onto the
+    //! trunk: one keep_branch=true replay + one commit per step, resizing the
+    //! live context whenever a step's difficulty demands a different
+    //! context_size (mirrors EnsureContextSize's precondition, without a
+    //! redundant Status() round trip when the size hasn't moved). Throws if
+    //! any step's branch is not retained or its commit is not accepted.
+    //! Returns the trunk status after the last step, or the current status,
+    //! unchanged, for an empty run.
+    StatusResult ReplayAndCommitRun(std::span<const CtamReplayStep> run) const;
     StatusResult EnsureReadyForMining(const CTAMDifficultyTriple& difficulty) const;
     MiningJob StartMiningJob(std::span<const unsigned char> work_bytes,
                              uint32_t nonce_offset,

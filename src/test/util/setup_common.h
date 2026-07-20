@@ -9,6 +9,7 @@
 #include <common/args.h> // IWYU pragma: export
 #include <kernel/caches.h>
 #include <kernel/context.h>
+#include <kernel/cs_main.h>
 #include <key.h>
 #include <node/caches.h>
 #include <node/context.h> // IWYU pragma: export
@@ -173,8 +174,10 @@ struct TestChain100Setup : public TestingSetup {
     //! Mine a series of new blocks on the active chain.
     void mineBlocks(int num_blocks);
 
-    //! Reset CTAM and replay the active-chain prefix through pindex.
-    void SyncCtamToActiveChain(const CBlockIndex* pindex);
+    //! Reconcile CTAM's trunk to the active-chain prefix through pindex
+    //! (node::EnsureCtamAlignedTo, node/ctam_sync.h). pindex must be on the
+    //! active chain.
+    void SyncCtamToActiveChain(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
 
     /**
     * Create a transaction, optionally setting the fee based on the feerate.
