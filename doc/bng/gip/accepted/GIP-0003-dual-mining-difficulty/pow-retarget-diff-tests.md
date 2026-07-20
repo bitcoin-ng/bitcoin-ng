@@ -116,9 +116,12 @@ precondition ([`src/node/ctam_miner.cpp`](../../../../../src/node/ctam_miner.cpp
 and the test harness `SyncCtamToActiveChain` reset-and-replay loop resizes per
 replayed header as the chain's ctx evolves
 ([`src/test/util/setup_common.cpp`](../../../../../src/test/util/setup_common.cpp)).
-Covered by `ctam_rest_client_tests/admin_context_resize_smoke` (live-daemon gated,
-`-- -ctam=1`): grow 27→29 and shrink back are non-destructive (trunk key + BNG
-checkpoint survive), and out-of-bounds requests throw client-side.
+Covered by `ctam_rest_client_tests/admin_context_resize_smoke` (runs unconditionally
+as part of the normal cpp-unit-tests ctest pass — see
+[fixes/shared-ctam-daemon-provisioning.md](fixes/shared-ctam-daemon-provisioning.md),
+the old `-- -ctam=1` opt-in gate is gone): grow 27→29 and shrink back are
+non-destructive (trunk key + BNG checkpoint survive), and out-of-bounds requests
+throw client-side.
 
 ## 4. Test architecture
 

@@ -107,20 +107,28 @@ for any `TEST_BUILD_DIRS` entry, `stop_cpp_ctam_daemon` tears it down after — 
 ctest invokes `test_bitcoin` sequentially (no `-j`), one daemon safely serves every
 suite in turn.
 
-**`ctam_rest_client_tests` no longer special-cased**: it used to be registered by
-`add_boost_test()` ([`src/test/CMakeLists.txt`](../../../../../../src/test/CMakeLists.txt))
-without `-ctam=1`, relying on its own internal `CTAMTestsEnabled()` guard to print
-`"skipping ctam_rest_client_tests"` and return early — matched by a
-`SKIP_REGULAR_EXPRESSION` so ctest reported it as `Skipped` rather than exercising
-its assertions, and `run-all-tests.sh` used to invoke it a second time, directly,
-with `-- -ctam=1`, to get real coverage. Now that a CTAM daemon is guaranteed to be
-running for the whole `ctest` pass, that split no longer makes sense: `CMakeLists.txt`
-passes `-ctam=1` unconditionally for this one suite (same mechanism as the
-`script_assets_tests` fixture-path special case right above it), the
-`"skipping ctam_rest_client_tests"` entry is dropped from `SKIP_REGULAR_EXPRESSION`
-(it can no longer fire), and the separate `run_ctam_rest_live_tests` step in
-`run-all-tests.sh` is deleted — the suite just runs like every other one, as part of
-the normal `ctest` pass, and reports a real pass/fail instead of Skipped.
+**`ctam_rest_client_tests`'s `-ctam` opt-in flag removed entirely**: this suite used
+to require an explicit `-- -ctam=1` to do anything at all — every test case started
+with `if (!CTAMTestsEnabled()) { BOOST_TEST_MESSAGE("skipping..."); return; }`
+([`src/test/bng/ctam_rest_client_tests.cpp`](../../../../../../src/test/bng/ctam_rest_client_tests.cpp)),
+`CTAMTestsEnabled()` was `gArgs.GetBoolArg("-ctam", false)`, the flag was registered
+in `SetupCommonTestArgs()`
+([`src/test/util/setup_common.cpp`](../../../../../../src/test/util/setup_common.cpp)),
+and `add_boost_test()`
+([`src/test/CMakeLists.txt`](../../../../../../src/test/CMakeLists.txt)) special-cased
+this one suite's `add_test()` command to pass `-ctam=1`, with a matching
+`"skipping ctam_rest_client_tests"` entry in `SKIP_REGULAR_EXPRESSION` so ctest
+reported the no-op as `Skipped` rather than a real result. That flag predates this
+fix and made sense when a daemon was only sometimes available; now that one is
+*always* guaranteed to be running for the whole `ctest` pass (previous paragraph),
+the opt-in check is dead weight the suite doesn't need any more than
+`blockchain_tests` or `wallet_tests` need one — CTAM REST is simply always in use.
+All of it is removed: the `CTAMTestsEnabled()` guard in every test case, the
+`-ctam` arg registration, the `SKIP_REGULAR_EXPRESSION` entry, and the special-cased
+`add_test()` branch — `ctam_rest_client_tests` is now registered with the exact same
+generic `add_test()` call as every other suite, no special-casing anywhere, and
+just runs for real as part of the normal `ctest` pass (confirmed: `41/158 Test #41:
+ctam_rest_client_tests ... Passed`).
 
 The `--background` CLI mode was added to `ctam_server_bootstrap.py` for this: start,
 block until healthy, print `PID=.. URL=.. STATE_DIR=.. LOG=..`, and return

@@ -652,9 +652,16 @@ public:
         m_assumeutxo_data = {
             {   // For use by unit tests
                 .height = 110,
+                // The UTXO set at height 110 is content-identical to Bitcoin
+                // Core's (same 110 coinbase outputs), so hash_serialized and
+                // m_chain_tx_count are unchanged. Only blockhash changed: BNG
+                // headers carry the extra CTAM work fields, and PoW is the
+                // custom CTA-SHA256 digest from the CTAM daemon (not SHA256d),
+                // so the CTAM-mined chain's block hashes differ from Core's
+                // (see harden-ctam-mining.md).
                 .hash_serialized = AssumeutxoHash{uint256{"b952555c8ab81fec46f3d4253b7af256d766ceb39fb7752b9d18cdf4a0141327"}},
                 .m_chain_tx_count = 111,
-                .blockhash = consteval_ctor(uint256{"ade1b170b3dbad502c7d566cd4776d59575ac7ba92ab210162556e43f7451244"}),
+                .blockhash = consteval_ctor(uint256{"4cd33950a79c199c029f6ca6db25a88486f9596a5a1172a03d0a90cd88097fda"}),
             },
             {
                 // For use by fuzz target src/test/fuzz/utxo_snapshot.cpp

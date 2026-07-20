@@ -397,9 +397,17 @@ TestChain100Setup::TestChain100Setup(
 
     {
         LOCK(::cs_main);
+        // Deterministic tip of the CTAM-mined 100-block regtest chain. This hash
+        // changed from Bitcoin Core's when BNG made CTAM PoW mandatory, for two
+        // reasons: (1) the header now carries the extra nMajorWorkCtxSize/
+        // nMinorWorkRounds fields, changing the serialized header; and (2) PoW is
+        // the custom CTA-SHA256 digest computed by the CTAM daemon (not SHA256d),
+        // so a different winning nonce satisfies the target. The value is stable
+        // across runs and machines because CTAM mining scans nonces
+        // deterministically from 0 (see harden-ctam-mining.md).
         assert(
             m_node.chainman->ActiveChain().Tip()->GetBlockHash().ToString() ==
-            "b1f24428a3db08baa64fb791ccc991d8e167975e05cfbfad8d18a5b98426fb92");
+            "49bce52f2f6c97030bfc782606f987c6530c19f94719ed752fb6f60baf2febaf");
     }
 }
 
