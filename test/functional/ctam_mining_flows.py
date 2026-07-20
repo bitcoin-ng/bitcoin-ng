@@ -142,11 +142,11 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
 
     @classmethod
     def ctam_url(cls):
-        return os.environ.get(cls.CTAM_REST_URL_ENV, cls.CTAM_URL)
+        return os.environ.get(cls.CTAM_REST_URL_ENV) or cls.CTAM_URL
 
     @classmethod
     def using_external_ctam_server(cls):
-        return cls.CTAM_REST_URL_ENV in os.environ
+        return bool(os.environ.get(cls.CTAM_REST_URL_ENV))
 
     def ctam_server_is_available(self):
         if self.using_external_ctam_server():

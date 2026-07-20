@@ -124,12 +124,14 @@ class CtamServer:
     separate child process that outlives its parent.
     """
 
-    def __init__(self, process: subprocess.Popen, url: str, log_path: Path, log_file, state_dir: str):
+    def __init__(self, process: subprocess.Popen, url: str, log_path: Path, log_file,
+                 state_dir: str, remove_state_on_stop: bool):
         self.process = process
         self.url = url
         self.log_path = log_path
         self.state_dir = state_dir
         self._log_file = log_file
+        self._remove_state_on_stop = remove_state_on_stop
 
     def stop(self) -> None:
         if self.process.poll() is None:
@@ -143,11 +145,13 @@ class CtamServer:
                 except subprocess.TimeoutExpired:
                     self.process.kill()
         self._log_file.close()
-        shutil.rmtree(self.state_dir, ignore_errors=True)
+        if self._remove_state_on_stop:
+            shutil.rmtree(self.state_dir, ignore_errors=True)
 
 
 def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
-                       repo: Path | None = None, ready_retries: int = 80) -> CtamServer:
+                       repo: Path | None = None, ready_retries: int = 80,
+                       state_dir: str | Path | None = None) -> CtamServer:
     """Build (if needed) and spawn a CTAM REST daemon on host:port; block until healthy.
 
     Raises CtamUnavailable if the repo/toolchain is missing or the daemon
@@ -156,7 +160,12 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
     repo = check_ctam_available(repo)
     ensure_ctam_binary(repo)
 
-    state_dir = tempfile.mkdtemp(prefix="ctam-state-")
+    remove_state_on_stop = state_dir is None
+    if state_dir is None:
+        state_dir = tempfile.mkdtemp(prefix="ctam-state-")
+    else:
+        state_dir = str(state_dir)
+        Path(state_dir).mkdir(parents=True, exist_ok=True)
     log_path = Path(state_dir) / "ctam_server.log"
     url = f"http://{host}:{port}/"
     command = ctam_command(repo, state_dir, port)
@@ -175,13 +184,14 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
         log_file.flush()
         log_file.close()
         log_tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
-        shutil.rmtree(state_dir, ignore_errors=True)
+        if remove_state_on_stop:
+            shutil.rmtree(state_dir, ignore_errors=True)
         raise CtamUnavailable(
             f"CTAM server failed to start on {url}. command={' '.join(command)}\n"
             f"Last log lines:\n" + "\n".join(log_tail)
         )
 
-    return CtamServer(process, url, log_path, log_file, state_dir)
+    return CtamServer(process, url, log_path, log_file, state_dir, remove_state_on_stop)
 
 
 def _main() -> int:

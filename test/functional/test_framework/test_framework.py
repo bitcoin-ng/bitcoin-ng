@@ -166,6 +166,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
     # node (see gip-0003 decision: daemons are never shared across nodes).
     CTAM_SERVER_MODE_ENV = "CTAM_SERVER_MODE"
     CTAM_MANUAL_URL_ENV = "CTAM_REST_URL"
+    CTAM_STATE_DIRNAME = "ctam_state"
 
     def __init__(self, test_file) -> None:
         """Sets test framework defaults. Do not override this method. Instead, override the set_test_params() method"""
@@ -518,7 +519,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         """Tests must override this method to define test logic"""
         raise NotImplementedError
 
-    def _provision_ctam_server(self, node_index: int) -> str:
+    def _provision_ctam_server(self, node_index: int, *, state_dir=None) -> str:
         """Return the -ctamresturl value for node_index, spawning a per-node
         CTAM daemon unless CTAM_SERVER_MODE=manual points at one already
         running (shared by all nodes in that case)."""
@@ -533,7 +534,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             return url
 
         try:
-            server = start_ctam_server(port=ctam_port(node_index))
+            server = start_ctam_server(port=ctam_port(node_index), state_dir=state_dir)
         except CtamUnavailable as exc:
             raise SkipTest(f"CTAM daemon unavailable for node {node_index}: {exc}")
         self._ctam_servers.append(server)
@@ -587,7 +588,13 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             for i in range(len(extra_args)):
                 if any(arg.startswith("-ctamresturl=") for arg in extra_args[i]):
                     continue  # test already manages its own CTAM daemon/url for this node
-                extra_args[i] = extra_args[i] + [f"-ctamresturl={self._provision_ctam_server(i)}"]
+                state_dir = os.path.join(
+                    get_datadir_path(self.options.tmpdir, i),
+                    self.CTAM_STATE_DIRNAME,
+                )
+                extra_args[i] = extra_args[i] + [
+                    f"-ctamresturl={self._provision_ctam_server(i, state_dir=state_dir)}"
+                ]
         if versions is None:
             versions = [None] * num_nodes
         bin_dirs = []
@@ -927,15 +934,29 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
 
         CACHE_NODE_ID = 0  # Use node 0 to create the cache for all other nodes
         cache_node_dir = get_datadir_path(self.options.cachedir, CACHE_NODE_ID)
+        cache_ctam_state_dir = os.path.join(cache_node_dir, self.CTAM_STATE_DIRNAME)
+        cache_needs_ctam_state = (
+            self.ctam_auto_provision
+            and os.environ.get(self.CTAM_SERVER_MODE_ENV, "auto") != "manual"
+        )
         assert self.num_nodes <= MAX_NODES
+
+        if os.path.isdir(cache_node_dir) and cache_needs_ctam_state and not os.path.isdir(cache_ctam_state_dir):
+            self.log.info("Rebuilding legacy chain cache without CTAM state")
+            shutil.rmtree(cache_node_dir)
 
         if not os.path.isdir(cache_node_dir):
             self.log.debug("Creating cache directory {}".format(cache_node_dir))
 
             initialize_datadir(self.options.cachedir, CACHE_NODE_ID, self.chain, self.disable_autoconnect)
             cache_node_extra_args = []
+            cache_ctam_server = None
             if self.ctam_auto_provision:
-                cache_node_extra_args = [f"-ctamresturl={self._provision_ctam_server(CACHE_NODE_ID)}"]
+                cache_node_extra_args = [
+                    f"-ctamresturl={self._provision_ctam_server(CACHE_NODE_ID, state_dir=cache_ctam_state_dir)}"
+                ]
+                if cache_needs_ctam_state:
+                    cache_ctam_server = self._ctam_servers[-1]
             self.nodes.append(
                 TestNode(
                     CACHE_NODE_ID,
@@ -980,6 +1001,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             # Shut it down, and clean up cache directories:
             self.stop_nodes()
             self.nodes = []
+            if cache_ctam_server is not None:
+                cache_ctam_server.stop()
+                self._ctam_servers.remove(cache_ctam_server)
 
             def cache_path(*paths):
                 return os.path.join(cache_node_dir, self.chain, *paths)
