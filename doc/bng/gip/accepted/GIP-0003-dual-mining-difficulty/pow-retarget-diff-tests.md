@@ -293,13 +293,20 @@ curl -s -X POST http://127.0.0.1:8080/admin/context-size \
      daemon-side work.
 5. **Multi-node functional tests.** *Resolved 2026-07-20*: one daemon per node,
    always — see decision 5 in §1. No commit-ordering semantics for a shared daemon
-   will be designed; concurrency at this level is avoided outright. **Not yet
-   implemented**: `ctam_mining_flows.py` still spawns 3 nodes against one shared
-   daemon URL; needs per-node port allocation before any multi-node divergent-mining
-   test (e.g. a reorg test where two nodes mine competing branches) can be written.
-6. **Per-test daemon hygiene.** Once the C++ suite requires a live daemon
-   (force-CTAM), should `run-all-tests.sh` own the daemon lifecycle (spawn/reset per
-   suite or per test) so tests can't contaminate each other's context size/trunk? -> not required as long as each test call admin/reset before starting.
+   will be designed; concurrency at this level is avoided outright. **Implemented
+   2026-07-20**: `test_framework.py` now auto-provisions one CTAM daemon per node by
+   default via `test/ctam/ctam_server_bootstrap.py` — see
+   [fixes/shared-ctam-daemon-provisioning.md](fixes/shared-ctam-daemon-provisioning.md).
+   `ctam_mining_flows.py` remains the one deliberate exception, still spawning 3 nodes
+   against one shared daemon URL, because it specifically tests CTAM lifecycle
+   semantics that assume a shared daemon; a future multi-node divergent-mining test
+   (e.g. a reorg test where two nodes mine competing branches) should use the
+   framework's default per-node provisioning instead of that test's pattern.
+6. **Per-test daemon hygiene.** *Resolved 2026-07-20*: not required as long as each
+   test calls `admin/reset` before starting — moot in practice now that each node gets
+   its own freshly-spawned daemon by default (see question 5 above and
+   [fixes/shared-ctam-daemon-provisioning.md](fixes/shared-ctam-daemon-provisioning.md)),
+   so there's no other test's context size/trunk left to contaminate.
 7. **`TestChain100Setup` timestamps.** *Resolved 2026-07-20*: leave the default
    untouched. `TestChain100Setup`'s 1s fossil spacing stays as-is for the frozen-regtest
    default (decision 2, §1) — that's the vast majority of tests, they never read

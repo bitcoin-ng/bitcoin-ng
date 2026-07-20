@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""Shared CTAM daemon bootstrap.
+
+Locates the sibling `ctam` repo, builds it if needed, spawns a REST-serving
+instance on a given host/port, waits for it to become healthy, and tears it
+down. This is the single place that knows how to start a CTAM daemon; it is
+used by:
+
+- test_framework.py, which auto-provisions one CTAM daemon per node by
+  default (see BitcoinTestFramework.ctam_auto_provision / CTAM_SERVER_MODE).
+- ctam_mining_flows.py and interface_ctam_rest_mining.py, which manage their
+  own daemon lifecycle for CTAM-specific scenario testing and opt out of the
+  framework's auto-provisioning.
+
+It can also be run directly to start a CTAM server for manual/local use:
+
+    python3 test/ctam/ctam_server_bootstrap.py --port 8080
+
+which is what CTAM_SERVER_MODE=manual expects a developer to have done ahead
+of time (see run-all-tests.sh).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8080
+CTAM_REPO_ROOT_ENV = "CTAM_REPO_ROOT"
+
+
+class CtamUnavailable(Exception):
+    """Raised when the sibling CTAM repo/binary/cargo isn't available or the
+    daemon fails to start."""
+
+
+def find_ctam_repo() -> Path:
+    # test/ctam/ctam_server_bootstrap.py -> parents[2] is the BNG repo root
+    # (.../bng/bng-<branch>); the sibling `ctam` repo lives at
+    # .../bng/../ctam by convention, i.e. two levels above that.
+    default_repo = Path(__file__).resolve().parents[4] / "ctam"
+    return Path(os.environ.get(CTAM_REPO_ROOT_ENV, default_repo))
+
+
+def ctam_binary_path(repo: Path) -> Path:
+    return repo / "target" / "debug" / "ctam"
+
+
+def check_ctam_available(repo: Path | None = None) -> Path:
+    """Return repo if the CTAM repo/toolchain looks usable; raise CtamUnavailable otherwise."""
+    repo = repo or find_ctam_repo()
+    if not repo.is_dir():
+        raise CtamUnavailable(f"CTAM repo not found at {repo}")
+    binary = ctam_binary_path(repo)
+    if shutil.which("cargo") is None and not (binary.exists() and os.access(binary, os.X_OK)):
+        raise CtamUnavailable("cargo or a built ctam binary is required")
+    return repo
+
+
+def ensure_ctam_binary(repo: Path) -> Path:
+    """Build the ctam binary once via `cargo build` if it isn't already present."""
+    binary = ctam_binary_path(repo)
+    if binary.exists() and os.access(binary, os.X_OK):
+        return binary
+    if shutil.which("cargo") is None:
+        raise CtamUnavailable(f"ctam binary missing at {binary} and cargo is not on PATH")
+    subprocess.run(["cargo", "build", "--manifest-path", str(repo / "Cargo.toml")], check=True)
+    return binary
+
+
+def port_in_use(host: str, port: int) -> bool:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(0.25)
+        return sock.connect_ex((host, port)) == 0
+
+
+def ctam_command(repo: Path, state_path: str, port: int) -> list[str]:
+    binary = ctam_binary_path(repo)
+    if binary.exists() and os.access(binary, os.X_OK):
+        return [str(binary), "--serve", "rest", "--state-path", state_path, "--port", str(port)]
+    return [
+        "cargo", "run", "--manifest-path", str(repo / "Cargo.toml"), "--",
+        "--serve", "rest", "--state-path", state_path, "--port", str(port),
+    ]
+
+
+def wait_for_health(url: str, retries: int = 80, delay: float = 0.25) -> bool:
+    health_url = url if url.endswith("/") else f"{url}/"
+    health_url += "health"
+    for _ in range(retries):
+        try:
+            with urlopen(Request(health_url, method="GET"), timeout=5) as response:
+                body = json.loads(response.read().decode("utf-8"))
+                if isinstance(body, dict) and body.get("test") == "ok":
+                    return True
+        except (HTTPError, URLError, TimeoutError, ValueError):
+            pass
+        time.sleep(delay)
+    return False
+
+
+class CtamServer:
+    """A CTAM REST daemon instance spawned and owned by the caller.
+
+    state_dir is a plain path (from tempfile.mkdtemp), not a
+    TemporaryDirectory object: the latter's GC-triggered cleanup would delete
+    the directory out from under the daemon process if a CLI caller exits
+    without calling stop() (see --background), since the daemon is a
+    separate child process that outlives its parent.
+    """
+
+    def __init__(self, process: subprocess.Popen, url: str, log_path: Path, log_file, state_dir: str):
+        self.process = process
+        self.url = url
+        self.log_path = log_path
+        self.state_dir = state_dir
+        self._log_file = log_file
+
+    def stop(self) -> None:
+        if self.process.poll() is None:
+            self.process.send_signal(signal.SIGINT)
+            try:
+                self.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+        self._log_file.close()
+        shutil.rmtree(self.state_dir, ignore_errors=True)
+
+
+def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
+                       repo: Path | None = None, ready_retries: int = 80) -> CtamServer:
+    """Build (if needed) and spawn a CTAM REST daemon on host:port; block until healthy.
+
+    Raises CtamUnavailable if the repo/toolchain is missing or the daemon
+    doesn't become healthy in time.
+    """
+    repo = check_ctam_available(repo)
+    ensure_ctam_binary(repo)
+
+    state_dir = tempfile.mkdtemp(prefix="ctam-state-")
+    log_path = Path(state_dir) / "ctam_server.log"
+    url = f"http://{host}:{port}/"
+    command = ctam_command(repo, state_dir, port)
+    env = os.environ.copy()
+    env.setdefault("RUST_LOG", "info")
+
+    log_file = open(log_path, "wb")
+    process = subprocess.Popen(command, cwd=str(repo), env=env, stdout=log_file, stderr=subprocess.STDOUT)
+
+    if not wait_for_health(url, retries=ready_retries):
+        process.terminate()
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            process.kill()
+        log_file.flush()
+        log_file.close()
+        log_tail = log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
+        shutil.rmtree(state_dir, ignore_errors=True)
+        raise CtamUnavailable(
+            f"CTAM server failed to start on {url}. command={' '.join(command)}\n"
+            f"Last log lines:\n" + "\n".join(log_tail)
+        )
+
+    return CtamServer(process, url, log_path, log_file, state_dir)
+
+
+def _main() -> int:
+    parser = argparse.ArgumentParser(description="Start a CTAM REST daemon for manual/local use.")
+    parser.add_argument("--host", default=DEFAULT_HOST)
+    parser.add_argument("--port", type=int, default=DEFAULT_PORT)
+    parser.add_argument("--repo-root", help="Path to the sibling ctam repo (default: CTAM_REPO_ROOT env or sibling autodetect)")
+    parser.add_argument("--background", action="store_true",
+                         help="Start, wait until healthy, print 'PID=.. URL=.. STATE_DIR=.. LOG=..' and exit "
+                              "immediately instead of blocking on Ctrl+C. The daemon keeps running as a "
+                              "detached child process; the caller is responsible for killing PID and "
+                              "removing STATE_DIR when done (used by run-all-tests.sh).")
+    args = parser.parse_args()
+
+    repo = Path(args.repo_root) if args.repo_root else None
+    try:
+        server = start_ctam_server(host=args.host, port=args.port, repo=repo)
+    except CtamUnavailable as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+    if args.background:
+        print(f"PID={server.process.pid} URL={server.url} STATE_DIR={server.state_dir} LOG={server.log_path}")
+        return 0
+
+    print(f"CTAM server running at {server.url} (log: {server.log_path})")
+    print("Press Ctrl+C to stop.")
+    try:
+        while server.process.poll() is None:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.stop()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_main())

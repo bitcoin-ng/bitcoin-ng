@@ -1,8 +1,24 @@
 #!/bin/sh
-# This script builds the C++ test_bitcoin binary and runs all the tests in the configured build directories. 
-# It also runs the functional test suite and the CTAM functional flow tests.
+# This script builds the C++ test_bitcoin binary and runs the C++ unit test
+# suite (ctest) and/or the Python functional test suite, selectable via an
+# optional mode argument.
 #
-# Note: make sure to run ctam server before running the live CTAM REST client tests.
+# CTAM coverage is folded into both categories (CTAM mining is used by
+# default everywhere now, so it is no longer a separate test category):
+#   - cpp-unit-tests: almost every TestingSetup-derived unit test now mines
+#     through CTAM too, and ctest invokes test_bitcoin once per suite as
+#     separate processes with fixed args (no way to inject -ctamresturl per
+#     test via ctest), so this script starts one CTAM daemon at the default
+#     -ctamresturl (127.0.0.1:8080) before running ctest and stops it after.
+#     ctam_rest_client_tests no longer has an opt-in -ctam flag at all — it's
+#     registered exactly like every other suite and just runs as part of the
+#     normal ctest pass, no longer reported as Skipped or invoked separately.
+#   - functional-python-tests: every functional test needs a CTAM daemon to
+#     mine blocks. By default (CTAM_SERVER_MODE=auto) the test framework
+#     auto-provisions one CTAM daemon per node (see
+#     test/ctam/ctam_server_bootstrap.py); set CTAM_SERVER_MODE=manual (or
+#     pass --ctam-manual URL below) to instead point every node at a single
+#     CTAM daemon you started yourself.
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
@@ -10,18 +26,32 @@ BNG_REPO_ROOT="${BNG_REPO_ROOT:-${CTAM_REPO_ROOT:-$SCRIPT_DIR}}"
 PYTHON_BIN="${PYTHON_BIN:-}"
 BUILD_JOBS="${BUILD_JOBS:-4}"
 TEST_BUILD_DIRS="${TEST_BUILD_DIRS:-build_all_test}"
+FUNCTIONAL_BUILD_DIR="${FUNCTIONAL_BUILD_DIR:-${TEST_BUILD_DIRS%% *}}"
+CTAM_SERVER_MODE="${CTAM_SERVER_MODE:-auto}"
+CTAM_REST_URL="${CTAM_REST_URL:-}"
+MODE="all"
 
 usage() {
 	cat <<EOF
 Usage:
-  $(basename -- "$0") [--repo-root PATH]
+  $(basename -- "$0") [--repo-root PATH] [--ctam-manual URL] [MODE]
+
+MODE (default: all):
+  all                      Run cpp-unit-tests then functional-python-tests
+  cpp-unit-tests           Build and run the C++ ctest suite only
+  functional-python-tests  Run the Python functional test suite only
 
 Environment:
-  BNG_REPO_ROOT    Repo root to operate from (default: script directory)
-  CTAM_REPO_ROOT   Legacy fallback for the repo root
-  TEST_BUILD_DIRS  Space-separated build dirs to run ctest in
-  BUILD_JOBS       Parallel build jobs for cmake --build (default: 4)
-  PYTHON_BIN       Python interpreter to use for pytest (default: python3 or python)
+  BNG_REPO_ROOT        Repo root to operate from (default: script directory)
+  CTAM_REPO_ROOT       Legacy fallback for the repo root
+  TEST_BUILD_DIRS      Space-separated build dirs to run ctest in (default: build_all_test)
+  FUNCTIONAL_BUILD_DIR Build dir the functional test runner/config are read from (default: first entry of TEST_BUILD_DIRS)
+  BUILD_JOBS           Parallel build jobs for cmake --build (default: 4)
+  PYTHON_BIN           Python interpreter to use for pytest (default: python3 or python)
+  CTAM_SERVER_MODE     auto (default) spawns one CTAM daemon per node; manual
+                       expects CTAM_REST_URL to already be running and shares
+                       it across every node (same effect as --ctam-manual)
+  CTAM_REST_URL        CTAM daemon URL to use when CTAM_SERVER_MODE=manual
 EOF
 }
 
@@ -69,13 +99,66 @@ run_ctest_dir() {
 	ctest --test-dir "$BNG_REPO_ROOT/$build_dir" --output-on-failure
 }
 
-run_functional_tests() {
-	runner="$BNG_REPO_ROOT/build/test/functional/test_runner.py"
-	if [ ! -x "$runner" ]; then
-		runner="$BNG_REPO_ROOT/test/functional/test_runner.py"
+CTAM_CPP_PID=""
+CTAM_CPP_STATE_DIR=""
+CTAM_CPP_URL=""
+
+# Almost every TestingSetup-derived cpp unit test now needs a live CTAM
+# daemon reachable at the default -ctamresturl (127.0.0.1:8080): ctest
+# invokes test_bitcoin once per suite as separate processes with fixed args,
+# so there's no way to inject a custom -ctamresturl per test through ctest.
+# One daemon on the default port, started before ctest runs and stopped
+# after, covers every invocation (they run sequentially, not in parallel).
+start_cpp_ctam_daemon() {
+	if [ "$CTAM_SERVER_MODE" = "manual" ]; then
+		CTAM_CPP_URL="$CTAM_REST_URL"
+		echo "Using manual CTAM daemon at $CTAM_CPP_URL for the cpp unit test suite..."
+		return
 	fi
+
+	if ! find_python; then
+		echo "Neither python3 nor python is available; cpp unit tests needing CTAM will fail to connect" >&2
+		return
+	fi
+
+	echo "Starting a temporary CTAM daemon for the cpp unit test suite..."
+	bootstrap_out="$("$PYTHON_BIN" "$BNG_REPO_ROOT/test/ctam/ctam_server_bootstrap.py" --background --port "${CPP_CTAM_PORT:-8080}" 2>&1)" || {
+		echo "CTAM daemon unavailable; cpp unit tests needing CTAM will fail to connect. Details: $bootstrap_out" >&2
+		return
+	}
+	CTAM_CPP_PID=$(printf '%s\n' "$bootstrap_out" | sed -n 's/.*PID=\([^ ]*\).*/\1/p')
+	CTAM_CPP_URL=$(printf '%s\n' "$bootstrap_out" | sed -n 's/.*URL=\([^ ]*\).*/\1/p')
+	CTAM_CPP_STATE_DIR=$(printf '%s\n' "$bootstrap_out" | sed -n 's/.*STATE_DIR=\([^ ]*\).*/\1/p')
+	echo "CTAM daemon for cpp unit tests running at $CTAM_CPP_URL"
+}
+
+stop_cpp_ctam_daemon() {
+	if [ -n "$CTAM_CPP_PID" ]; then
+		kill "$CTAM_CPP_PID" 2>/dev/null || true
+	fi
+	if [ -n "$CTAM_CPP_STATE_DIR" ]; then
+		rm -rf "$CTAM_CPP_STATE_DIR"
+	fi
+	CTAM_CPP_PID=""
+	CTAM_CPP_STATE_DIR=""
+}
+
+run_cpp_unit_tests() {
+	start_cpp_ctam_daemon
+	cpp_status=0
+	for build_dir in $TEST_BUILD_DIRS; do
+		ensure_build_dir "$build_dir"
+		build_tests "$build_dir"
+		run_ctest_dir "$build_dir" || cpp_status=$?
+	done
+	stop_cpp_ctam_daemon
+	return "$cpp_status"
+}
+
+run_functional_tests() {
+	runner="$BNG_REPO_ROOT/$FUNCTIONAL_BUILD_DIR/test/functional/test_runner.py"
 	if [ ! -f "$runner" ]; then
-		echo "Functional test runner not found under $BNG_REPO_ROOT" >&2
+		echo "Functional test runner not found under $BNG_REPO_ROOT/$FUNCTIONAL_BUILD_DIR" >&2
 		exit 1
 	fi
 
@@ -88,60 +171,64 @@ run_functional_tests() {
 	"$PYTHON_BIN" "$runner"
 }
 
-run_ctam_functional_tests() {
-	script="$BNG_REPO_ROOT/run-ctam-functional-tests.sh"
-	if [ ! -x "$script" ]; then
-		echo "CTAM functional test wrapper not found or not executable: $script" >&2
-		exit 1
-	fi
+if [ ! -d "$BNG_REPO_ROOT" ]; then
+	echo "BNG repo not found at: $BNG_REPO_ROOT" >&2
+	exit 1
+fi
 
-	if ! find_python; then
-		echo "Neither python3 nor python is available; cannot run the CTAM functional wrapper." >&2
-		exit 127
-	fi
-
-	echo "Running CTAM functional flow tests via run-ctam-functional-tests.sh..."
-	BNG_REPO_DIR="$BNG_REPO_ROOT" PYTHON="$PYTHON_BIN" "$script"
-}
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-h|--help|help)
+			usage
+			exit 0
+			;;
+		--repo-root)
+			BNG_REPO_ROOT="${2:-}"
+			shift 2
+			;;
+		--ctam-manual)
+			CTAM_SERVER_MODE="manual"
+			CTAM_REST_URL="${2:-}"
+			shift 2
+			;;
+		all|cpp-unit-tests|functional-python-tests)
+			MODE="$1"
+			shift
+			;;
+		*)
+			echo "Unknown argument: $1" >&2
+			usage >&2
+			exit 2
+			;;
+	esac
+done
 
 if [ ! -d "$BNG_REPO_ROOT" ]; then
 	echo "BNG repo not found at: $BNG_REPO_ROOT" >&2
 	exit 1
 fi
 
-case "${1:-}" in
-	-h|--help|help)
-		usage
-		exit 0
-		;;
-	--repo-root)
-		BNG_REPO_ROOT="${2:-}"
-		shift 2
-		;;
-	"")
-		;;
-	*)
-		echo "Unknown argument: $1" >&2
-		usage >&2
-		exit 2
-		;;
-esac
-
-if [ ! -d "$BNG_REPO_ROOT" ]; then
-	echo "BNG repo not found at: $BNG_REPO_ROOT" >&2
-	exit 1
+if [ "$CTAM_SERVER_MODE" = "manual" ] && [ -z "$CTAM_REST_URL" ]; then
+	echo "CTAM_SERVER_MODE=manual requires CTAM_REST_URL (or --ctam-manual URL) to be set" >&2
+	exit 2
 fi
+export CTAM_SERVER_MODE
+export CTAM_REST_URL
 
 cd "$BNG_REPO_ROOT"
 
 echo "BNG repo root: $BNG_REPO_ROOT"
+echo "CTAM server mode: $CTAM_SERVER_MODE${CTAM_REST_URL:+ ($CTAM_REST_URL)}"
 
-for build_dir in $TEST_BUILD_DIRS; do
-	ensure_build_dir "$build_dir"
-	build_tests "$build_dir"
-	run_ctest_dir "$build_dir"
-done
-
-# Uncomment the following lines to run the functional tests and CTAM functional flow tests after the C++ tests.
-#run_functional_tests
-#run_ctam_functional_tests
+case "$MODE" in
+	all)
+		run_cpp_unit_tests
+		run_functional_tests
+		;;
+	cpp-unit-tests)
+		run_cpp_unit_tests
+		;;
+	functional-python-tests)
+		run_functional_tests
+		;;
+esac

@@ -27,11 +27,6 @@ constexpr unsigned int DEFAULT_ENERGY_DIFFICULTY{0x1d00ffff};
 constexpr unsigned int EASY_ENERGY_DIFFICULTY{0x207fffff};
 constexpr int DEFAULT_CTAM_TIMEOUT_MS{5000};
 
-bool CTAMTestsEnabled()
-{
-    return gArgs.GetBoolArg("-ctam", false);
-}
-
 CTAMClientOptions GetCTAMClientOptions()
 {
     return {
@@ -55,11 +50,6 @@ BOOST_FIXTURE_TEST_SUITE(ctam_rest_client_tests, BasicTestingSetup)
 
 BOOST_AUTO_TEST_CASE(csha256_smoke)
 {
-    if (!CTAMTestsEnabled()) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: rerun with -- -ctam=1 and a local CTAM daemon");
-        return;
-    }
-
     CtamRestClient client{GetCTAMClientOptions()};
 
     const UniValue health = client.Health();
@@ -90,11 +80,6 @@ BOOST_AUTO_TEST_CASE(csha256_smoke)
 
 BOOST_AUTO_TEST_CASE(status_and_kept_branch_commit_smoke)
 {
-    if (!CTAMTestsEnabled()) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: rerun with -- -ctam=1 and a local CTAM daemon");
-        return;
-    }
-
     CtamRestClient client{GetCTAMClientOptions()};
 
     const auto status = client.Status();
@@ -125,11 +110,6 @@ BOOST_AUTO_TEST_CASE(status_and_kept_branch_commit_smoke)
 
 BOOST_AUTO_TEST_CASE(admin_context_resize_smoke)
 {
-    if (!CTAMTestsEnabled()) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: rerun with -- -ctam=1 and a local CTAM daemon");
-        return;
-    }
-
     CtamRestClient client{GetCTAMClientOptions()};
 
     BOOST_CHECK_THROW(client.AdminResizeContext(CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE - 1), std::runtime_error);
@@ -164,11 +144,6 @@ BOOST_AUTO_TEST_CASE(admin_context_resize_smoke)
 
 BOOST_AUTO_TEST_CASE(csha256_mining_smoke)
 {
-    if (!CTAMTestsEnabled()) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: rerun with -- -ctam=1 and a local CTAM daemon");
-        return;
-    }
-
     CtamRestClient client{GetCTAMClientOptions()};
 
     const UniValue health = client.Health();
@@ -205,11 +180,6 @@ BOOST_AUTO_TEST_CASE(csha256_mining_smoke)
 
 BOOST_AUTO_TEST_CASE(csha256_header_mining_smoke)
 {
-    if (!CTAMTestsEnabled()) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: rerun with -- -ctam=1 and a local CTAM daemon");
-        return;
-    }
-
     CtamRestClient client{GetCTAMClientOptions()};
 
     const UniValue health = client.Health();
@@ -257,11 +227,6 @@ BOOST_AUTO_TEST_CASE(csha256_header_mining_smoke)
 
 BOOST_AUTO_TEST_CASE(csha256_mining_job_smoke)
 {
-    if (!CTAMTestsEnabled()) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: rerun with -- -ctam=1 and a local CTAM daemon");
-        return;
-    }
-
     CtamRestClient client{GetCTAMClientOptions()};
 
     const UniValue health = client.Health();

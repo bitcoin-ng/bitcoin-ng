@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2014-present The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Exercise the planned BNG-to-CTAM mining client contract.
@@ -17,20 +18,23 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
-import os
-from pathlib import Path
-import shutil
-import signal
-import socket
-import subprocess
-import tempfile
+import sys
 import time
+from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ctam"))
+from ctam_server_bootstrap import (  # noqa: E402
+    CtamUnavailable,
+    check_ctam_available,
+    port_in_use,
+    start_ctam_server,
+)
 
 
 class CtamRestClient:
@@ -175,15 +179,16 @@ class InterfaceCtamRestMiningTest(BitcoinTestFramework):
     def set_test_params(self):
         self.setup_clean_chain = True
         self.num_nodes = 0
+        # This test drives a standalone CTAM daemon directly (no bitcoind
+        # nodes), so there's nothing for the framework to auto-provision.
+        self.ctam_auto_provision = False
 
     def skip_test_if_missing_module(self):
-        ctam_repo = self._ctam_repo()
-        ctam_binary = ctam_repo / "target" / "debug" / "ctam"
-        if not ctam_repo.is_dir():
-            raise self.SkipTest(f"CTAM repo not found at {ctam_repo}")
-        if shutil.which("cargo") is None and not (ctam_binary.exists() and os.access(ctam_binary, os.X_OK)):
-            raise self.SkipTest("cargo or a built ctam binary is required")
-        if self._port_in_use(self.CTAM_HOST, self.CTAM_PORT):
+        try:
+            check_ctam_available()
+        except CtamUnavailable as exc:
+            raise self.SkipTest(str(exc))
+        if port_in_use(self.CTAM_HOST, self.CTAM_PORT):
             raise self.SkipTest(f"{self.CTAM_HOST}:{self.CTAM_PORT} is already in use")
 
     def setup_network(self):
@@ -195,76 +200,16 @@ class InterfaceCtamRestMiningTest(BitcoinTestFramework):
 
         return SkipTest
 
-    def _ctam_repo(self) -> Path:
-        default_repo = Path(__file__).resolve().parents[4] / "ctam"
-        return Path(os.environ.get("CTAM_REPO_ROOT", default_repo))
-
-    def _ctam_command(self, state_path: str) -> list[str]:
-        ctam_repo = self._ctam_repo()
-        ctam_binary = ctam_repo / "target" / "debug" / "ctam"
-        if ctam_binary.exists() and os.access(ctam_binary, os.X_OK):
-            return [str(ctam_binary), "--serve", "rest", "--state-path", state_path]
-        return [
-            "cargo",
-            "run",
-            "--manifest-path",
-            str(ctam_repo / "Cargo.toml"),
-            "--",
-            "--serve",
-            "rest",
-            "--state-path",
-            state_path,
-        ]
-
-    @staticmethod
-    def _port_in_use(host: str, port: int) -> bool:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.25)
-            return sock.connect_ex((host, port)) == 0
-
     @contextmanager
     def _running_ctam_server(self):
-        with tempfile.TemporaryDirectory(prefix="ctam-state-") as state_dir:
-            log_path = Path(state_dir) / "ctam_server.log"
-            command = self._ctam_command(state_dir)
-            client = CtamRestClient(f"http://{self.CTAM_HOST}:{self.CTAM_PORT}/")
-            env = os.environ.copy()
-            env.setdefault("RUST_LOG", "info")
-
-            with open(log_path, "wb") as log_file:
-                process = subprocess.Popen(
-                    command,
-                    cwd=str(self._ctam_repo()),
-                    env=env,
-                    stdout=log_file,
-                    stderr=subprocess.STDOUT,
-                )
-                try:
-                    if not client.wait_for_server():
-                        process.terminate()
-                        try:
-                            process.wait(timeout=2)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                        log_file.flush()
-                        log_tail = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
-                        raise AssertionError(
-                            "CTAM server failed to start. "
-                            f"command={' '.join(command)}\n"
-                            f"Last log lines:\n{'\n'.join(log_tail)}"
-                        )
-                    yield client
-                finally:
-                    if process.poll() is None:
-                        process.send_signal(signal.SIGINT)
-                        try:
-                            process.wait(timeout=2)
-                        except subprocess.TimeoutExpired:
-                            process.terminate()
-                            try:
-                                process.wait(timeout=2)
-                            except subprocess.TimeoutExpired:
-                                process.kill()
+        try:
+            server = start_ctam_server(host=self.CTAM_HOST, port=self.CTAM_PORT)
+        except CtamUnavailable as exc:
+            raise AssertionError(str(exc))
+        try:
+            yield CtamRestClient(server.url)
+        finally:
+            server.stop()
 
     def _assert_http_error(self, callable_obj, expected_status: int):
         try:

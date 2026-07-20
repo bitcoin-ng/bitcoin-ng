@@ -387,8 +387,11 @@ cmake --build build_ctam_rest_test --target test_bitcoin -j4
 Run existing CTAM REST tests with a local CTAM daemon:
 
 ```bash
-./run-ctam-tests.sh
+./run-all-tests.sh cpp-unit-tests
 ```
+
+(Superseded `run-ctam-tests.sh`; CTAM cpp coverage is now part of the
+`cpp-unit-tests` category in `run-all-tests.sh`.)
 
 Run targeted miner tests:
 

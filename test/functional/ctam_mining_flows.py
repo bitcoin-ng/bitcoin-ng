@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2014-present The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """End-to-end CTAM REST mining lifecycle tests."""
@@ -11,18 +12,22 @@ from decimal import Decimal
 import json
 import os
 from pathlib import Path
-import shutil
-import signal
-import socket
-import subprocess
-import tempfile
-import time
+import sys
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ctam"))
+from ctam_server_bootstrap import (  # noqa: E402
+    CtamUnavailable,
+    check_ctam_available,
+    find_ctam_repo,
+    port_in_use,
+    start_ctam_server,
+)
 
 
 MINOR_CTAM_DIFFICULTY_ROUNDS = 16
@@ -115,19 +120,21 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
         self.extra_args = [self.ctam_node_args()] * self.num_nodes
         self.uses_wallet = None
         self.supports_cli = False
+        # This test manages its own single, shared CTAM daemon across all 3
+        # nodes (see running_ctam_server()); it opts out of the framework's
+        # default one-daemon-per-node auto-provisioning.
+        self.ctam_auto_provision = False
 
     def skip_test_if_missing_module(self):
         if self.ctam_server_is_available():
             return
 
-        ctam_repo = self.ctam_repo()
-        ctam_binary = ctam_repo / "target" / "debug" / "ctam"
-        if not ctam_repo.is_dir():
-            raise SkipTest(f"CTAM repo not found at {ctam_repo}")
-        if shutil.which("cargo") is None and not (ctam_binary.exists() and os.access(ctam_binary, os.X_OK)):
-            raise SkipTest("cargo or a built ctam binary is required")
+        try:
+            check_ctam_available(self.ctam_repo())
+        except CtamUnavailable as exc:
+            raise SkipTest(str(exc))
         parsed_url = urlparse(self.ctam_url())
-        if self.port_in_use(parsed_url.hostname, parsed_url.port):
+        if port_in_use(parsed_url.hostname, parsed_url.port):
             raise SkipTest(f"{parsed_url.hostname}:{parsed_url.port} is already in use")
 
     def setup_network(self):
@@ -146,7 +153,7 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
             return True
 
         parsed_url = urlparse(self.ctam_url())
-        if not self.port_in_use(parsed_url.hostname, parsed_url.port):
+        if not port_in_use(parsed_url.hostname, parsed_url.port):
             return False
 
         try:
@@ -163,8 +170,7 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
         ]
 
     def ctam_repo(self) -> Path:
-        default_repo = Path(__file__).resolve().parents[4] / "ctam"
-        return Path(os.environ.get("CTAM_REPO_ROOT", default_repo))
+        return find_ctam_repo()
 
     def ff_blockchain_data_dir(self) -> Path:
         default_dir = Path(__file__).resolve().parent / "data" / "fastforward_blockchain"
@@ -212,29 +218,6 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
         raw[header_size] ^= 0x01
         return raw.hex()
 
-    def ctam_command(self, state_path: str) -> list[str]:
-        ctam_repo = self.ctam_repo()
-        ctam_binary = ctam_repo / "target" / "debug" / "ctam"
-        if ctam_binary.exists() and os.access(ctam_binary, os.X_OK):
-            return [str(ctam_binary), "--serve", "rest", "--state-path", state_path]
-        return [
-            "cargo",
-            "run",
-            "--manifest-path",
-            str(ctam_repo / "Cargo.toml"),
-            "--",
-            "--serve",
-            "rest",
-            "--state-path",
-            state_path,
-        ]
-
-    @staticmethod
-    def port_in_use(host: str, port: int) -> bool:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.settimeout(0.25)
-            return sock.connect_ex((host, port)) == 0
-
     @contextmanager
     def running_ctam_server(self):
         if self.ctam_server_is_available():
@@ -245,47 +228,15 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
             yield client
             return
 
-        with tempfile.TemporaryDirectory(prefix="ctam-state-") as state_dir:
-            log_path = Path(state_dir) / "ctam_server.log"
-            command = self.ctam_command(state_dir)
-            client = CtamRestClient(self.ctam_url())
-            env = os.environ.copy()
-            env.setdefault("RUST_LOG", "info")
-
-            with open(log_path, "wb") as log_file:
-                process = subprocess.Popen(
-                    command,
-                    cwd=str(self.ctam_repo()),
-                    env=env,
-                    stdout=log_file,
-                    stderr=subprocess.STDOUT,
-                )
-                try:
-                    if not client.wait_for_server():
-                        process.terminate()
-                        try:
-                            process.wait(timeout=2)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                        log_file.flush()
-                        log_tail = Path(log_path).read_text(encoding="utf-8", errors="replace").splitlines()[-20:]
-                        raise AssertionError(
-                            "CTAM server failed to start. "
-                            f"command={' '.join(command)}\n"
-                            f"Last log lines:\n{chr(10).join(log_tail)}"
-                        )
-                    yield client
-                finally:
-                    if process.poll() is None:
-                        process.send_signal(signal.SIGINT)
-                        try:
-                            process.wait(timeout=2)
-                        except subprocess.TimeoutExpired:
-                            process.terminate()
-                            try:
-                                process.wait(timeout=2)
-                            except subprocess.TimeoutExpired:
-                                process.kill()
+        parsed_url = urlparse(self.ctam_url())
+        try:
+            server = start_ctam_server(host=parsed_url.hostname, port=parsed_url.port, repo=self.ctam_repo())
+        except CtamUnavailable as exc:
+            raise AssertionError(str(exc))
+        try:
+            yield CtamRestClient(server.url)
+        finally:
+            server.stop()
 
     def start_mining_node(self, index: int):
         self.start_node(index)

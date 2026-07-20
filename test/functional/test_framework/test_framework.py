@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2014-present The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Base class for RPC testing."""
@@ -11,6 +12,7 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
+import pathlib
 import platform
 import pdb
 import random
@@ -33,6 +35,7 @@ from .util import (
     PortSeed,
     assert_equal,
     check_json_precision,
+    ctam_port,
     find_vout_for_address,
     get_datadir_path,
     initialize_datadir,
@@ -40,6 +43,9 @@ from .util import (
     wait_until_helper_internal,
     wallet_importprivkey,
 )
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "ctam"))
+from ctam_server_bootstrap import CtamUnavailable, start_ctam_server  # noqa: E402
 
 
 class TestStatus(Enum):
@@ -154,6 +160,13 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
 
     This class also contains various public and private helper methods."""
 
+    # CTAM_SERVER_MODE=manual expects a CTAM daemon already running (e.g. via
+    # `python3 test/ctam/ctam_server_bootstrap.py`) reachable at CTAM_REST_URL,
+    # shared by every node. The default, "auto", spawns one CTAM daemon per
+    # node (see gip-0003 decision: daemons are never shared across nodes).
+    CTAM_SERVER_MODE_ENV = "CTAM_SERVER_MODE"
+    CTAM_MANUAL_URL_ENV = "CTAM_REST_URL"
+
     def __init__(self, test_file) -> None:
         """Sets test framework defaults. Do not override this method. Instead, override the set_test_params() method"""
         self.chain: str = 'regtest'
@@ -162,6 +175,11 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         self.nodes: list[TestNode] = []
         self.extra_args = None
         self.extra_init = None
+        # Tests that manage their own CTAM daemon lifecycle (e.g. to test
+        # CTAM reset/replay semantics directly) should set this to False in
+        # set_test_params().
+        self.ctam_auto_provision = True
+        self._ctam_servers = []
         self.network_thread = None
         self.rpc_timeout = 60  # Wait for up to 60 seconds for the RPC server to respond
         self.supports_cli = True
@@ -372,6 +390,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             self.log.info("Stopping nodes")
             if self.nodes:
                 self.stop_nodes()
+            self._stop_ctam_servers()
 
         should_clean_up = (
             not self.options.nocleanup and
@@ -499,6 +518,32 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         """Tests must override this method to define test logic"""
         raise NotImplementedError
 
+    def _provision_ctam_server(self, node_index: int) -> str:
+        """Return the -ctamresturl value for node_index, spawning a per-node
+        CTAM daemon unless CTAM_SERVER_MODE=manual points at one already
+        running (shared by all nodes in that case)."""
+        mode = os.environ.get(self.CTAM_SERVER_MODE_ENV, "auto")
+        if mode == "manual":
+            url = os.environ.get(self.CTAM_MANUAL_URL_ENV)
+            if not url:
+                raise SkipTest(
+                    f"{self.CTAM_SERVER_MODE_ENV}=manual requires {self.CTAM_MANUAL_URL_ENV} "
+                    "to point at an already-running CTAM daemon"
+                )
+            return url
+
+        try:
+            server = start_ctam_server(port=ctam_port(node_index))
+        except CtamUnavailable as exc:
+            raise SkipTest(f"CTAM daemon unavailable for node {node_index}: {exc}")
+        self._ctam_servers.append(server)
+        return server.url
+
+    def _stop_ctam_servers(self):
+        for server in self._ctam_servers:
+            server.stop()
+        self._ctam_servers.clear()
+
     # Public helper methods. These can be accessed by the subclass test scripts.
 
     def add_nodes(self, num_nodes: int, extra_args=None, *, rpchost=None, versions=None):
@@ -538,6 +583,11 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         if self.noban_tx_relay:
             for i in range(len(extra_args)):
                 extra_args[i] = extra_args[i] + ["-whitelist=noban,in,out@127.0.0.1"]
+        if self.ctam_auto_provision:
+            for i in range(len(extra_args)):
+                if any(arg.startswith("-ctamresturl=") for arg in extra_args[i]):
+                    continue  # test already manages its own CTAM daemon/url for this node
+                extra_args[i] = extra_args[i] + [f"-ctamresturl={self._provision_ctam_server(i)}"]
         if versions is None:
             versions = [None] * num_nodes
         bin_dirs = []
@@ -883,13 +933,16 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             self.log.debug("Creating cache directory {}".format(cache_node_dir))
 
             initialize_datadir(self.options.cachedir, CACHE_NODE_ID, self.chain, self.disable_autoconnect)
+            cache_node_extra_args = []
+            if self.ctam_auto_provision:
+                cache_node_extra_args = [f"-ctamresturl={self._provision_ctam_server(CACHE_NODE_ID)}"]
             self.nodes.append(
                 TestNode(
                     CACHE_NODE_ID,
                     cache_node_dir,
                     chain=self.chain,
                     extra_conf=["bind=127.0.0.1"],
-                    extra_args=[],
+                    extra_args=cache_node_extra_args,
                     rpchost=None,
                     timewait=self.rpc_timeout,
                     timeout_factor=self.options.timeout_factor,
