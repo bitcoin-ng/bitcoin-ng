@@ -1,6 +1,8 @@
 # Harden CTAM mining: enforcement is non-optional
 
-Decision record, 2026-07-18. Companion to
+Decision record, 2026-07-18. **Implemented 2026-07-19** — `-ctammining` and the
+stateless SHA256d fallback are removed; see "What removal touches" below for the
+landed scope. Companion to
 [pow-retarget-diff-tests.md](pow-retarget-diff-tests.md), which tracks the test
 architecture and the resize-orchestration work this decision depends on.
 
@@ -43,7 +45,7 @@ An intermediate option — keep the flag but honor it only on regtest — was co
 and rejected: it preserves two code paths and two validation semantics forever.
 "Does not make sense to run it differently." One path, everywhere.
 
-## What removal touches
+## What removal touches (all landed 2026-07-19)
 
 - **Arg + backend plumbing**: the `-ctammining` arg
   ([`src/init.cpp:679`](../../../../../src/init.cpp)); `Enabled()` /
@@ -79,9 +81,12 @@ in place re-breaks the suite:
 1. ~~Regtest returns to frozen difficulty by default (`fPowNoRetargeting = true`), with
    retargeting behind the regtest-only `-test=powretargeting` opt-in — keeps generic
    tests at ctx 27 so they never need a daemon resize.~~ **Done 2026-07-19.**
-2. Resize orchestration: `AdminResizeContext` binding for `POST /admin/context-size`
+2. ~~Resize orchestration: `AdminResizeContext` binding for `POST /admin/context-size`
    plus callers in `SolveHeader` / `VerifyHeader` / `SyncCtamToActiveChain`, so a
-   memory retarget cannot desync node and daemon.
-3. The `validation_block_tests` segfault under CTAM
+   memory retarget cannot desync node and daemon.~~ **Done 2026-07-19.**
+3. ~~The `validation_block_tests` segfault under CTAM
    (`processnewblock_signals_ordering`, near-null dereference) is root-caused and
-   fixed — it sits on the always-CTAM path.
+   fixed — it sits on the always-CTAM path.~~ **Resolved 2026-07-19**: the segfault
+   was induced by the (since-reverted) always-on regtest retargeting, not a
+   separate CTAM defect; the suite passes under forced CTAM at frozen regtest
+   difficulty.

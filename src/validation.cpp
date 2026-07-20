@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-present The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -93,11 +94,6 @@ using node::CBlockIndexWorkComparator;
 using node::SnapshotMetadata;
 
 namespace {
-
-bool CtamPowValidationEnabled()
-{
-    return node::CtamMiningBackend{gArgs}.Enabled();
-}
 
 std::optional<unsigned int> CtamTestDiffBitsOverride()
 {
@@ -3952,7 +3948,7 @@ void ChainstateManager::ReceivedBlockTransactions(const CBlock& block, CBlockInd
     }
 }
 
-static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, const Consensus::Params& consensusParams, bool fCheckPOW = true)
+static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, const Consensus::Params& /*consensusParams*/, bool /*fCheckPOW*/ = true)
 {
     if (::GetSerializeSize(block) != BNG_HEADER_V1_SIZE) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-header-size", "serialized BNG header size mismatch");
@@ -3967,14 +3963,8 @@ static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& st
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-minor-work-rounds", "minor work rounds do not match BNG consensus");
     }
 
-    // CTAM-backed proof-of-work is state-sensitive and must be checked once the
+    // CTAM-backed proof-of-work is state-sensitive and is checked once the
     // previous block index is known in ContextualCheckBlockHeader().
-    if (fCheckPOW && !CtamPowValidationEnabled()) {
-        if (!CheckProofOfWork(block.GetHash(), block.nBits, consensusParams)) {
-            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", "proof of work failed");
-        }
-    }
-
     return true;
 }
 
@@ -4234,7 +4224,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     // Check proof of work
     const Consensus::Params& consensusParams = chainman.GetConsensus();
     const unsigned int expected_bits{GetNextWorkRequired(pindexPrev, &block, consensusParams)};
-    const std::optional<unsigned int> ctam_test_bits{CtamPowValidationEnabled() ? CtamTestDiffBitsOverride() : std::nullopt};
+    const std::optional<unsigned int> ctam_test_bits{CtamTestDiffBitsOverride()};
     if (block.nBits != expected_bits && (!ctam_test_bits || block.nBits != *ctam_test_bits)) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
     }
@@ -4242,7 +4232,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-ctam-major", "incorrect CTAM major work context size");
     }
 
-    if (fCheckPOW && CtamPowValidationEnabled() && !CheckCtamProofOfWork(block, pindexPrev)) {
+    if (fCheckPOW && !CheckCtamProofOfWork(block, pindexPrev)) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", "proof of work failed");
     }
 

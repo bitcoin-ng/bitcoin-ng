@@ -235,7 +235,6 @@ CBlockHeader Header()
 
 void ConfigureArgs(ArgsManager& args, const MockCtamServer& server)
 {
-    args.ForceSetArg("-ctammining", "1");
     args.ForceSetArg("-ctamresturl", server.Url());
     args.ForceSetArg("-ctamtimeoutms", "5000");
 }
@@ -282,12 +281,10 @@ BOOST_FIXTURE_TEST_SUITE(ctam_miner_tests, BasicTestingSetup)
 BOOST_AUTO_TEST_CASE(options_difficulty_and_header_work)
 {
     ArgsManager args;
-    args.ForceSetArg("-ctammining", "0");
     args.ForceSetArg("-ctamresturl", "http://127.0.0.1:18080/base/");
     args.ForceSetArg("-ctamtimeoutms", "1234");
 
     const auto options = node::GetCtamMiningOptions(args);
-    BOOST_CHECK(!options.enabled);
     BOOST_CHECK_EQUAL(options.client_options.base_url, "http://127.0.0.1:18080/base/");
     BOOST_CHECK_EQUAL(options.client_options.timeout_ms, 1234);
 
@@ -388,7 +385,6 @@ BOOST_AUTO_TEST_CASE(solve_header_rejects_unavailable_ctam_server_without_fallba
     CBlockHeader header = Header();
     uint64_t max_tries{100};
     ArgsManager args;
-    args.ForceSetArg("-ctammining", "1");
     args.ForceSetArg("-ctamresturl", unavailable_url);
     args.ForceSetArg("-ctamtimeoutms", "1");
     BOOST_CHECK_THROW(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE), std::runtime_error);

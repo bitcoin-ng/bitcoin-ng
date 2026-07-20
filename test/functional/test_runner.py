@@ -82,6 +82,7 @@ EXTENDED_SCRIPTS = [
     # These tests are not run by default.
     # Longest test should go first, to favor running tests in parallel
     'ctam_mining_flows.py',
+    'feature_dual_pow.py',
     'feature_pruning.py',
     'feature_dbcrash.py',
     'feature_index_prune.py',

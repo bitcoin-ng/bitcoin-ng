@@ -90,19 +90,21 @@ Confirmed against the live daemon (v0.2.0) and the CTAM repo:
   ([`src/node/ctam_miner.cpp:68`](../../../../../src/node/ctam_miner.cpp)) and
   `EnsureReadyForMining` *throws* instead of resizing
   ([`src/crypto/ctam_client.cpp:669`](../../../../../src/crypto/ctam_client.cpp)).
-- **The gap is client-side**: `CtamRestClient` binds only `admin/reset` (destructive;
-  forbids BNG metadata) and `admin/trunk/rewind`. **No binding for
-  `/admin/context-size`, and no caller anywhere** maps a header's `nMajorWorkCtxSize`
-  onto a daemon resize. CTAM is a pure slave; it must be told.
+- ~~**The gap is client-side**: no binding for `/admin/context-size`, and no caller
+  anywhere maps a header's `nMajorWorkCtxSize` onto a daemon resize.~~ **Closed
+  2026-07-19**: `CtamRestClient::AdminResizeContext` binds the endpoint (bounds-checked
+  against the consensus floor 27 and the daemon ceiling `MAX_MAJOR_CONTEXT_SIZE = 63`)
+  and `CtamRestClient::EnsureContextSize` wraps status-check + resize + re-status.
 
-**Required wiring** (node-orchestrated): at mine and verify time, if the header's
-`nMajorWorkCtxSize` differs from the daemon's live `context_size`, issue
-`POST /admin/context-size` first, then solve/replay with
-`context_size_difficulty = <header value>`. Touch points: `SolveHeader` /
-`VerifyHeader` ([`src/node/ctam_miner.cpp`](../../../../../src/node/ctam_miner.cpp))
-and the test harness `SyncCtamToActiveChain`
-([`src/test/util/setup_common.cpp:457`](../../../../../src/test/util/setup_common.cpp)),
-whose reset-and-replay loop must resize per replayed header as the chain's ctx evolves.
+**Wiring landed 2026-07-19** (node-orchestrated): `SolveHeader` and `VerifyHeader`
+call `EnsureContextSize(header.nMajorWorkCtxSize)` before enforcing the trunk-state
+precondition ([`src/node/ctam_miner.cpp`](../../../../../src/node/ctam_miner.cpp)),
+and the test harness `SyncCtamToActiveChain` reset-and-replay loop resizes per
+replayed header as the chain's ctx evolves
+([`src/test/util/setup_common.cpp`](../../../../../src/test/util/setup_common.cpp)).
+Covered by `ctam_rest_client_tests/admin_context_resize_smoke` (live-daemon gated,
+`-- -ctam=1`): grow 27→29 and shrink back are non-destructive (trunk key + BNG
+checkpoint survive), and out-of-bounds requests throw client-side.
 
 ## 4. Test architecture
 
@@ -152,10 +154,15 @@ candidate's own timestamp cannot pick its week).
   for a second boundary — bounded, no OOM concern). Assert: `major_work_ctx_size`
   climbs, `bits` frozen at Phase A's final value.
 
-The existing skeleton `test/functional/feature_dual_pow.py` already has this
-three-act structure; it needs constants retuned to this cadence, `-test=powretargeting`
-added, and its `-ctammining=0` removed (mining goes through the CTAM harness, as in
-`ctam_mining_flows.py`).
+**Landed 2026-07-19**: `test/functional/feature_dual_pow.py` was rewritten to this
+three-act structure. It subclasses `CtamMiningFlowsTest` for the daemon lifecycle
+(external daemon reuse or spawn-from-repo, reset before/after), runs the single
+node with `-test=powretargeting`, and mines through the CTAM harness. Registered in
+`test_runner.py` (`EXTENDED_SCRIPTS`, next to `ctam_mining_flows.py`). Verified
+against the live daemon: Phase A tightened bits `207fffff -> 2007ffff` with ctx
+pinned at 27; Phase C climbed ctx `27 -> 30` with bits frozen, and the daemon's
+`context_size`/trunk checkpoint tracked the tip — the end-to-end consensus-driven
+resize through `SolveHeader`/`VerifyHeader`.
 
 ### Forced build order
 
@@ -167,10 +174,18 @@ refusal verbatim. Phases A/B work at ctx 27 today. Hence:
    **done 2026-07-19** as `-test=powretargeting`; the previously failing unit suites
    (incl. the `validation_block_tests` segfault, which turned out to be
    retargeting-induced) pass again against a live daemon at ctx 27;
-2. `AdminResizeContext` binding in `CtamRestClient` + resize orchestration in
-   `SolveHeader`/`VerifyHeader`/`SyncCtamToActiveChain`;
-3. retune `feature_dual_pow.py`, register in `test_runner.py`;
-4. then the force-CTAM cleanup (drop `-ctammining` + stateless SHA256d fallback).
+2. ~~`AdminResizeContext` binding in `CtamRestClient` + resize orchestration in
+   `SolveHeader`/`VerifyHeader`/`SyncCtamToActiveChain`~~ — **done 2026-07-19**
+   (see §3); Phase C of `feature_dual_pow.py` remains the end-to-end consumer that
+   exercises a consensus-driven resize through `SolveHeader`;
+3. ~~retune `feature_dual_pow.py`, register in `test_runner.py`~~ — **done
+   2026-07-19** (rewritten on the `CtamMiningFlowsTest` harness; registered in
+   `EXTENDED_SCRIPTS`; passes against a live daemon, ctx followed 27 -> 30);
+4. ~~then the force-CTAM cleanup (drop `-ctammining` + stateless SHA256d
+   fallback)~~ — **done 2026-07-19** (see
+   [harden-ctam-mining.md](harden-ctam-mining.md); the C++ suite now requires a
+   live daemon; `pow_tests` retuned for frozen-default regtest, tracked in
+   `/borken_tests.md`).
 
 ## 5. Related defects (tracked, not yet fixed)
 

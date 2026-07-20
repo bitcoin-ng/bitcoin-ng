@@ -72,8 +72,6 @@ static bool CheckFilterLookups(BlockFilterIndex& filter_index, const CBlockIndex
 bool BuildChainTestingSetup::EnsureCtamAt(const CBlockIndex* pindex)
 {
     const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
-    if (!options.enabled) return true;
-
     const uint64_t expected_height{static_cast<uint64_t>(pindex->nHeight)};
     const std::string expected_hash{pindex->GetBlockHash().ToString()};
     CtamRestClient client{options.client_options};
@@ -142,10 +140,6 @@ CBlock BuildChainTestingSetup::CreateBlock(const CBlockIndex* prev,
         block.hashMerkleRoot = BlockMerkleRoot(block);
     }
 
-    if (!node::CtamMiningBackend{gArgs}.Enabled()) {
-        while (!CheckProofOfWork(block.GetHash(), block.nBits, m_node.chainman->GetConsensus())) ++block.nNonce;
-    }
-
     return block;
 }
 
@@ -163,11 +157,9 @@ bool BuildChainTestingSetup::BuildChain(const CBlockIndex* pindex,
     chain.resize(length);
     for (auto& block : chain) {
         block = std::make_shared<CBlock>(CreateBlock(pindex, no_txns, coinbase_script_pub_key));
-        if (node::CtamMiningBackend{gArgs}.Enabled()) {
-            uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-            if (!node::CtamMiningBackend{gArgs}.SolveHeader(m_interrupt, *block, max_tries, pindex->nHeight, pindex->GetBlockHash())) {
-                return false;
-            }
+        uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
+        if (!node::CtamMiningBackend{gArgs}.SolveHeader(m_interrupt, *block, max_tries, pindex->nHeight, pindex->GetBlockHash())) {
+            return false;
         }
         CBlockHeader header = block->GetBlockHeader();
 

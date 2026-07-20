@@ -158,7 +158,6 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
     @classmethod
     def ctam_node_args(cls):
         return [
-            "-ctammining=1",
             f"-ctamresturl={cls.ctam_url()}",
             "-fallbackfee=0.0002",
         ]
@@ -505,7 +504,7 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
     def test_mining_fails_without_ctam_fallback(self):
         self.log.info("Restart a miner against an unavailable CTAM REST endpoint")
         bad_url = "http://127.0.0.1:1/"
-        self.restart_node(0, extra_args=["-ctammining=1", f"-ctamresturl={bad_url}", "-fallbackfee=0.0002"])
+        self.restart_node(0, extra_args=[f"-ctamresturl={bad_url}", "-fallbackfee=0.0002"])
         node = self.nodes[0]
         start_height = node.getblockcount()
         try:

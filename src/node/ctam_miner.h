@@ -23,7 +23,6 @@ class SignalInterrupt;
 namespace node {
 
 struct CtamMiningOptions {
-    bool enabled{true};
     CTAMClientOptions client_options;
 };
 
@@ -45,7 +44,6 @@ class CtamMiningBackend
 public:
     explicit CtamMiningBackend(const ArgsManager& args);
 
-    bool Enabled() const;
     uint32_t GetLiveContextSize() const;
     CTAMDifficultyTriple BuildDifficulty(const CBlockHeader& header) const;
     CtamHeaderMiningWork BuildHeaderWork(const CBlockHeader& header) const;

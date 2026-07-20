@@ -96,16 +96,9 @@ protected:
 
 COutPoint MineBlock(const NodeContext& node, std::shared_ptr<CBlock>& block)
 {
-    if (node::CtamMiningBackend{*Assert(node.args)}.Enabled()) {
-        uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-        if (!node::CtamMiningBackend{*Assert(node.args)}.SolveHeader(*Assert(node.chainman), *block, max_tries)) {
-            return {};
-        }
-    } else {
-        while (!CheckProofOfWork(block->GetHash(), block->nBits, Params().GetConsensus())) {
-            ++block->nNonce;
-            assert(block->nNonce);
-        }
+    uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
+    if (!node::CtamMiningBackend{*Assert(node.args)}.SolveHeader(*Assert(node.chainman), *block, max_tries)) {
+        return {};
     }
 
     return ProcessBlock(node, block);

@@ -114,6 +114,9 @@ BOOST_AUTO_TEST_CASE(dual_pow_week_parity_uses_parent_mtp)
 BOOST_AUTO_TEST_CASE(ctam_major_retarget_clamp_and_floor)
 {
     auto consensus{CreateChainParams(*m_node.args, ChainType::REGTEST)->GetConsensus()};
+    // Default regtest is frozen (-test=powretargeting opt-in); this test covers
+    // the retarget formula itself, so enable retargeting on the local copy.
+    consensus.fPowNoRetargeting = false;
 
     auto fast{MakeRetargetChain(consensus, consensus.nPowTargetSpacing / 8, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
     consensus.dual_pow_epoch = fast.back().GetMedianTimePast() - consensus.dual_pow_week_seconds;

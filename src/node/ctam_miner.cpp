@@ -107,7 +107,6 @@ bool CtamTrunkMatchesBlock(const CtamRestClient::StatusResult& status, int heigh
 CtamMiningOptions GetCtamMiningOptions(const ArgsManager& args)
 {
     return {
-        .enabled = args.GetBoolArg("-ctammining", true),
         .client_options = {
             .base_url = args.GetArg("-ctamresturl", "http://127.0.0.1:8080/"),
             .timeout_ms = static_cast<int>(args.GetIntArg("-ctamtimeoutms", DEFAULT_CTAM_TIMEOUT_MS)),
@@ -129,11 +128,6 @@ CtamMiningBackend::CtamMiningBackend(const ArgsManager& args)
 {
 }
 
-bool CtamMiningBackend::Enabled() const
-{
-    return m_options.enabled;
-}
-
 uint32_t CtamMiningBackend::GetLiveContextSize() const
 {
     CtamRestClient client{m_options.client_options};
@@ -152,9 +146,6 @@ CtamHeaderMiningWork CtamMiningBackend::BuildHeaderWork(const CBlockHeader& head
 
 bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlockHeader& header, uint64_t& max_tries, int expected_trunk_height, const uint256& expected_trunk_hash) const
 {
-    if (!Enabled()) {
-        throw std::logic_error("CTAM mining backend is disabled");
-    }
     if (max_tries == 0 || interrupt) {
         return false;
     }
@@ -163,8 +154,11 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
     }
 
     CtamRestClient client{m_options.client_options};
-    const auto status = client.Status();
     const CTAMDifficultyTriple difficulty = BuildCtamDifficulty(header);
+    // A memory retarget makes the candidate header demand a context the daemon
+    // does not have yet; reconcile the daemon (non-destructive resize) before
+    // enforcing the trunk-state precondition.
+    const auto status = client.EnsureContextSize(difficulty.major_ctam_difficulty_context_size);
     RequireCtamTrunkState(status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size);
     const CtamHeaderMiningWork work = BuildHeaderWork(header);
 
@@ -272,14 +266,12 @@ bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& h
 
 bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_trunk_height, const uint256& expected_trunk_hash) const
 {
-    if (!Enabled()) {
-        return true;
-    }
-
     try {
         CtamRestClient client{m_options.client_options};
-        const auto status = client.Status();
         const CTAMDifficultyTriple difficulty = BuildCtamDifficulty(header);
+        // Replaying the digest requires the daemon's live context to equal the
+        // header's nMajorWorkCtxSize; resize (non-destructive) on mismatch.
+        const auto status = client.EnsureContextSize(difficulty.major_ctam_difficulty_context_size);
         if (CtamTrunkMatchesBlock(status, expected_trunk_height + 1, header.GetHash(), difficulty.major_ctam_difficulty_context_size)) {
             return true;
         }

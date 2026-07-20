@@ -621,6 +621,45 @@ CtamRestClient::ResetResult CtamRestClient::AdminReset(uint32_t context_size, st
     };
 }
 
+CtamRestClient::ResizeContextResult CtamRestClient::AdminResizeContext(uint32_t context_size) const
+{
+    if (context_size < CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) {
+        throw std::runtime_error("CTAM resize context_size is below the BNG consensus minimum");
+    }
+    if (context_size > CTAMDifficultyTriple::MAX_MAJOR_CONTEXT_SIZE) {
+        throw std::runtime_error("CTAM resize context_size is above the daemon ceiling");
+    }
+
+    UniValue payload(UniValue::VOBJ);
+    payload.pushKV("context_size", context_size);
+
+    const UniValue response = RequestJSON(EVHTTP_REQ_POST, "admin/context-size", payload.write());
+    const ResizeContextResult result{
+        .old_context_size = RequireJSONUInt32(response, "old", "/admin/context-size"),
+        .new_context_size = RequireJSONUInt32(response, "new", "/admin/context-size"),
+    };
+    if (result.new_context_size != context_size) {
+        throw std::runtime_error(strprintf("CTAM /admin/context-size resized to %u instead of the requested %u", result.new_context_size, context_size));
+    }
+    return result;
+}
+
+CtamRestClient::StatusResult CtamRestClient::EnsureContextSize(uint32_t context_size) const
+{
+    StatusResult status = Status();
+    if (status.context_size == context_size) {
+        return status;
+    }
+
+    const ResizeContextResult resize = AdminResizeContext(context_size);
+    LogInfo("CTAM context_size resized %u -> %u\n", resize.old_context_size, resize.new_context_size);
+    status = Status();
+    if (status.context_size != context_size) {
+        throw std::runtime_error(strprintf("CTAM context_size %u after resize does not match requested %u", status.context_size, context_size));
+    }
+    return status;
+}
+
 CtamRestClient::RewindResult CtamRestClient::Rewind(uint64_t tip_height, std::string_view tip_block_hash,
                                                     uint64_t back_to_height, std::string_view back_to_block_hash,
                                                     std::optional<uint64_t> num_of_commits) const

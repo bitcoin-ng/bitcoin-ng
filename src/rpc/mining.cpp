@@ -140,22 +140,6 @@ static RPCHelpMan getnetworkhashps()
     };
 }
 
-static bool GenerateLegacySha256dBlock(ChainstateManager& chainman, CBlock& block, uint64_t& max_tries)
-{
-    while (max_tries > 0 && block.nNonce < std::numeric_limits<uint32_t>::max() && !CheckProofOfWork(block.GetHash(), block.nBits, chainman.GetConsensus()) && !chainman.m_interrupt) {
-        ++block.nNonce;
-        --max_tries;
-    }
-    if (max_tries == 0 || chainman.m_interrupt) {
-        return false;
-    }
-    if (block.nNonce == std::numeric_limits<uint32_t>::max()) {
-        return true;
-    }
-
-    return true;
-}
-
 static bool GenerateCtamBlock(ChainstateManager& chainman, const ArgsManager& args, CBlock& block, uint64_t& max_tries)
 {
     try {
@@ -171,7 +155,7 @@ static bool GenerateBlock(ChainstateManager& chainman, const ArgsManager& args, 
     block_out.reset();
     block.hashMerkleRoot = BlockMerkleRoot(block);
 
-    const bool solved = CtamMiningBackend{args}.Enabled() ? GenerateCtamBlock(chainman, args, block, max_tries) : GenerateLegacySha256dBlock(chainman, block, max_tries);
+    const bool solved = GenerateCtamBlock(chainman, args, block, max_tries);
     if (!solved) {
         return false;
     }

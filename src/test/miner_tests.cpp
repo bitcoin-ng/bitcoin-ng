@@ -681,9 +681,7 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
     BlockAssembler::Options options;
     options.coinbase_output_script = scriptPubKey;
     node::CtamMiningBackend ctam_mining{gArgs};
-    if (ctam_mining.Enabled()) {
-        gArgs.ForceSetArg("-ctamtestdiffbits", strprintf("%u", CTAM_MINER_TEST_ENERGY_BITS));
-    }
+    gArgs.ForceSetArg("-ctamtestdiffbits", strprintf("%u", CTAM_MINER_TEST_ENERGY_BITS));
 
     // Create and check a simple template
     std::unique_ptr<BlockTemplate> block_template = mining->createNewBlock(options);
@@ -713,19 +711,13 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
             // verification by coincidence. Grind the nonce if needed:
             std::string reason;
             std::string debug;
-            if (ctam_mining.Enabled()) {
-                // CTAM proof-of-work is a server-side digest-vs-target check,
-                // so grind the nonce against checkBlock itself until the
-                // digest misses the target; at the easy test bits an unsolved
-                // header passes by coincidence with probability ~1/2.
-                block.nBits = CTAM_MINER_TEST_ENERGY_BITS;
-                while (mining->checkBlock(block, {.check_pow = true}, reason, debug)) {
-                    block.nNonce++;
-                }
-            } else {
-                while (CheckProofOfWork(block.GetHash(), block.nBits, Assert(m_node.chainman)->GetParams().GetConsensus())) {
-                    block.nNonce++;
-                }
+            // CTAM proof-of-work is a server-side digest-vs-target check,
+            // so grind the nonce against checkBlock itself until the
+            // digest misses the target; at the easy test bits an unsolved
+            // header passes by coincidence with probability ~1/2.
+            block.nBits = CTAM_MINER_TEST_ENERGY_BITS;
+            while (mining->checkBlock(block, {.check_pow = true}, reason, debug)) {
+                block.nNonce++;
             }
 
             BOOST_REQUIRE(!mining->checkBlock(block, {.check_pow = true}, reason, debug));
@@ -739,7 +731,6 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
     static_assert(std::size(BLOCKINFO) == 110, "Should have 110 blocks to import");
     int baseheight = 0;
     std::vector<CTransactionRef> txFirst;
-    const auto& consensus{Assert(m_node.chainman)->GetParams().GetConsensus()};
     for (const auto& bi : BLOCKINFO) {
         const int current_height{mining->getTip()->height};
 
@@ -760,11 +751,9 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
             const CBlockIndex* tip = Assert(m_node.chainman)->ActiveChain().Tip();
             block.nVersion = VERSIONBITS_TOP_BITS;
             block.nTime = tip->GetMedianTimePast() + 1;
-            if (ctam_mining.Enabled()) {
-                // Exercise the CTAM mining lifecycle without spending minutes
-                // per bootstrap block at the inherited BNG target.
-                block.nBits = CTAM_MINER_TEST_ENERGY_BITS;
-            }
+            // Exercise the CTAM mining lifecycle without spending minutes
+            // per bootstrap block at the inherited BNG target.
+            block.nBits = CTAM_MINER_TEST_ENERGY_BITS;
             txCoinbase.version = 1;
             txCoinbase.vin[0].scriptSig = CScript{} << (current_height + 1) << bi.extranonce;
             txCoinbase.vout.resize(1); // Ignore the (optional) segwit commitment added by CreateNewBlock (as the hardcoded nonces don't account for this)
@@ -778,32 +767,14 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
         }
 
         // The block template does not have proof-of-work, so solve it.
-        bool solved{false};
-        if (ctam_mining.Enabled()) {
-            uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-            solved = ctam_mining.SolveHeader(*Assert(m_node.chainman), block, max_tries);
-        } else {
-            for (uint32_t nonce = 0; nonce < std::numeric_limits<uint32_t>::max(); ++nonce) {
-                block.nNonce = nonce;
-                if (CheckProofOfWork(block.GetHash(), block.nBits, consensus)) {
-                    solved = true;
-                    break;
-                }
-            }
-        }
-        BOOST_REQUIRE(solved);
+        uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
+        BOOST_REQUIRE(ctam_mining.SolveHeader(*Assert(m_node.chainman), block, max_tries));
 
         std::shared_ptr<const CBlock> shared_pblock = std::make_shared<const CBlock>(block);
-        // Alternate calls between Chainman's ProcessNewBlock and submitSolution
-        // via the Mining interface. The former is used by net_processing as well
-        // as the submitblock RPC. CTAM mining is server-side, so CTAM-enabled
-        // runs accept the solved block directly after SolveHeader commits the
-        // winning branch; submitSolution remains legacy interface coverage.
-        if (ctam_mining.Enabled() || current_height % 2 == 0) {
-            BOOST_REQUIRE(Assert(m_node.chainman)->ProcessNewBlock(shared_pblock, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr));
-        } else {
-            BOOST_REQUIRE(block_template->submitSolution(block.nVersion, block.nTime, block.nNonce, MakeTransactionRef(txCoinbase)));
-        }
+        // CTAM mining is server-side: the solved block is accepted directly via
+        // ProcessNewBlock (as net_processing and the submitblock RPC would do)
+        // after SolveHeader commits the winning branch.
+        BOOST_REQUIRE(Assert(m_node.chainman)->ProcessNewBlock(shared_pblock, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr));
         {
             LOCK(cs_main);
             // The above calls don't guarantee the tip is actually updated, so

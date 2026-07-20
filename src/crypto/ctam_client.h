@@ -27,6 +27,10 @@ struct CTAMClientOptions {
 
 struct CTAMDifficultyTriple {
     static constexpr uint32_t MIN_MAJOR_CONTEXT_SIZE{27};
+    //! Daemon resize ceiling: /admin/context-size rejects context_size >= 64.
+    //! The consensus-level maximum is still an open GIP-0003 question; this
+    //! only mirrors what the daemon can physically build.
+    static constexpr uint32_t MAX_MAJOR_CONTEXT_SIZE{63};
     static constexpr uint32_t DEFAULT_MAJOR_CONTEXT_SIZE{MIN_MAJOR_CONTEXT_SIZE};
     static constexpr uint8_t CONSENSUS_MINOR_ROUNDS{16};
     static constexpr uint8_t MAX_MINOR_ROUNDS{64};
@@ -121,6 +125,11 @@ public:
         uint64_t branch_count;
     };
 
+    struct ResizeContextResult {
+        uint32_t old_context_size;
+        uint32_t new_context_size;
+    };
+
     struct RewindResult {
         std::string status;
         uint64_t old_height;
@@ -144,6 +153,14 @@ public:
     CommitBranchResult CommitBranch(uint64_t branch_key) const;
     CommitBranchResult CommitBranch(uint64_t branch_key, uint64_t bng_height, std::string_view bng_block_hash) const;
     ResetResult AdminReset(uint32_t context_size, std::optional<uint64_t> bng_height = std::nullopt, std::optional<std::string_view> bng_block_hash = std::nullopt) const;
+    //! POST /admin/context-size: non-destructive synchronous-blocking resize of
+    //! the live context (trunk key, BNG checkpoint and branches survive).
+    ResizeContextResult AdminResizeContext(uint32_t context_size) const;
+    //! Resize the daemon to context_size if its live context differs, then
+    //! return a fresh status. The daemon demands the request's
+    //! context_size_difficulty exactly equal its live context, so callers must
+    //! reconcile before solving or replaying a header.
+    StatusResult EnsureContextSize(uint32_t context_size) const;
     RewindResult Rewind(uint64_t tip_height, std::string_view tip_block_hash,
                         uint64_t back_to_height, std::string_view back_to_block_hash,
                         std::optional<uint64_t> num_of_commits = std::nullopt) const;

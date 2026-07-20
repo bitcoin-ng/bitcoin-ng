@@ -106,10 +106,6 @@ static NetworkSetup g_networksetup_instance;
 void ResetCtamStateForTest()
 {
     const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
-    if (!options.enabled) {
-        return;
-    }
-
     const auto reset = CtamRestClient{options.client_options}.AdminReset(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
     if (reset.status != "reset" || reset.context_size != BNG_MAJOR_WORK_CTX_SIZE_DEFAULT || reset.trunk_key != 0 ||
         reset.bng_height || reset.bng_block_hash || reset.branch_count != 0) {
@@ -435,20 +431,16 @@ CBlock TestChain100Setup::CreateBlock(
     }
     RegenerateCommitments(block, *Assert(m_node.chainman));
 
-    if (node::CtamMiningBackend{gArgs}.Enabled()) {
-        // A previous CreateAndProcessBlock may have committed a branch to CTAM
-        // for a block that BNG consensus then rejected, leaving CTAM's trunk
-        // ahead of the active tip. Reconcile CTAM to the active tip (rewinding
-        // when possible) before solving so SolveHeader's trunk-state
-        // precondition holds.
-        const CBlockIndex* tip{WITH_LOCK(::cs_main, return Assert(m_node.chainman)->ActiveChain().Tip())};
-        SyncCtamToActiveChain(tip);
-        uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-        if (!node::CtamMiningBackend{gArgs}.SolveHeader(*Assert(m_node.chainman), block, max_tries)) {
-            throw std::runtime_error("CTAM failed to solve test block");
-        }
-    } else {
-        while (!CheckProofOfWork(block.GetHash(), block.nBits, m_node.chainman->GetConsensus())) ++block.nNonce;
+    // A previous CreateAndProcessBlock may have committed a branch to CTAM
+    // for a block that BNG consensus then rejected, leaving CTAM's trunk
+    // ahead of the active tip. Reconcile CTAM to the active tip (rewinding
+    // when possible) before solving so SolveHeader's trunk-state
+    // precondition holds.
+    const CBlockIndex* tip{WITH_LOCK(::cs_main, return Assert(m_node.chainman)->ActiveChain().Tip())};
+    SyncCtamToActiveChain(tip);
+    uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
+    if (!node::CtamMiningBackend{gArgs}.SolveHeader(*Assert(m_node.chainman), block, max_tries)) {
+        throw std::runtime_error("CTAM failed to solve test block");
     }
 
     return block;
@@ -457,8 +449,6 @@ CBlock TestChain100Setup::CreateBlock(
 void TestChain100Setup::SyncCtamToActiveChain(const CBlockIndex* pindex)
 {
     const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
-    if (!options.enabled) return;
-
     if (pindex == nullptr) {
         throw std::runtime_error("Cannot sync CTAM to a null active-chain index");
     }
@@ -509,6 +499,7 @@ void TestChain100Setup::SyncCtamToActiveChain(const CBlockIndex* pindex)
         }
     }
 
+    uint32_t live_context_size{reset.context_size};
     for (const CBlockIndex* replay_index : replay_indices) {
         CBlock block;
         if (!m_node.chainman->m_blockman.ReadBlock(block, *replay_index)) {
@@ -516,7 +507,15 @@ void TestChain100Setup::SyncCtamToActiveChain(const CBlockIndex* pindex)
         }
         const CBlockHeader header{block.GetBlockHeader()};
         const CtamHeaderMiningWork work{BuildCtamHeaderMiningWork(header)};
-        const auto branch{client.PostCtaSha256Message(work.work_bytes, node::BuildCtamDifficulty(header), /*keep_branch=*/true)};
+        const CTAMDifficultyTriple difficulty{node::BuildCtamDifficulty(header)};
+        // With retargeting enabled the chain's nMajorWorkCtxSize evolves along
+        // the replayed prefix; the daemon must be resized to each header's
+        // context before its digest can be replayed.
+        if (difficulty.major_ctam_difficulty_context_size != live_context_size) {
+            const auto resize{client.AdminResizeContext(difficulty.major_ctam_difficulty_context_size)};
+            live_context_size = resize.new_context_size;
+        }
+        const auto branch{client.PostCtaSha256Message(work.work_bytes, difficulty, /*keep_branch=*/true)};
         if (!branch.branch_kept) {
             throw std::runtime_error("CTAM did not retain replay branch while syncing to active chain");
         }

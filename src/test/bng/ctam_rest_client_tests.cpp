@@ -123,6 +123,45 @@ BOOST_AUTO_TEST_CASE(status_and_kept_branch_commit_smoke)
     BOOST_CHECK_EQUAL(committed_status.branch_count, 0U);
 }
 
+BOOST_AUTO_TEST_CASE(admin_context_resize_smoke)
+{
+    if (!CTAMTestsEnabled()) {
+        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: rerun with -- -ctam=1 and a local CTAM daemon");
+        return;
+    }
+
+    CtamRestClient client{GetCTAMClientOptions()};
+
+    BOOST_CHECK_THROW(client.AdminResizeContext(CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE - 1), std::runtime_error);
+    BOOST_CHECK_THROW(client.AdminResizeContext(CTAMDifficultyTriple::MAX_MAJOR_CONTEXT_SIZE + 1), std::runtime_error);
+
+    const auto before = client.Status();
+    if (before.context_size + 2 > CTAMDifficultyTriple::MAX_MAJOR_CONTEXT_SIZE) {
+        BOOST_TEST_MESSAGE("skipping admin_context_resize_smoke: local CTAM context_size " +
+                           std::to_string(before.context_size) + " is too close to the daemon ceiling");
+        return;
+    }
+    const uint32_t grown{before.context_size + 2};
+
+    const auto grow = client.AdminResizeContext(grown);
+    BOOST_CHECK_EQUAL(grow.old_context_size, before.context_size);
+    BOOST_CHECK_EQUAL(grow.new_context_size, grown);
+
+    // Resize must be non-destructive: trunk key and BNG checkpoint survive.
+    const auto grown_status = client.Status();
+    BOOST_CHECK_EQUAL(grown_status.context_size, grown);
+    BOOST_CHECK_EQUAL(grown_status.trunk_key, before.trunk_key);
+    BOOST_CHECK(grown_status.bng_height == before.bng_height);
+    BOOST_CHECK(grown_status.bng_block_hash == before.bng_block_hash);
+
+    // EnsureContextSize: no-op at the live size, shrink back on mismatch.
+    const auto ensured_noop = client.EnsureContextSize(grown);
+    BOOST_CHECK_EQUAL(ensured_noop.context_size, grown);
+    const auto ensured_back = client.EnsureContextSize(before.context_size);
+    BOOST_CHECK_EQUAL(ensured_back.context_size, before.context_size);
+    BOOST_CHECK_EQUAL(ensured_back.trunk_key, before.trunk_key);
+}
+
 BOOST_AUTO_TEST_CASE(csha256_mining_smoke)
 {
     if (!CTAMTestsEnabled()) {

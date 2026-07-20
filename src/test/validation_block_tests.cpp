@@ -104,7 +104,6 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const uint256& prev_hash)
 void MinerTestingSetup::SyncCtamToHeaderChain(const CBlockIndex* target)
 {
     const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
-    if (!options.enabled) return;
     BOOST_REQUIRE(target != nullptr);
 
     CtamRestClient client{options.client_options};
@@ -176,18 +175,12 @@ std::shared_ptr<CBlock> MinerTestingSetup::FinalizeBlock(std::shared_ptr<CBlock>
 
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
 
-    if (node::CtamMiningBackend{gArgs}.Enabled()) {
-        // CTAM proof-of-work is solved against the trunk state at the block's
-        // parent, which may be on any branch of the tree this suite builds.
-        SyncCtamToHeaderChain(prev_block);
-        uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-        BOOST_REQUIRE(node::CtamMiningBackend{gArgs}.SolveHeader(m_node.chainman->m_interrupt, *pblock, max_tries,
-                                                                 prev_block->nHeight, prev_block->GetBlockHash()));
-    } else {
-        while (!CheckProofOfWork(pblock->GetHash(), pblock->nBits, Params().GetConsensus())) {
-            ++(pblock->nNonce);
-        }
-    }
+    // CTAM proof-of-work is solved against the trunk state at the block's
+    // parent, which may be on any branch of the tree this suite builds.
+    SyncCtamToHeaderChain(prev_block);
+    uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
+    BOOST_REQUIRE(node::CtamMiningBackend{gArgs}.SolveHeader(m_node.chainman->m_interrupt, *pblock, max_tries,
+                                                             prev_block->nHeight, prev_block->GetBlockHash()));
 
     // submit block header, so that miner can get the block height from the
     // global state and the node has the topology of the chain
