@@ -30,6 +30,20 @@ Companions: [energy-vs-mem.md](energy-vs-mem.md) (concept),
    2026-07-19.** Exactly one functional test passes it.
 4. **One dedicated functional test** — `test/functional/feature_dual_pow.py` — owns
    the weekly energy↔memory alternation scenario end-to-end.
+5. **One CTAM daemon per node, always.** No node ever shares a daemon process with
+   another node. The daemon holds one mutable trunk (`context_size`, the
+   `bng_height`/`bng_block_hash` checkpoint, kept branches) with no notion of "whose"
+   chain view it reflects; two nodes hitting the same daemon with independent, possibly
+   divergent `PostCtaSha256Message`/`CommitBranch` calls is a concurrency model nobody
+   has designed or verified. Rather than design commit-ordering semantics for a shared
+   daemon, we avoid concurrency at this level entirely: every node gets its own daemon
+   (own port, own trunk), matching the isolation multi-node functional tests already
+   assume for blockchain state. Resolves open question 5 below. **Decision only —
+   not yet implemented**: `ctam_mining_flows.py` currently spawns 3 nodes sharing one
+   `-ctamresturl` ([test/functional/ctam_mining_flows.py:114-115,161](../../../../../test/functional/ctam_mining_flows.py)),
+   which is now known-divergent from this decision and safe only because no existing
+   scenario there makes the nodes' chains diverge. Needs per-node port allocation
+   before any multi-node divergent-mining test is written.
 
 ## 2. What the first test runs uncovered
 
@@ -214,38 +228,92 @@ curl -s -X POST http://127.0.0.1:8080/admin/context-size \
 # => {"old":27,"new":29}   (trunk_key / bng checkpoint / branches preserved)
 ```
 
-## 7. Open questions — feedback needed
+## 7. Open questions & resolutions
 
-1. **Consensus ceiling for `nMajorWorkCtxSize`.** What maximum should consensus
-   enforce? The daemon caps at `< 64`, but 2^63 bytes is physically meaningless — a
-   deliberate consensus max (e.g. 40? 48?) should be chosen and enforced in
-   `GetNextCtamMajor`/`CheckBlockHeader` rather than inheriting the uint16 clamp.
-   What's the intended long-run memory envelope?
-2. **Resize semantics under load.** `/admin/context-size` is `synchronous-blocking`.
-   Is it safe/defined while a mining job is running or branches are outstanding?
-   Should the node stop jobs before resizing? At production sizes (GiB+), what is the
-   expected resize latency, and is blocking mine/verify on it acceptable?
-3. **Shrink policy.** Memory retargets can go down (−1/−2 steps, floor 27). Should the
-   node eagerly shrink the daemon on downward retargets, or lazily stay large (faster,
-   more RAM)? Does shrink lose any state needed to re-verify recent blocks at their
-   *older, larger* ctx during reorgs?
-4. **Verify-time resize on historical/reorged headers.** `VerifyHeader` replays a
-   digest at the header's ctx. During reorgs or header-first sync, consecutive
-   verifications may demand alternating ctx values — resize thrash. Is
-   resize-per-verify acceptable, or does the daemon need a verify mode decoupled from
-   the live trunk context?
-5. **Multi-node functional tests.** All nodes in a functional test currently share one
-   daemon URL (`ctam_mining_flows.py`, 3 nodes). With per-node trunk checkpoints that
-   already looks fragile; with dynamic ctx it gets worse. Do we need one daemon per
-   node (port allocation in the framework), or is a shared daemon with strict
-   commit-ordering the intended model?
+1. **Consensus ceiling for `nMajorWorkCtxSize`.** *Resolved 2026-07-20*: not worth
+   pinning down precisely. The long-run hardware/memory envelope is genuinely
+   open-ended — we don't know how many years out or how much state the project will
+   need, and at these context sizes (`2^N` bytes) the resulting difficulty is already
+   so high it doesn't matter exactly where the ceiling sits; a specific number like 40
+   or 48 would just be a guess to revisit later for no real benefit. No new
+   consensus-level maximum is being added in `GetNextCtamMajor`/`CheckBlockHeader`;
+   the daemon's existing ceiling (`< 64`, `MAX_MAJOR_CONTEXT_SIZE = 63`) remains the
+   practical bound for the working chain. What *does* matter: tests exist to check
+   logic, not to burn memory, so they must stay deliberately low — Phase C of
+   `feature_dual_pow.py` only exercises ctx 27→30, nowhere near the ceiling, and that
+   stays the pattern for future tests.
+2. **Resize semantics under load.** *Resolved 2026-07-20*: `/admin/context-size` is
+   blocking on both sides of the wire — the daemon takes a lock for the duration of
+   the resize, and the client call blocks until it releases. The node does not need
+   to separately "drain" jobs first: issuing the resize call is itself what
+   invalidates any in-flight mining jobs — once the resize starts (lock acquired),
+   all parallel jobs against that daemon are canceled, full stop, rather than left
+   to race against a context size that's changing under them. This is only sound
+   because of decision 5 (§1): one CTAM daemon per node, never shared, so "cancel
+   every outstanding job on this daemon" and "cancel every outstanding job for this
+   node" are the same statement — there is no other node's work to disturb. If daemon
+   sharing across nodes is ever introduced, this needs revisiting; not in scope now.
+   Latency: expected in the seconds even at GiB-scale context sizes, which is
+   negligible against the 600s (10-minute) block target spacing — blocking mine/verify
+   on it is acceptable.
+3. **Shrink policy.** *Resolved 2026-07-20*: not the node's call. The node/client
+   side only orchestrates — it asks the daemon to be at the ctx the consensus header
+   demands (`EnsureContextSize`) and does not otherwise second-guess *how* that's
+   achieved. Whether to shrink eagerly on a downward retarget or stay lazily large is
+   a server-side memory-management concern, owned entirely by the CTAM daemon
+   implementation; the node has no opinion and no lever to pull beyond the resize
+   call itself. Same applies to whether shrinking loses state needed to re-verify
+   older, larger-ctx blocks during reorgs — that's the daemon's problem to solve
+   (e.g. by not actually discarding on shrink, or regenerating on demand), not
+   something the node-side orchestration needs to model.
+4. **Verify-time resize on historical/reorged headers.** *Acknowledged 2026-07-20,
+   deferred as daemon-side optimization work — not resolved here.* This is the
+   sharpest question of the set: it's really about how well-balanced the daemon's
+   shrink/grow behavior is under verification-driven resize thrash, and that's a
+   server-side optimization problem, not something to settle in this doc. For now,
+   the answer to "is resize-per-verify acceptable" is yes as-is: the latency finding
+   from question 2 (seconds, negligible against the 600s block spacing) covers the
+   verify path too, so no decoupled verify mode is needed yet.
+
+   Sketch of the optimization space, for whoever picks this up on the daemon side:
+   - Separate *speculative/uncommitted* resizes (pure verification that never extends
+     the trunk) from *committed* resizes (post-mining, or a verify that does extend
+     the trunk). Uncommitted resize has nothing durable riding on it, so it can afford
+     to be lazy in a way committed resize can't.
+   - Grow and shrink are structured to make repeated back-and-forth cheap rather than
+     symmetric-cost operations: growing deterministically reseeds new addresses from
+     the consensus-blessed `minrndseed.blob` (§3), while shrinking keeps existing
+     state resident in the lower portion of the addressable heap and just narrows the
+     addressable window instead of discarding it — the address space is effectively
+     nested, so a later grow-back doesn't need to regenerate what a shrink already
+     preserved underneath. That structure is consistent with §3's smoke-test finding
+     that grow/shrink are non-destructive (trunk key + BNG checkpoint survive) and
+     fast.
+   - Not blocking the current node-orchestrated resize approach; tracked as future
+     daemon-side work.
+5. **Multi-node functional tests.** *Resolved 2026-07-20*: one daemon per node,
+   always — see decision 5 in §1. No commit-ordering semantics for a shared daemon
+   will be designed; concurrency at this level is avoided outright. **Not yet
+   implemented**: `ctam_mining_flows.py` still spawns 3 nodes against one shared
+   daemon URL; needs per-node port allocation before any multi-node divergent-mining
+   test (e.g. a reorg test where two nodes mine competing branches) can be written.
 6. **Per-test daemon hygiene.** Once the C++ suite requires a live daemon
    (force-CTAM), should `run-all-tests.sh` own the daemon lifecycle (spawn/reset per
-   suite or per test) so tests can't contaminate each other's context size/trunk?
-7. **`TestChain100Setup` timestamps.** With regtest frozen again the 1s fossil spacing
-   is harmless. Retune to `+nPowTargetSpacing` anyway as hygiene (and to keep the
-   option of enabling retargeting in unit tests later), or leave untouched to minimize
-   churn against upstream?
+   suite or per test) so tests can't contaminate each other's context size/trunk? -> not required as long as each test call admin/reset before starting.
+7. **`TestChain100Setup` timestamps.** *Resolved 2026-07-20*: leave the default
+   untouched. `TestChain100Setup`'s 1s fossil spacing stays as-is for the frozen-regtest
+   default (decision 2, §1) — that's the vast majority of tests, they never read
+   timestamps for retargeting, and matching upstream there means zero churn.
+   Retiming only matters for the tests that explicitly opt into
+   `-test=powretargeting` (decision 3/8) — i.e. the dual-difficulty and reorg
+   scenarios under [`tests/`](tests/) (`01-retarget-energy-adjustment-test.md` through
+   `06-retarget-clamp-math-mirror-test.md`, and the `0X-reorg-*` series covering
+   reorgs under both the major/memory (`nMajorWorkCtxSize`) and energy (`nBits`)
+   dials). Those tests are the ones that actually need spacing tuned around
+   `nPowTargetSpacing` (per the Phase A/B/C choreography in §4) — and for them,
+   diverging from upstream's 1s convention doesn't matter: upstream compatibility is
+   only a concern for the tests that stay frozen and inherited, not for BNG-specific
+   retargeting scenarios that don't exist upstream at all.
 8. **Flag name.** *Resolved 2026-07-19*: upstream style — `-test=powretargeting` via
    the existing `-test=<option>` mechanism (`TEST_OPTIONS_DOC` + `HasTestOption`), no
    standalone arg. It flips both dials together (single `fPowNoRetargeting`), never
