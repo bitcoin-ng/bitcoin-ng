@@ -592,8 +592,15 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                     get_datadir_path(self.options.tmpdir, i),
                     self.CTAM_STATE_DIRNAME,
                 )
-                extra_args[i] = extra_args[i] + [
-                    f"-ctamresturl={self._provision_ctam_server(i, state_dir=state_dir)}"
+                # Written to bitcoin.conf (not extra_args) so it survives any
+                # later self.start_node()/restart_node() call that passes its
+                # own explicit extra_args: TestNode.start() only falls back to
+                # self.extra_args when the caller passes none, so a value
+                # stashed in extra_args here would silently vanish on restart
+                # and the node would fall back to the unreachable default
+                # ctamresturl (127.0.0.1:8080).
+                extra_confs[i] = extra_confs[i] + [
+                    f"ctamresturl={self._provision_ctam_server(i, state_dir=state_dir)}"
                 ]
         if versions is None:
             versions = [None] * num_nodes
