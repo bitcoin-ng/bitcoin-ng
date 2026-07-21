@@ -18,25 +18,34 @@
        state semantics of each call. Explicitly *not* in scope: how the Rust daemon
        implements any of it.
 
-    -> The heart of the doc is CTAM's **stateful (transactional) model**. Two layers, and the doc needs both:
+    -> The heart of the doc is CTAM's **stateful transactional model**. Two layers, and the doc
+       needs both:
 
-       - **atomic calls** — the 11 REST endpoints, each an indivisible request the daemon serves;
-       - **transactions** — what a caller actually performs, composed from atomic calls.
+       - **calls** — the 11 REST endpoints, each an indivisible request the daemon serves;
+       - **state transitions** — what a caller actually performs, composed from a sequence of calls.
 
-       **Stateful** because the daemon carries the trunk across calls: the same request is not a
-       pure function of its arguments, and can answer differently depending on where the trunk
-       sits. **Transactional** because that state is only ever mutated under commit discipline —
-       all work lands on a branch, **branch state is ephemeral (anything not committed can be
-       lost)**, and commit is the only durable act. So name the transactions by how they end:
+       **The state is the trunk.** *Stateful* because the daemon carries it across calls: the same
+       request is not a pure function of its arguments, and can answer differently depending on
+       where the trunk sits. A transition that ends by updating the trunk is a **mutation**, and
+       `commit` is the only call that performs one — everything else lands on a branch, and
+       **branch state is ephemeral (anything not committed can be lost)**.
 
-       | Transaction | Atomic calls | Ends as | Trunk |
+       *Transactional* is the analogy, not the mechanism, and the doc should say so in a note
+       rather than build the vocabulary on it: the discipline is a database's — work accumulates
+       unobserved on a branch, one explicit commit makes it durable, anything else is rolled back
+       by simply being dropped — but CTAM has no transaction object, no isolation levels and no
+       abort call. There are only branches and the one commit that folds a branch into the trunk.
+
+       So name the transitions by how they end:
+
+       | State transition | Calls | Branch ends as | Trunk |
        |---|---|---|---|
-       | verify and forget | `POST /crypto/cta_sha256`, `keep_branch=false` | discarded — rolled back | untouched |
-       | verify and keep | `POST /crypto/cta_sha256`, `keep_branch=true` | open — retained under `branch_key`, extendable, still ephemeral, but can be used for many hash sum calculations in sequence | untouched |
-       | verify and commit | the above + `POST /branches/{key}/commit` | committed — durable | advances |
+       | verify and forget | `POST /crypto/cta_sha256`, `keep_branch=false` | discarded — rolled back | unchanged |
+       | verify and keep | `POST /crypto/cta_sha256`, `keep_branch=true` | open — retained under `branch_key`, extendable, still ephemeral, but can be used for many hash sum calculations in sequence | unchanged |
+       | verify and commit | the above + `POST /branches/{key}/commit` | consumed — folded into the trunk | **mutated** |
 
        Callers pick by situation: header pre-validation and fork/reorg evaluation forget;
-       speculative or multi-block work holds; **only mining and connecting the active tip commit**
+       speculative or multi-block work keeps; **only mining and connecting the active tip mutate**
        (see [ctam-branches-vs-trunk.md](doc/ctam/ctam-branches-vs-trunk.md)).
 
     -> Both layers are **causally ordered**, and the doc must say so plainly — this is where
@@ -52,11 +61,11 @@
          headers chain on a branch exactly as blocks chain on the trunk. One branch verifies N
          headers ahead of the tip, in order, and that order is load-bearing.
 
-       So "verify and hold" is really *hold to extend*. State the hazard explicitly: nothing blocks
+       So "verify and keep" is really *keep to extend*. State the hazard explicitly: nothing blocks
        `cxor` on an orphaned branch, but doing so silently applies the overlay over the wrong trunk
        generation.
 
-    -> Then, per transaction: which Core call sites drive it (`CBlockHeader`/`CBlockIndex`
+    -> Then, per state transition: which Core call sites drive it (`CBlockHeader`/`CBlockIndex`
        validation, [ctam_sync.cpp](src/node/ctam_sync.cpp), [ctam_miner.cpp](src/node/ctam_miner.cpp)),
        how trunk state is kept in sync with the active chain, and CTAM's role in BNG's PoW model
        relative to Core's existing validation and networking paths. This is what clarifies
