@@ -99,10 +99,58 @@ def ctam_command(repo: Path, state_path: str, port: int) -> list[str]:
     ]
 
 
-def wait_for_health(url: str, retries: int = 80, delay: float = 0.25) -> bool:
+def ctam_request(url: str, path: str, payload=None, *, method: str | None = None):
+    """Minimal CTAM REST call for tests that only need to observe a daemon.
+
+    ctam_mining_flows.py and interface_ctam_rest_mining.py each carry a full
+    CtamRestClient because they drive mining jobs, branches and rewinds. Tests
+    that only read /status or replay one message don't need any of that, so
+    they use this instead of growing a third copy of that client.
+    """
+    base = url if url.endswith("/") else f"{url}/"
+    data = None
+    headers = {}
+    if payload is not None:
+        data = json.dumps(payload).encode("utf-8")
+        headers["content-type"] = "application/json"
+    request = Request(base + path, data=data, headers=headers,
+                      method=method or ("POST" if data is not None else "GET"))
+    with urlopen(request, timeout=10) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def ctam_status(url: str):
+    """GET /status for the daemon at url."""
+    return ctam_request(url, "status")
+
+
+def ctam_cta_sha256(url: str, *, payload_hex: str, energy_difficulty: int,
+                    context_size: int, injection_rounds: int, keep_branch: bool = False):
+    """POST /crypto/cta_sha256 -- the same non-mutating replay bitcoind's
+    CtamMiningBackend::VerifyHeader() performs with keep_branch=false."""
+    return ctam_request(url, "crypto/cta_sha256", {
+        "payload_hex": payload_hex,
+        "energy_difficulty": energy_difficulty,
+        "context_size_difficulty": context_size,
+        "injection_rounds_difficulty": injection_rounds,
+        "keep_branch": keep_branch,
+    })
+
+
+def wait_for_health(url: str, retries: int = 80, delay: float = 0.25,
+                    process: subprocess.Popen | None = None) -> bool:
+    """Poll url/health until it answers ok, or until process (if given) dies.
+
+    Pass `process` whenever the caller spawned the daemon: a healthy /health
+    only proves *someone* is listening on that port, and a daemon that died on
+    startup (e.g. AddrInUse against a leftover daemon) would otherwise look
+    like a successful start, with every node silently wired to the squatter.
+    """
     health_url = url if url.endswith("/") else f"{url}/"
     health_url += "health"
     for _ in range(retries):
+        if process is not None and process.poll() is not None:
+            return False
         try:
             with urlopen(Request(health_url, method="GET"), timeout=5) as response:
                 body = json.loads(response.read().decode("utf-8"))
@@ -160,6 +208,18 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
     repo = check_ctam_available(repo)
     ensure_ctam_binary(repo)
 
+    # Refuse to start on an occupied port instead of racing for it. The daemon
+    # would panic with AddrInUse while the squatter kept answering /health, so
+    # the caller would get back a CtamServer wrapping a dead process and its
+    # node would quietly share the squatter's trunk -- the exact cross-node
+    # state leak ctam_node_isolation.py exists to rule out. Orphaned daemons
+    # (PPID 1) outliving a killed test run are the usual cause.
+    if port_in_use(host, port):
+        raise CtamUnavailable(
+            f"port {port} on {host} is already in use, most likely by a leftover CTAM daemon "
+            f"from an earlier run. Inspect with `lsof -nP -iTCP:{port} -sTCP:LISTEN` and kill it."
+        )
+
     remove_state_on_stop = state_dir is None
     if state_dir is None:
         state_dir = tempfile.mkdtemp(prefix="ctam-state-")
@@ -175,7 +235,7 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
     log_file = open(log_path, "wb")
     process = subprocess.Popen(command, cwd=str(repo), env=env, stdout=log_file, stderr=subprocess.STDOUT)
 
-    if not wait_for_health(url, retries=ready_retries):
+    if not wait_for_health(url, retries=ready_retries, process=process):
         process.terminate()
         try:
             process.wait(timeout=2)

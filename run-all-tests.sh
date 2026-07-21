@@ -1,4 +1,8 @@
 #!/bin/sh
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+#
 # This script builds the C++ test_bitcoin binary and runs the C++ unit test
 # suite (ctest) and/or the Python functional test suite, selectable via an
 # optional mode argument.
@@ -30,16 +34,31 @@ FUNCTIONAL_BUILD_DIR="${FUNCTIONAL_BUILD_DIR:-${TEST_BUILD_DIRS%% *}}"
 CTAM_SERVER_MODE="${CTAM_SERVER_MODE:-auto}"
 CTAM_REST_URL="${CTAM_REST_URL:-}"
 MODE="all"
+MODE_EXPLICIT=""
+# Extra arguments forwarded to the functional test_runner.py (test names and/or
+# runner flags). Space-separated is safe here: test names never contain spaces.
+FUNCTIONAL_ARGS=""
 
 usage() {
 	cat <<EOF
 Usage:
-  $(basename -- "$0") [--repo-root PATH] [--ctam-manual URL] [MODE]
+  $(basename -- "$0") [--repo-root PATH] [--ctam-manual URL] [MODE] [TEST...]
 
 MODE (default: all):
   all                      Run cpp-unit-tests then functional-python-tests
   cpp-unit-tests           Build and run the C++ ctest suite only
   functional-python-tests  Run the Python functional test suite only
+
+TEST...:
+  Anything left over is forwarded to the functional test_runner.py, so a run can
+  be narrowed to one test instead of the whole suite. A path is accepted as well
+  as a bare name -- the runner matches on the file name, so the leading
+  test/functional/ (or a build dir's copy of it) is stripped. Naming a test with
+  no MODE implies functional-python-tests, since the C++ suite is not a
+  prerequisite of one functional test; write 'all' to run both anyway:
+    $(basename -- "$0") ctam_node_isolation.py
+    $(basename -- "$0") test/functional/ctam_node_isolation.py --nocleanup
+  Runner flags (--nocleanup, -l DEBUG, --jobs N, ...) pass through untouched.
 
 Environment:
   BNG_REPO_ROOT        Repo root to operate from (default: script directory)
@@ -53,6 +72,17 @@ Environment:
                        it across every node (same effect as --ctam-manual)
   CTAM_REST_URL        CTAM daemon URL to use when CTAM_SERVER_MODE=manual
 EOF
+}
+
+# test_runner.py identifies a test by its file name, not by a path, so accept
+# the path form people actually type (or tab-complete) and hand the runner the
+# name it wants. Flags are left exactly as given.
+add_functional_arg() {
+	case "$1" in
+		-*) FUNCTIONAL_ARGS="$FUNCTIONAL_ARGS $1" ;;
+		*/*.py) FUNCTIONAL_ARGS="$FUNCTIONAL_ARGS $(basename -- "$1")" ;;
+		*) FUNCTIONAL_ARGS="$FUNCTIONAL_ARGS $1" ;;
+	esac
 }
 
 find_python() {
@@ -156,10 +186,43 @@ run_cpp_unit_tests() {
 }
 
 run_functional_tests() {
-	runner="$BNG_REPO_ROOT/$FUNCTIONAL_BUILD_DIR/test/functional/test_runner.py"
+	functional_dir="$BNG_REPO_ROOT/$FUNCTIONAL_BUILD_DIR/test/functional"
+	runner="$functional_dir/test_runner.py"
+
+	# cmake symlinks test/functional/* into the build dir at configure time, so
+	# a build dir that was never configured -- or was configured before a test
+	# file was added -- is missing the very file we were asked to run. Both are
+	# fixed by (re-)configuring, which is cheap next to the test run itself.
+	needs_configure=""
+	if [ ! -f "$runner" ]; then
+		needs_configure=1
+	else
+		for arg in $FUNCTIONAL_ARGS; do
+			case "$arg" in
+				-*) continue ;;
+			esac
+			if [ -f "$BNG_REPO_ROOT/test/functional/$arg" ] && [ ! -e "$functional_dir/$arg" ]; then
+				echo "$arg is not in $FUNCTIONAL_BUILD_DIR yet; reconfiguring to pick it up..."
+				needs_configure=1
+				break
+			fi
+		done
+	fi
+	if [ -n "$needs_configure" ]; then
+		echo "Configuring $FUNCTIONAL_BUILD_DIR..."
+		mkdir -p "$BNG_REPO_ROOT/$FUNCTIONAL_BUILD_DIR"
+		cmake -S "$BNG_REPO_ROOT" -B "$BNG_REPO_ROOT/$FUNCTIONAL_BUILD_DIR"
+	fi
+
 	if [ ! -f "$runner" ]; then
 		echo "Functional test runner not found under $BNG_REPO_ROOT/$FUNCTIONAL_BUILD_DIR" >&2
 		exit 1
+	fi
+
+	# The functional suite drives real bitcoind processes, so a configured but
+	# unbuilt tree would fail one node startup at a time instead of saying why.
+	if [ ! -x "$BNG_REPO_ROOT/$FUNCTIONAL_BUILD_DIR/bin/bitcoind" ]; then
+		build_tests "$FUNCTIONAL_BUILD_DIR"
 	fi
 
 	if ! find_python; then
@@ -167,8 +230,11 @@ run_functional_tests() {
 		exit 127
 	fi
 
-	echo "Running functional tests with $PYTHON_BIN..."
-	"$PYTHON_BIN" "$runner"
+	# Unquoted on purpose: FUNCTIONAL_ARGS is a list of whitespace-separated
+	# test names and runner flags that must reach the runner as separate words.
+	echo "Running functional tests with $PYTHON_BIN...${FUNCTIONAL_ARGS:+ ($FUNCTIONAL_ARGS)}"
+	# shellcheck disable=SC2086
+	"$PYTHON_BIN" "$runner" $FUNCTIONAL_ARGS
 }
 
 if [ ! -d "$BNG_REPO_ROOT" ]; then
@@ -193,15 +259,37 @@ while [ $# -gt 0 ]; do
 			;;
 		all|cpp-unit-tests|functional-python-tests)
 			MODE="$1"
+			MODE_EXPLICIT=1
 			shift
 			;;
+		--)
+			shift
+			while [ $# -gt 0 ]; do
+				add_functional_arg "$1"
+				shift
+			done
+			;;
 		*)
-			echo "Unknown argument: $1" >&2
-			usage >&2
-			exit 2
+			add_functional_arg "$1"
+			shift
 			;;
 	esac
 done
+
+if [ -n "$FUNCTIONAL_ARGS" ]; then
+	if [ "$MODE" = "cpp-unit-tests" ]; then
+		echo "cpp-unit-tests takes no test arguments (got:$FUNCTIONAL_ARGS)" >&2
+		usage >&2
+		exit 2
+	fi
+	# Naming a functional test is a request to run that test, so don't make the
+	# whole C++ suite a prerequisite of it; say so rather than silently
+	# narrowing what the default mode means.
+	if [ "$MODE" = "all" ] && [ -z "$MODE_EXPLICIT" ]; then
+		echo "Test arguments given, so running functional-python-tests only (pass 'all' explicitly to also run the C++ suite)."
+		MODE="functional-python-tests"
+	fi
+fi
 
 if [ ! -d "$BNG_REPO_ROOT" ]; then
 	echo "BNG repo not found at: $BNG_REPO_ROOT" >&2
