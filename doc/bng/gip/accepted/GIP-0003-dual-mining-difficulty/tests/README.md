@@ -8,6 +8,8 @@ harness in [`00-shared-test-harness.md`](00-shared-test-harness.md) (regtest pre
   (`nBits` / `nMajorWorkCtxSize`): clamp math, enforcement, carry-forward, cadence.
 - **Reorg** — rewind and branch-switch behaviour: what happens to those same dials, and to the CTAM
   daemon's live state, across a `DisconnectTip`/`ConnectTip` boundary.
+- **P2P header relay** — the anti-DoS pre-filter a peer's incoming `headers` batch has to pass
+  before any per-header work is spent, now that difficulty is two-dimensional.
 
 "Implementation" links to the actual test file and lines where covered, or states what's missing.
 Coverage is generally partial where noted — see each doc's own "Implementation status" section for
@@ -35,6 +37,12 @@ the precise gap.
 | 5 | Two real nodes, two real CTAM daemons, a real network reorg | [05-reorg-multinode-competing-miners-test.md](05-reorg-multinode-competing-miners-test.md) | Not implemented — blocked on per-node CTAM port allocation in `ctam_mining_flows.py` ([pow-retarget-diff-tests.md](../pow-retarget-diff-tests.md) §7 item 5) |
 | 6 | Header valid on one branch rejected on another; chainwork stays nBits-only | [06-reorg-ctx-cross-branch-rejection-test.md](06-reorg-ctx-cross-branch-rejection-test.md) | Not implemented |
 | 7 | Reorg forks mid-retarget-window, not on a clean boundary | [07-reorg-partial-period-test.md](07-reorg-partial-period-test.md) | Not implemented |
+
+## P2P header relay scenarios
+
+| # | Scenario | Doc | Implementation |
+|---|---|---|---|
+| 1 | Bad energy and/or bad memory difficulty headers from a peer must be filtered (individually and combined) | [01-p2p-mismatched-difficulty-headers-test.md](01-p2p-mismatched-difficulty-headers-test.md) | Fix implemented (`HasValidProofOfWork`, 2026-07-21), manually verified; no automated test yet |
 
 ## Other implemented CTAM/mining tests (not scenario-specific)
 

@@ -1,3 +1,76 @@
+# Broken design
+
+- [ ] Missing client-facing documentation for the CTAM server -> write it under `doc/ctam/`
+
+    -> The REST API *is* documented, but scattered across
+       `doc/bng/gip/implemented/GIP-0004-ctam-rest-mining-interface/**` (11 files), whose README
+       explicitly declines to freeze endpoints or payloads. There is no single reference.
+       Consolidate into `doc/ctam/`, next to
+       [ctam-branches-vs-trunk.md](doc/ctam/ctam-branches-vs-trunk.md).
+
+       Note the two surfaces differ, and the doc should cover the daemon's, not just Core's:
+       [ctam_client.cpp](src/crypto/ctam_client.cpp) calls 11 endpoints (DTOs in
+       [ctam_client.h](src/crypto/ctam_client.h)) — authoritative for *what Core uses* — while the
+       daemon also serves explicit branch management (`POST /branches`,
+       `POST /branches/:key/clone`, `GET /branches`) that the C++ client never touches.
+
+    -> Scope: the daemon **as an interface, from the caller's side** — the API contract and the
+       state semantics of each call. Explicitly *not* in scope: how the Rust daemon
+       implements any of it.
+
+    -> The heart of the doc is CTAM's **stateful (transactional) model**. Two layers, and the doc needs both:
+
+       - **atomic calls** — the 11 REST endpoints, each an indivisible request the daemon serves;
+       - **transactions** — what a caller actually performs, composed from atomic calls.
+
+       **Stateful** because the daemon carries the trunk across calls: the same request is not a
+       pure function of its arguments, and can answer differently depending on where the trunk
+       sits. **Transactional** because that state is only ever mutated under commit discipline —
+       all work lands on a branch, **branch state is ephemeral (anything not committed can be
+       lost)**, and commit is the only durable act. So name the transactions by how they end:
+
+       | Transaction | Atomic calls | Ends as | Trunk |
+       |---|---|---|---|
+       | verify and forget | `POST /crypto/cta_sha256`, `keep_branch=false` | discarded — rolled back | untouched |
+       | verify and keep | `POST /crypto/cta_sha256`, `keep_branch=true` | open — retained under `branch_key`, extendable, still ephemeral, but can be used for many hash sum calculations in sequence | untouched |
+       | verify and commit | the above + `POST /branches/{key}/commit` | committed — durable | advances |
+
+       Callers pick by situation: header pre-validation and fork/reorg evaluation forget;
+       speculative or multi-block work holds; **only mining and connecting the active tip commit**
+       (see [ctam-branches-vs-trunk.md](doc/ctam/ctam-branches-vs-trunk.md)).
+
+    -> Both layers are **causally ordered**, and the doc must say so plainly — this is where
+       callers get it wrong:
+
+       - **Across the trunk — linear.** Commits are strictly sequential. A branch records
+         `parent = trunk_key` when forked; commit requires `parent == trunk_key`, then advances
+         `trunk_key`, which **instantly orphans every sibling forked from the old generation**.
+         Orphans cannot be committed. So concurrent candidate branches race, and at most one is
+         adoptable per generation.
+       - **Within a branch — chained.** A branch is not one hash, it is a cursor. `cxor_count`
+         accumulates and `last_ctx_seed` carries the sliding-window seed forward, so successive
+         headers chain on a branch exactly as blocks chain on the trunk. One branch verifies N
+         headers ahead of the tip, in order, and that order is load-bearing.
+
+       So "verify and hold" is really *hold to extend*. State the hazard explicitly: nothing blocks
+       `cxor` on an orphaned branch, but doing so silently applies the overlay over the wrong trunk
+       generation.
+
+    -> Then, per transaction: which Core call sites drive it (`CBlockHeader`/`CBlockIndex`
+       validation, [ctam_sync.cpp](src/node/ctam_sync.cpp), [ctam_miner.cpp](src/node/ctam_miner.cpp)),
+       how trunk state is kept in sync with the active chain, and CTAM's role in BNG's PoW model
+       relative to Core's existing validation and networking paths. This is what clarifies
+       component responsibilities and guides future development.
+
+- [ ] Cheap, stateless anti-DoS pre-filter for a batch of headers received from a peer
+
+    ->  `HasValidProofOfWork()` ([validation.cpp:4158](src/validation.cpp#L4158)) is
+        called from `PeerManagerImpl::CheckHeadersPoW()` ([net_processing.cpp:2482](src/net_processing.cpp#L2482)) as a cheap anti-DoS pre-filter
+    -> But this needs some serious redesign based on : doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/HasValidProofOfWork-vs-ContextualCheckBlockHeader.md
+
+
+---
+
 # Broken functional tests (2026-07-21)
 
 TODO checklist of currently-broken tests, so they're tracked in one place instead of
