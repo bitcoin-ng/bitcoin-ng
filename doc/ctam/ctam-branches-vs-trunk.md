@@ -1,232 +1,331 @@
-# CTAM branches vs. trunk
+# CTAM branch and trunk architecture
 
-**Read this before reasoning about anything that verifies CTAM proof-of-work.** Nearly every
-"CTAM trunk desync" conclusion in this repo's notes rests on an assumption that is wrong: that
-verifying a header requires the *trunk* to sit at that header's parent. It does not. Branches
-exist precisely so that it does not.
+This page expands the state model introduced in [`README.md`](README.md). It describes the
+expected CTAM branch/trunk architecture and its caller-visible consequences for CTAM 0.3.0.
+Current BNG/Core wiring, implementation gaps, and status belong in
+[`integration.md`](integration.md).
 
-All line references are to the sibling `ctam` repo unless stated otherwise.
+The central model is:
 
-## The rule
+> A CTAM branch is a small, private L1 lookup overlay. The CTAM trunk is the large, committed L2
+> backing table shared by every branch. Effective state is the branch and trunk read together.
 
-> **Commit only to mine a block or to advance the tip. Everything else happens on branches.**
+This is why a branch is cheap, why branch calculations do not mutate shared state, why many
+candidate branches can coexist, and why a branch becomes invalid when its parent trunk generation
+changes.
 
-There are exactly two callers entitled to move the trunk:
+## 1. One effective state, two lookup layers
 
-1. **Mining** — a solved header wins, and its branch is committed at `height+1`.
-2. **Advancing the active tip** — a block is connected, and the trunk follows the chain it is
-   supposed to mirror.
+The trunk and a branch are not two independent copies of the same context. They form one
+two-level lookup:
 
-Everything else — header validation, batch/IBD sync, fork and reorg evaluation, any
-speculative or exploratory hashing — runs on a branch and commits nothing. If code that is not
-mining and not connecting a block finds itself needing the trunk to be at a particular height,
-that code is wrong; it should have forked a branch.
+| Layer | Ownership | Representation | Lookup behavior |
+|---|---|---|---|
+| **L1: CTAM branch** | Private to one branch | Sparse map containing only differences from trunk | Read first; a present entry overrides trunk. |
+| **L2: CTAM trunk** | Shared by all branches | Dense committed table of `2^context_size` bits | Read only when L1 has no entry. |
 
-## The model in one paragraph
+For a branch `B` and context index `i`:
 
-The **trunk** is the committed chain state: a dense bit array of `2**context_size` cells, plus
-`trunk_key` (its generation counter) and the BNG checkpoint (`bng_height`, `bng_block_hash`) that
-says which BNG block the trunk corresponds to. A **branch** is *not* a copy of it. A branch is a
-sparse overlay — a hash map holding only the cells that **differ** from the trunk — with a
-`parent` pointer naming the trunk generation it was forked from. Reads go to the branch first
-and **fall back to the trunk** on a miss. Work happens on branches; the trunk is read-only until
-somebody explicitly commits. Nothing forces a commit.
-
-## 1. A branch is a sparse overlay, not a snapshot
-
-```rust
-// src/state/branch.rs
-pub struct BranchState {
-    pub key: u64,
-    pub parent: u64,                        // trunk generation forked from
-    pub states: HashMap<Vec<usize>, bool>,  // ONLY the diffs vs. trunk
-    pub cxor_count: usize,                  // drift from trunk, in cxor calls
-    pub last_ctx_seed: Option<usize>,       // sliding-window seed carry
-}
+```text
+effective_bit(B, i) =
+    B.states[i]       if B contains an override for i
+    trunk.states[i]   otherwise
 ```
 
-`get_bit()` is branch-with-trunk-fallback, and `set_bit()` *removes* the override when the value
-would equal the trunk's:
+The L1/L2 terminology describes lookup precedence and sharing, like a small private cache over a
+large common backing table. It does not claim hardware-cache behavior or a measured latency
+relationship.
 
-```rust
-pub fn get_bit(&self, trunk: &TrunkState, idx: usize) -> bool {
-    if let Some(v) = self.states.get(&vec![idx]) { *v }
-    else { trunk.states.get(idx).map_or(false, |b| *b) }   // fallback to trunk
-}
+```text
+                         shared committed trunk T (L2)
+                         /             |             \
+                branch A (L1)    branch B (L1)    branch C (L1)
+                sparse diffs     sparse diffs     sparse diffs
 ```
 
-Consequences that matter:
+A calculation through branch A observes A's overrides and the shared trunk. It never observes
+the private overrides in branch B or C. The three branches therefore have isolated effective
+states without allocating three more dense trunk-sized tables.
 
-- A branch costs memory proportional to **what it changed**, not to `2**context_size`. One block's
-  worth of work sets a couple of thousand cells against a 27-bit (134M-cell) context.
-- Branches are cheap enough to create per-header, per-fork, speculatively, and throw away.
-- `cxor()` takes `trunk: &TrunkState` — an **immutable** borrow. Many branches can be live against
-  one trunk simultaneously. A branch never mutates the trunk.
+## 2. A branch stores differences, not a snapshot
 
-## 2. You can compute many hashes on one branch, in sequence
+The trunk owns the complete committed bit table. A new branch starts with an empty `states` map,
+so every lookup initially falls through to trunk.
 
-This is the part that dissolves the supposed "one block past the trunk" limit. `cxor` seeds its
-sliding window from the branch's own prior seed, falling back to the trunk's only on the first
-call:
+When branch work changes an effective bit:
 
-```rust
-// src/state/branch.rs — cxor()
-let mut window_val: usize =
-    self.last_ctx_seed.unwrap_or(trunk.prev_ctx_seed) & mask;
+```text
+if new_value == trunk.states[index]:
+    remove branch.states[index]
+else:
+    branch.states[index] = new_value
 ```
 
-The source comment says it outright: *"prefer prior branch seed when available to preserve
-intra-branch continuity across multiple cxor calls."* Successive digests on one branch chain
-together exactly the way successive blocks chain on the trunk. `cxor_count` accumulates so you can
-see how far a branch has drifted.
+This rule has two important consequences:
 
-So the sequence for validating N headers ahead of the trunk is:
+- Branch storage grows with the number of bits that differ from trunk, not with
+  `2^context_size`.
+- An absent branch entry means “use the shared trunk value,” not “the value is false” or “state is
+  unknown.”
 
-```
-fork branch B from trunk
-  replay header h+1 on B      → digest, check target
-  replay header h+2 on B      → digest, check target     (B now reflects h+1)
-  ...
-  replay header h+N on B      → digest, check target
-discard B                     (commit nothing)
-```
+The branch is therefore an overlay, not a copied snapshot and not a second canonical state.
+During branch calculation the trunk remains read-only.
 
-The trunk never moves. No block ever needed to be downloaded or connected.
+## 3. State carried by each layer
 
-## 3. Branches fork, including from other branches
+The logical CTAM trunk includes:
 
-| Endpoint | Effect |
+| Trunk state | Purpose |
 |---|---|
-| `POST /branches` | New empty branch, `parent = current trunk_key` (`machine.rs:750`) |
-| `POST /branches/:key/clone` | Deep-copies `states`, `cxor_count`, `last_ctx_seed`; keeps the same `parent` (`machine.rs:771`) |
-| `POST /branches/:key/cxor` | Runs cxor on that branch; call repeatedly (`rest/branches.rs:70`) |
-| `GET /branches` | Lists all, with `parent_key`, `orphan`, `cxor_count` |
-| `POST /branches/:key/commit` | The **only** thing that moves the trunk (`machine.rs:798`) |
+| Dense context bit table | Shared L2 fallback for every branch lookup. |
+| `context_size` | Selects the table size and context-index mask. |
+| `prev_ctx_seed` | Shared seed used when a branch has not yet established its own continuation. |
+| `trunk_key` | Generation identity used to bind branches to the backing state they overlay. |
+| BNG height/hash checkpoint | Identifies the BNG active-chain prefix represented by committed state. |
 
-`clone` is fork exploration: snapshot the branch at height N, then drive two competing successors
-from that same point. That is what a reorg evaluation looks like — evaluate both candidate chains
-against the same committed trunk, commit neither until one wins.
+Each CTAM branch includes:
 
-`/crypto/cta_sha256` already exposes this directly. Its request DTO (`rest/dto.rs:218`) carries:
+| Branch state | Purpose |
+|---|---|
+| `key` | Identity returned to callers and used for clone, CXOR, and commit operations. |
+| `name` | Optional caller label. |
+| `parent` / `parent_key` | Trunk generation against which the sparse differences are defined. |
+| `states` | Sparse L1 overrides relative to that trunk generation. |
+| `cxor_count` | Number of ordered CXOR calls accumulated on this branch cursor. |
+| `last_ctx_seed` | Branch-local continuation seed after its latest CXOR call. |
 
-```
-clone_from:   Option<u64>   // clone this branch; None = fresh branch off trunk
-keep_branch:  Option<bool>  // retain it afterwards (default false = auto-clean)
-branch_name:  Option<String>
-```
+The REST branch-info DTO exposes identity, parent, orphan status, and CXOR count. The sparse map
+and continuation seed are behavioral state: callers observe their effects but do not receive
+their contents through branch-info responses.
 
-and `take_work_branch()` (`rest/crypto.rs:103`) implements exactly that dispatch. **A sequential,
-trunk-preserving, N-header replay is already reachable over the existing REST API today** — chain
-the calls with `keep_branch: true` and feed each response's `branch_key` into the next call's
-`clone_from`. No daemon change is required.
+## 4. The seed also follows L1-then-L2 fallback
 
-## 4. Commit is explicit, and is the only trunk mutation
+The two-layer model applies to more than context bits. It also determines how an ordered CXOR
+sequence starts and continues:
 
-```rust
-// src/state/machine.rs — commit_branch_with_bng_metadata()
-if branch_parent != self.trunk_key {
-    return Err("Branch is orphaned; cannot commit".to_string());
-}
-self.trunk.xor_from_branch(&branch);
-self.trunk_key = branch.key;                    // trunk generation advances
-self.bng_trunk_metadata = bng_trunk_metadata;   // bng_height / bng_block_hash
-// ...pushed onto committed_branch_stack for rewind
+```text
+seed_for_next_cxor =
+    branch.last_ctx_seed   if this branch has already run CXOR
+    trunk.prev_ctx_seed    otherwise
 ```
 
-Commit folds the overlay into the trunk, advances `trunk_key`, promotes `last_ctx_seed` to
-`trunk.prev_ctx_seed`, and sets the BNG checkpoint. Uncommitted branches simply never affect
-anything.
+The first CXOR call on a branch inherits the shared trunk seed. That call records its final
+sliding-window value in `branch.last_ctx_seed`. Every later CXOR call on the same branch continues
+from the branch-local seed instead of restarting from trunk.
 
-Per **the rule** above, the commit call sites are meant to be countable on one hand:
+The branch is consequently both:
 
-| Caller | Commits? | Why |
+- a sparse L1 lookup overlay; and
+- an ordered cursor carrying the state needed for the next calculation.
+
+Repeated calculations on one branch are causally ordered. Reordering them, replaying each one on
+a fresh branch, or silently switching to another branch changes the effective input state and can
+change the resulting digest.
+
+## 5. CXOR changes only the branch overlay
+
+For each input bit, CXOR conceptually performs:
+
+1. Derive a context index from the sliding window.
+2. Read the effective context bit through branch-first, trunk-fallback lookup.
+3. XOR the effective context bit with the input bit to produce the output bit.
+4. When state changes, update the branch overlay relative to trunk.
+5. Advance the sliding window.
+
+After the input is processed, CTAM stores the final window in `last_ctx_seed` and increments
+`cxor_count`. None of those actions mutate trunk.
+
+This supports an ordered sequence of calculations without moving shared committed state:
+
+```text
+trunk T
+  |
+  +-- branch B: calculate step 1
+                 calculate step 2 using B's overlay and seed
+                 calculate step 3 using B's updated overlay and seed
+                 discard B
+
+trunk remains T throughout
+```
+
+## 6. Cloning creates another L1 overlay over the same L2 trunk
+
+Cloning a CTAM branch copies its sparse overrides, `cxor_count`, `last_ctx_seed`, and optional
+name. The clone retains the same trunk-generation parent as its source.
+
+The result is not a nested lookup chain such as clone → source branch → trunk. It is a new,
+independent L1 overlay that contains the source branch's effective differences at clone time and
+falls directly back to the same shared trunk:
+
+```text
+                       trunk T
+                       /     \
+            source branch S   clone C
+            copied cursor      copied cursor
+```
+
+After cloning, work on S cannot affect C, and work on C cannot affect S. This is the mechanism for
+forking an in-progress calculation into isolated candidate continuations.
+
+## 7. Branch lifecycle and API operations
+
+| Operation | Branch effect | Trunk effect |
 |---|---|---|
-| Mining, on a winning solve | **yes** | `CtamMiningBackend::SolveHeader()` — `CommitBranch(job.branch_key, height+1, hash)` |
-| Active tip advancing (`BlockConnected`) | **yes** | the trunk's whole job is to mirror the active chain |
-| Header validation / `VerifyHeader` | no | fork a branch, replay, check the target, discard |
-| Batch / IBD header sync | no | one branch lineage across the batch |
-| Fork & reorg *evaluation* | no | branch per candidate; commit only what gets adopted |
-| Any speculative or diagnostic hashing | no | `keep_branch: false` and forget it |
+| `POST /branches` | Create an empty L1 overlay with `parent = trunk_key`. | None. |
+| `POST /branches/{key}/clone` | Copy one branch's overlay and cursor into an independent sibling. | None. |
+| `POST /branches/{key}/cxor` | Mutate that branch's overlay, seed, and CXOR count. | None. |
+| `POST /crypto/cta_sha256`, `keep_branch=false` | Create or clone a work branch, calculate, then discard the new work branch. | None. |
+| `POST /crypto/cta_sha256`, `keep_branch=true` | Create or clone a work branch, calculate, and retain it under the returned `branch_key`. | None. |
+| `GET /branches` | Inspect retained branch identities, parents, orphan state, and counts. | None. |
+| `POST /branches/{key}/commit` | Consume a retained branch and clear the branch registry. | Fold branch work into trunk and advance its generation. |
 
-A reorg is the case worth stating explicitly, because it is where the temptation to rewind is
-strongest: **evaluating** competing chains is branch work — fork at the common ancestor, replay
-each candidate forward on its own branch, compare. The trunk only moves once a winner is
-*adopted*, i.e. once the tip actually advances onto it. Rewinding the trunk to score a fork is
-the same category error as demanding the trunk be at `pindexPrev` to verify a header.
+`POST /crypto/cta_sha256` always performs its calculation on a newly created work branch: either
+an empty branch from trunk or a clone selected by `clone_from`. For an ordered crypto sequence,
+the caller retains a result and supplies its `branch_key` as the next call's `clone_from`.
 
-### Orphaning — the one real constraint
+Retained branches are ephemeral in the architectural contract. CTAM 0.3.0 may serialize them as
+part of a checkpoint, but callers must not treat uncommitted branch work as canonical or durable.
+Commit, rewind, reset, or state load can clear it.
 
-A branch records `parent = trunk_key` at creation. When the trunk advances, every branch forked
-from the older generation has `parent != trunk_key` and is reported `orphan: true`. Orphans
-**cannot be committed** (above). Nothing blocks `cxor` on an orphan, but doing so is a bug: cxor
-reads `machine.trunk`, which is now a different generation, so the overlay is being applied over a
-state it was never a diff against. Treat orphan branches as dead — discard and re-fork from the
-new trunk.
+## 8. Commit folds L1 into L2
 
-There is no delete-branch endpoint. Cleanup is `keep_branch: false` (auto-clean), commit
-(consumes the branch), or `/admin/reset`. Long-lived retained branches accumulate in
-`machine.branches`, so anything that retains branches per header must drop them explicitly by not
-retaining them once the digest is checked.
+Commit is the only normal branch-data-path operation that promotes calculated work into shared
+trunk state. Administrative rewind, reset, resize, and state load are separate recovery and
+lifecycle operations.
 
-## 5. What this means for bitcoind
+Before commit, CTAM requires:
 
-`CtamMiningBackend::VerifyHeader()` ([src/node/ctam_miner.cpp:284](../../src/node/ctam_miner.cpp#L284))
-does a **single one-shot** `PostCtaSha256Message(..., keep_branch=false)` and, before it, calls
-`RequireCtamTrunkState(status, expected_trunk_height, expected_trunk_hash, ...)` — demanding the
-trunk sit exactly at `pindexPrev`. That check is an artifact of the one-shot call, not a property
-of CTAM. Because the replay always forks a fresh branch off the trunk, it can only ever be correct
-one block past the trunk, so the constraint had to be asserted.
+```text
+branch.parent == current trunk_key
+```
 
-The failure this produces is recorded as **B2** in [broken_tests.md](../../broken_tests.md) —
-headers-first batch sync dies on the second header of a batch with `CTAM status is missing
-bng_height`, and every late joiner, reconnect and fork hits it. B2 is not a CTAM limitation and
-not a "trunk desync". It is bitcoind declining to use branches.
+On successful checkpointed commit, the externally relevant transition is:
 
-### The write side already obeys the rule
+1. Apply the sparse branch differences to the dense trunk table.
+2. Promote `branch.last_ctx_seed` to `trunk.prev_ctx_seed` when present.
+3. Set the new `trunk_key` to the committed branch key.
+4. Store the supplied BNG height/hash checkpoint.
+5. Retain one bounded rewind operand for the committed block.
+6. Clear all retained CTAM branches, including siblings.
+7. Attempt to persist the new checkpoint.
 
-Every production commit site in bitcoind is one of the two sanctioned cases:
+Because every stored branch entry denotes a bit that differs from trunk, CTAM can fold the branch
+into trunk by toggling those indexed trunk bits. The resulting L2 table is the effective context
+that the committed branch represented immediately before commit.
 
-| Site | Case |
+After commit, future branches fall back to this new shared table and inherit its promoted seed.
+
+## 9. Why a trunk change invalidates sibling branches
+
+Suppose A and B are both derived from trunk generation T:
+
+```text
+trunk T
+  +-- branch A: differences relative to T
+  +-- branch B: differences relative to T
+```
+
+If A commits, trunk changes from T to generation A. B's sparse entries are still differences
+relative to T, not differences relative to the new trunk A. Reading B as an overlay over A would
+combine two incompatible generations and would not reconstruct the state B originally represented.
+
+Therefore:
+
+- a branch whose `parent_key` differs from `trunk_key` is orphaned;
+- an orphan cannot commit;
+- callers must treat an orphan as dead rather than continue calculating on it; and
+- relevant work must be re-forked and replayed from a valid base.
+
+CTAM 0.3.0 clears the retained branch registry during commit, so sibling branches are normally
+dropped immediately. The parent-generation rule is still the architectural invariant that makes
+the transition correct.
+
+## 10. Linear trunk, chained branches
+
+The model has two separate causal orders.
+
+### Across trunk generations: linear
+
+Only one branch can advance a given trunk generation:
+
+```text
+T --commit A--> A --commit D--> D
+ \
+  +-- sibling B loses eligibility once A commits
+```
+
+Concurrent candidates race. At most one can be adopted from generation T; later candidates must
+be derived from the new generation.
+
+### Within a branch: chained
+
+One branch can carry many ordered transformations:
+
+```text
+B0 --step 1--> B1 --step 2--> B2 --step 3--> B3
+```
+
+The sparse overlay, `last_ctx_seed`, and `cxor_count` carry forward. “Keep” therefore means
+**keep the cursor so it can be extended**, not make the branch canonical.
+
+## 11. Transactional state transitions
+
+*Transactional* describes caller discipline, not a daemon transaction mechanism. CTAM has no
+transaction object, isolation level, or abort endpoint.
+
+| Transition | Branch ending | Trunk ending |
+|---|---|---|
+| **Verify and forget** | Work branch discarded; logical rollback. | Unchanged. |
+| **Verify and keep** | Branch retained temporarily for ordered continuation or cloning. | Unchanged. |
+| **Verify and commit** | Branch consumed and its registry cleared. | Mutated to the branch's effective state. |
+
+Anything not committed may be lost. Dropping uncommitted work is the rollback behavior.
+
+## 12. CTAM branches are not blockchain branches
+
+Use qualified language:
+
+- **CTAM branch**: an L1 state overlay and ordered calculation cursor;
+- **CTAM trunk**: the shared committed L2 context state;
+- **BNG side chain** or **blockchain branch**: a competing sequence of block headers;
+- **BNG active chain**: the blockchain selected by BNG/Core.
+
+A BNG side chain can require one or more CTAM branch lineages for evaluation. Checking a
+blockchain branch does not make any CTAM branch canonical and does not authorize a trunk commit.
+
+The expected discipline is:
+
+| BNG activity | CTAM behavior |
 |---|---|
-| [ctam_miner.cpp:260](../../src/node/ctam_miner.cpp#L260) — `CommitBranch(job.branch_key, height+1, hash)` in `SolveHeader()` | mining |
-| [ctam_sync.cpp:231](../../src/node/ctam_sync.cpp#L231) — `CommitConnectedBlock(pindex)` on `BlockConnected` | tip advance |
-| [init.cpp:2006](../../src/init.cpp#L2006) — `EnsureAlignedTo(chainman, ctam_target)` at startup | tip advance (startup repair) |
+| Validate one candidate header | Calculate on a CTAM branch and discard it. |
+| Validate an ordered header sequence | Carry a CTAM branch lineage oldest-first, then discard it. |
+| Compare competing BNG side chains | Use isolated CTAM branch lineages from the same valid base; commit none during evaluation. |
+| Mine a winning next block | Retain the winner and commit only after re-checking its trunk parent. |
+| Connect an adopted active-tip block | Replay it from its active parent and commit one checkpointed branch. |
+| Adopt a reorganization | Let BNG choose first; then rewind trunk to the common ancestor and replay/commit the selected chain oldest-first. |
 
-So the problem is **not** that something commits when it shouldn't. It is that the *read* side
-demands a trunk position, which drags the heavy trunk-moving machinery into paths that should
-never have needed it.
-
-### The read side does not
-
-`EnsureCtamAlignedTo` ([ctam_sync.cpp:80](../../src/node/ctam_sync.cpp#L80)) exists to force the
-trunk somewhere: `Rewind()` to the last common ancestor and `ReplayAndCommitRun()` forward, or on
-failure `AdminReset()` plus a **replay-and-commit of every header from genesis**. That is an
-enormous amount of trunk mutation, and it is load-bearing today only because `VerifyHeader`
-insists on a trunk position it has no business requiring.
-
-The shape of the fix, in terms of what the daemon already offers:
-
-- Verifying a **batch** of headers: one branch lineage carried across the batch (`clone_from` +
-  `keep_branch: true` per step), released at the end. The trunk never moves, so
-  `RequireCtamTrunkState` drops out of the header path entirely.
-- Verifying a header on a **competing fork**: fork a branch at the common ancestor and replay
-  forward on it. No rewind to *evaluate* a fork — a rewind only when one is *adopted* and the tip
-  moves onto it.
-- `EnsureCtamAlignedTo` shrinks back to what its name says: a tip-alignment routine for startup
-  and for reorg adoption, not a precondition of validating anything.
-
-Anything that anchors on `bng_height` matching `pindexPrev` during *header* validation is
-solving the wrong problem.
+Evaluation is branch work. Trunk movement happens only when BNG adopts state.
 
 ## Quick reference
 
-| | Trunk | Branch |
+| Property | CTAM trunk | CTAM branch |
 |---|---|---|
-| Storage | dense, `2**context_size` cells | sparse hash map of diffs only |
-| Reads | authoritative | overlay, falls back to trunk |
-| Mutated by | commit only | its own cxor calls |
-| Count | exactly one | as many as you like, concurrently |
-| Multiple hashes | n/a | yes — `last_ctx_seed` carries continuity |
-| Forkable | no | yes (`/clone`, or `clone_from`) |
-| Lifetime | persistent | free to discard; never obliged to commit |
-| BNG checkpoint | `bng_height`/`bng_block_hash` | none — a branch is not a chain position |
+| Lookup layer | Shared L2 fallback | Private L1 override |
+| Storage | Dense `2^context_size` bit table | Sparse map of differences |
+| Visibility | Shared by every valid branch | Visible only through that branch |
+| Seed | Shared `prev_ctx_seed` | Local `last_ctx_seed`, then trunk fallback |
+| Mutation during CXOR | None | Overlay, seed, and count change |
+| Generation relationship | Identified by `trunk_key` | Bound to `parent_key` |
+| Multiplicity | Exactly one | Many can coexist |
+| Clone behavior | Not cloneable | Copies overlay and cursor into an independent sibling |
+| Normal promotion | Receives one committed branch | Explicit commit only |
+| Lifetime | Canonical until commit/recovery changes it | Ephemeral until discarded or committed |
+| BNG identity | Carries committed height/hash checkpoint | No independent BNG checkpoint |
+
+## Related documentation
+
+- [`README.md`](README.md) — client contract and expected BNG/CTAM behavior
+- [`api/04-branches.md`](api/04-branches.md) — branch lifecycle endpoints
+- [`api/05-branch-operations.md`](api/05-branch-operations.md) — CXOR and commit requests
+- [`api/06-crypto.md`](api/06-crypto.md) — CTA-SHA256 branch creation, cloning, and retention
+- [`integration.md`](integration.md) — current BNG/Core wiring and implementation gaps

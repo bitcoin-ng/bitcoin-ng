@@ -1,0 +1,325 @@
+# CTAM client architecture and REST contract
+
+This is the client-facing entry point for the CTAM server used by BNG. It describes the REST
+contract and the state transitions a caller builds from REST calls. It describes the state model
+where that model affects callers, without documenting the Rust service implementation itself.
+
+**Documented server version: CTAM 0.3.0.** The route paths are currently unversioned. The
+detailed API reference in [`api/`](api/README.md) is copied from the CTAM 0.3.0 source tree.
+
+## Read this page first
+
+The contract can be reduced to five rules:
+
+1. The **CTAM trunk** is the one committed backing state. It is carried across calls and shared
+   by every CTAM branch.
+2. A **CTAM branch** is a small, sparse first-level lookup table over that shared trunk. A state
+   read checks the branch first; on a miss it falls back to the trunk's second-level table.
+3. Branch work changes only the first-level overlay and its branch-local cursor. Until committed,
+   it is ephemeral and must not be treated as canonical or durable.
+4. `POST /branches/{key}/commit` is the only normal data-path call that folds branch work into
+   the trunk. A successful commit consumes the branch generation and advances the trunk.
+5. Commits are linear. Extending work within a CTAM branch is chained. Neither order can be
+   rearranged safely.
+
+The word *transactional* in this documentation is an analogy to the caller discipline: work is
+prepared out of sight on a branch, an explicit commit makes it canonical, and uncommitted work is
+discarded. CTAM has no transaction object, isolation levels, or abort call. The actual interface
+has CTAM branches and one branch-commit operation.
+
+Administrative reset, rewind, resize, and state-load calls are control-plane recovery operations.
+They can replace or transform live machine state, but they are not an alternative way to promote
+computed branch work in the normal mining and validation path.
+
+## Terminology
+
+CTAM branches and blockchain branches are different objects. Use the qualified terms in code and
+design discussions:
+
+| Term | Meaning |
+|---|---|
+| **CTAM trunk** | The shared, committed backing lookup table plus its seed and current BNG height/hash checkpoint. |
+| **CTAM branch** | A sparse, branch-private lookup overlay over one CTAM trunk generation, plus its own continuation seed and counters. |
+| **BNG active chain** | The blockchain selected by BNG/Core as active. |
+| **BNG side chain** or **blockchain branch** | A competing sequence of blocks in the block index. |
+| **commit** | Fold one CTAM branch into the CTAM trunk; not a block-index or database commit. |
+
+A BNG side chain is evaluated using one or more CTAM branches. It does not become the CTAM trunk
+merely because its headers were checked.
+
+## Two layers of the interface
+
+The interface has two layers that must not be conflated.
+
+### Calls
+
+Each HTTP request is one indivisible daemon operation from the caller's perspective. The BNG
+client surface consists of these 11 route forms:
+
+| Call | Purpose in the C++ client |
+|---|---|
+| `GET /health` | Liveness check. |
+| `GET /status` | Read live context size, trunk generation, BNG checkpoint, and branch count. |
+| `POST /crypto/cta_sha256` | Hash on a fresh or cloned CTAM branch; discard or retain it. |
+| `POST /branches/{key}/commit` | Fold retained work into the trunk and attach BNG checkpoint metadata. |
+| `POST /admin/reset` | Return to the zero-block state before replay. |
+| `POST /admin/context-size` | Reconcile the live context size with a header's major difficulty. |
+| `POST /admin/trunk/rewind` | Undo checkpointed commits to an earlier BNG active-chain ancestor. |
+| `POST /mining` | Start an asynchronous nonce-search job. |
+| `GET /mining/{job_id}` | Poll a mining job. |
+| `POST /mining/{job_id}/stop` | Request cooperative cancellation. |
+| `POST /crypto/mine_csha256` | Synchronous compatibility mining call. |
+
+The complete daemon API additionally exposes `GET/POST /branches`, `GET /branches/{key}`,
+`POST /branches/{key}/clone`, `POST /branches/{key}/cxor`, `GET /mining`, context inspection,
+and persisted-state inspection/save/load. The complete route and DTO reference is in
+[`api/`](api/README.md); the implementation mapping of these surfaces belongs in
+[`integration.md`](integration.md).
+
+A sequence of successful calls is not automatically a single atomic operation. Callers must
+inspect every response, preserve ordering, and reconcile after an ambiguous failure. In
+particular, the C++ transport retries a failed reused connection only for idempotent `GET`
+requests; it does not blindly repeat `POST` because the first request may already have executed.
+
+### State transitions
+
+A state transition is the higher-level operation a caller composes from one or more calls. Name
+the three normal transitions by how the working branch ends:
+
+| State transition | Calls | CTAM branch ends as | CTAM trunk |
+|---|---|---|---|
+| **verify and forget** | `POST /crypto/cta_sha256`, `keep_branch=false` | Discarded (logical rollback). | Unchanged. |
+| **verify and keep** | `POST /crypto/cta_sha256`, `keep_branch=true` | Retained under `branch_key`; extendable but still ephemeral. | Unchanged. |
+| **verify and commit** | Verify and keep, then `POST /branches/{key}/commit` | Consumed and folded into trunk. | **Mutated.** |
+
+Header pre-validation and BNG fork/reorg evaluation should end by forgetting. A multi-header
+evaluation keeps a CTAM branch only long enough to extend its ordered lineage, then discards it.
+Only a winning mining result or adoption of a block as the BNG active tip is entitled to move the
+trunk forward.
+
+## Stateful model
+
+The same hashing request is not a pure function of its JSON fields. Its result also depends on
+the trunk generation, the selected CTAM branch lineage, the accumulated CXOR state, and the
+sliding-window seed at the time the daemon serves it.
+
+### The effective state is a two-layer lookup
+
+A CTAM branch is not a copy or snapshot of the trunk. It is a small lookup table containing only
+the branch's differences from a much larger, shared trunk lookup table. The effective context
+seen by CXOR is the two tables composed in lookup order:
+
+| Lookup layer | Scope and representation | Read behavior | Write behavior during branch work |
+|---|---|---|---|
+| **L1: CTAM branch overlay** | Private to one branch; sparse `states` map. | Checked first. A present entry overrides the trunk bit. | Store a bit only while it differs from the trunk; remove the entry when it becomes equal again. |
+| **L2: CTAM trunk backing table** | Shared by every branch; committed dense table of `2^context_size` bits. | Used as the fallback whenever L1 has no entry. | Read-only while a branch is being calculated; changed when branch work is committed or by administrative recovery. |
+
+In compact form:
+
+```text
+effective_bit(branch, index) =
+    branch.states[index]     if the L1 overlay contains index
+    trunk.states[index]      otherwise                 # shared L2 fallback
+```
+
+The L1/L2 language describes lookup precedence and sharing, like a small per-branch cache over a
+large common backing table. It is not a claim about CPU cache hardware or measured access latency.
+
+Every non-orphan CTAM branch derived from generation T reads the same shared trunk but owns a
+different sparse overlay:
+
+```text
+                       shared committed L2 trunk T
+                       /            |            \
+              L1 branch A     L1 branch B     L1 branch C
+              sparse diffs    sparse diffs    sparse diffs
+```
+
+A read through branch A can see A's overrides and the shared trunk, but never B's or C's
+overrides. This gives each branch an isolated effective state without allocating another dense
+`2^context_size` table. Branch storage therefore grows with its differences, not with the size of
+the trunk.
+
+The sliding-window seed uses the same layered rule. On a branch's first CXOR call, it falls back
+to the shared `trunk.prev_ctx_seed`. After that call, `branch.last_ctx_seed` is the L1 continuation
+and takes precedence on the next call. `cxor_count` likewise accumulates on the branch. The branch
+is therefore both a sparse lookup overlay and an ordered cursor through successive calculations.
+
+The fields that define these branch semantics are:
+
+- `key`: the branch identity returned to the caller;
+- `parent_key`: the trunk generation from which it was derived;
+- `states`: the sparse first-level table of overrides relative to the shared trunk (behavioral,
+  not exposed by the REST branch-info DTO);
+- `cxor_count`: the number of ordered transformations accumulated in that branch state;
+- `last_ctx_seed`: the branch-local seed carried into its next transformation (behavioral, not
+  exposed by the REST branch-info DTO);
+- `orphan`: whether its parent is no longer the current trunk generation.
+
+Retained branches are **ephemeral by contract**. CTAM 0.3.0 may include them in a daemon
+checkpoint, but callers cannot regard that as canonical durability: commit, rewind, reset, or
+state load clears the branch registry, and uncommitted work may be lost.
+
+### Causal order across the trunk
+
+Trunk history is linear:
+
+```text
+trunk generation T
+    -> fork candidate A (parent T)
+    -> fork candidate B (parent T)
+    -> commit A
+trunk generation A
+```
+
+Commit requires the candidate's `parent_key` to equal the current `trunk_key`. Once A commits,
+B was derived from the wrong generation and cannot be adopted. At most one sibling candidate is
+committable for a generation. CTAM 0.3.0 clears the entire branch registry on commit, so sibling
+work is normally dropped immediately; the lineage rule remains the invariant a caller must use.
+
+This constraint follows directly from the two-layer lookup model. B's sparse entries describe
+differences relative to trunk T. After A changes the shared backing table, applying B's L1 overlay
+over the new trunk A would no longer reconstruct the state B was calculated against.
+
+This is a compare-against-current-generation rule, not conflict resolution. Concurrent candidate
+branches race, and the losing caller must re-fork and replay against the new trunk if its work is
+still relevant.
+
+### Causal order within a CTAM branch
+
+A CTAM branch is an L1 overlay and a cursor, not a single digest. Its sparse differences,
+`cxor_count`, and prior context seed all carry into the next transformation. Therefore N headers
+ahead of the same base must be replayed oldest first along one CTAM branch lineage:
+
+```text
+fork from trunk at height h
+    -> replay BNG header h+1
+    -> replay BNG header h+2
+    -> ...
+    -> replay BNG header h+N
+    -> discard, or commit only an adopted next step
+```
+
+With `POST /crypto/cta_sha256`, retain the first result and pass its `branch_key` as the next
+request's `clone_from`; retain that successor if another step follows. Explicit branch clients
+can instead use `POST /branches/{key}/cxor` repeatedly on the same key. Reordering or independently
+forking every header from the trunk changes the input state and therefore the result.
+
+Treat an orphaned CTAM branch as dead. A caller must not continue `cxor` work merely because a
+daemon route permits it: the overlay was defined against an older trunk generation, so extending
+it would silently combine state from incompatible generations.
+
+## What commit means
+
+For `POST /branches/{key}/commit`, a BNG caller should provide `bng_height` and
+`bng_block_hash` together. On success, CTAM 0.3.0 performs the following externally visible
+transition:
+
+1. Verify that the branch exists and was derived from the current trunk generation.
+2. Fold its accumulated overlay into the trunk.
+3. Promote its carried context seed and set `trunk_key` to the committed branch key.
+4. Record the supplied BNG height/hash as the checkpoint represented by the new trunk.
+5. Add one bounded rewind operand when checkpoint metadata is supplied.
+6. Clear all retained CTAM branches, including siblings and unrelated work in progress.
+7. Attempt to persist the resulting checkpoint.
+
+A successful commit response means the live trunk advanced. Persistence is best effort: an I/O
+failure does not reject an already-applied commit. The caller detects this condition through
+`state_in_sync` in `/status` and `last_save_error` in `/admin/state`, then performs operational
+reconciliation. Omitting BNG checkpoint metadata also clears rewind history, so BNG integrations
+should not use the metadata-free commit form.
+
+## Expected BNG/CTAM behavior
+
+This section is normative and defines the target relationship between BNG and CTAM.
+
+BNG is the source of truth for blockchain selection. CTAM is derived proof-of-work state whose
+trunk mirrors exactly one BNG active-chain prefix. CTAM calculates context-dependent digests and
+maintains the shared lookup state; it does not choose the active blockchain, validate
+transactions, relay headers, or own the block index.
+
+The expected division is:
+
+- **BNG supplies identity and order:** the candidate header, its parent, its height, its three
+  difficulty dimensions, and the selected active-chain ancestry.
+- **CTAM supplies effective context:** a private L1 branch overlay over the shared L2 trunk,
+  ordered CXOR continuation, CTA-SHA256 calculation, and explicit trunk commit/rewind operations.
+- **BNG decides the outcome:** forget speculative work, retain it temporarily to extend a sequence,
+  or commit it only after the corresponding block is adopted.
+
+### Expected state transitions by situation
+
+| Situation | CTAM branch behavior | Expected trunk result |
+|---|---|---|
+| Validate one candidate header | Calculate against effective state representing its BNG parent; check the digest; discard the working branch. | Unchanged. |
+| Validate an ordered header batch | Start from a CTAM state matching the batch's known ancestor; carry one retained/cloned branch lineage through headers oldest-first; discard the lineage when evaluation ends. | Unchanged. |
+| Evaluate competing BNG side chains | Give each candidate sequence an isolated CTAM branch lineage derived from the same valid base; compare only after replaying each sequence in order; discard all evaluation branches. | Unchanged. |
+| Mine the next block | Search from a branch based on the current active-tip trunk; retain only a winning branch; re-check its parent generation before commit. | Commit the winner with its BNG height/hash. |
+| Connect a received block to the active tip | Ensure trunk represents the block's active parent; replay the already-validated header into a retained branch; commit that branch. | Advance exactly one BNG block. |
+| Disconnect the active tip | Use its one checkpointed commit as the rewind operand. | Return exactly one BNG block, or reset at the height-zero boundary. |
+| Adopt a reorganization | First let BNG select the new active chain; then rewind CTAM to the common ancestor and replay/commit the selected headers oldest-first, one commit per block. | End at the new BNG active tip. |
+| Start with missing or divergent CTAM state | Compare the CTAM checkpoint with BNG's selected tip; rewind/replay when history permits, otherwise reset and replay ordered headers from the canonical BNG index. | End exactly aligned with BNG. |
+
+The critical separation is **evaluate first, mutate only after adoption**. Header validation,
+batch synchronization, and side-chain comparison may create and extend CTAM branches, but none is
+permission to move the trunk. Mining a winner and connecting an adopted active-tip block are the
+normal forward mutations.
+
+### Expected end-to-end flow
+
+```text
+BNG active parent identity
+          |
+          v
+shared CTAM trunk (L2) + private candidate branch (L1)
+          |
+          v
+ordered CTA-SHA256 calculation and target check
+          |
+          +-- candidate only ----------> discard branch; trunk unchanged
+          |
+          +-- more headers to test ----> retain/clone lineage; trunk unchanged
+          |
+          +-- block adopted -----------> re-check parent generation; commit branch
+```
+
+For multi-header work, “retain” means retain the cursor needed for the next ordered calculation,
+not make the result canonical. For a reorganization, evaluating the alternative and adopting it
+are separate phases: evaluation is branch-only; adoption is rewind followed by ordered commits.
+
+### Expected invariants
+
+- Every CTAM calculation must start from effective state that actually represents the candidate's
+  BNG parent or agreed ancestor. A convenient but wrong trunk position must never be substituted.
+- Stateful proof verification fails closed when the correct parent state or digest cannot be
+  established.
+- A candidate header check never commits merely because the proof is valid.
+- Before commit, re-check that the branch parent still equals the current trunk generation and
+  that the trunk checkpoint still names the expected BNG parent.
+- Commit exactly one checkpointed branch per adopted block so one disconnect corresponds to one
+  rewind operand.
+- Serialize trunk commit, rewind, reset, resize, and alignment for one BNG node.
+- Never retry an ambiguous state-changing `POST` without first reading status and reconciling.
+- Rewind only within retained history and never through the height-zero boundary; otherwise reset
+  and replay oldest-first.
+- CTAM checkpoint data never overrides BNG chain selection. If CTAM is behind, ahead, or aligned
+  to the wrong side chain, derive the repair from BNG's canonical block index.
+- Use one CTAM daemon per BNG node. Sharing one trunk across nodes with different active chains
+  would make the backing state ambiguous.
+
+The implementation mapping and known gaps are deliberately kept out of this contract. See
+[`integration.md`](integration.md) for current BNG/Core status.
+
+## Detailed reference
+
+- [`api/01-overview.md`](api/01-overview.md) — transport, configuration, versioning, and general concepts
+- [`api/02-auth-errors.md`](api/02-auth-errors.md) — status codes, problem details, and validation failures
+- [`api/03-admin.md`](api/03-admin.md) — health, status, context, reset, rewind, and persisted state
+- [`api/04-branches.md`](api/04-branches.md) — create, list, inspect, and clone CTAM branches
+- [`api/05-branch-operations.md`](api/05-branch-operations.md) — CXOR and commit semantics
+- [`api/06-crypto.md`](api/06-crypto.md) — CTA-SHA256 and synchronous mining compatibility
+- [`api/07-mining.md`](api/07-mining.md) — asynchronous mining job lifecycle
+- [`api/08-data-models.md`](api/08-data-models.md) — request and response DTOs
+- [`api/09-examples.md`](api/09-examples.md) — curl and Python examples
+- [`ctam-branches-vs-trunk.md`](ctam-branches-vs-trunk.md) — deeper branch/trunk reasoning for BNG developers
+- [`integration.md`](integration.md) — current BNG/Core wiring, limitations, and status

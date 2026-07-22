@@ -77,6 +77,26 @@
         called from `PeerManagerImpl::CheckHeadersPoW()` ([net_processing.cpp:2482](src/net_processing.cpp#L2482)) as a cheap anti-DoS pre-filter
     -> But this needs some serious redesign based on : doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/HasValidProofOfWork-vs-ContextualCheckBlockHeader.md
 
+- [ ] Confused identity hash vs PoW hash in CTAM header verification
+
+    -> mainly see `doc/bng/gip/accepted/GIP-0003/identity-hash-vs-pow-hash.md` for GetHash() vs 
+      CtamMiningBackend::VerifyHeader() confusion, and the resulting `Misbehaving: invalid header received` in `wallet_basic.py` and other tests.
+
+
+    -> `CheckCtamProofOfWork()` ([validation.cpp:107](src/validation.cpp#L107)) →
+       `CtamMiningBackend::VerifyHeader(header, pindexPrev->nHeight,
+       pindexPrev->GetBlockHash())` ([ctam_miner.cpp:284](src/node/ctam_miner.cpp#L284))
+       calls `RequireCtamTrunkState(status, expected_trunk_height,
+       expected_trunk_hash, ...)`, which demands the CTAM daemon's **trunk sit
+       exactly at `pindexPrev`**. The digest replay is against the live trunk, so
+       that precondition is real, not incidental.
+
+    -> But the trunk only advances on `BlockConnected`
+       (`CtamNodeSync::CommitConnectedBlock`, [ctam_sync.cpp:153](src/node/ctam_sync.cpp#L153)).
+       So the precondition holds **only for a header that extends the currently
+       committed trunk position by exactly one block**. Every other case fails,
+       returns `false`, and is reported as `high-hash` → `Misbehaving: invalid
+       header received -> this needs to be revisited once ctam operational model and stateful operations are completely understood and documented in `doc/ctam/`.
 
 ---
 

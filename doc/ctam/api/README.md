@@ -1,0 +1,113 @@
+# CTAM REST API Documentation
+
+**Version: CTAM 0.3.0.** This directory is a client-reference snapshot copied from the CTAM
+0.3.0 source tree. Start with the BNG integration and state-transition model in
+[`../README.md`](../README.md), then use these pages for route and DTO details.
+Refresh this snapshot and its stated version together when BNG adopts a newer daemon contract.
+
+This directory contains comprehensive documentation for the CTAM REST API.
+
+## Documentation Structure
+
+- **[Overview](01-overview.md)** — High-level introduction to the API, base URLs, and general concepts
+- **[Authentication & Errors](02-auth-errors.md)** — Error handling, status codes, and error responses
+- **[Admin Endpoints](03-admin.md)** — Status, health, context size, reset/rewind, persisted state
+- **[Branch Endpoints](04-branches.md)** — Branch lifecycle management (create, list, query)
+- **[Branch Operations](05-branch-operations.md)** — CXOR transformations and branch commits
+- **[Crypto Endpoints](06-crypto.md)** — CTA-SHA256 hashing with context injection
+- **[Mining Endpoints](07-mining.md)** — Job-oriented nonce search and worker control
+- **[Data Models](08-data-models.md)** — Complete reference for request/response DTOs
+- **[Examples](09-examples.md)** — Practical usage examples with curl and Python
+
+## Quick Links
+
+- [API Base URL](#api-base-url)
+- [Server Status](#checking-server-status)
+- [OpenAPI/Swagger](#openapi--swagger)
+
+### API Base URL
+
+```
+http://127.0.0.1:8080
+```
+
+The API is currently unversioned but is planned to be organized under `/api/v1` (see [Overview](01-overview.md#versioning)).
+
+### Checking Server Status
+
+```bash
+curl http://127.0.0.1:8080/health
+```
+
+### OpenAPI & Swagger
+
+- **Swagger UI:** http://127.0.0.1:8080/api/v1/docs
+- **OpenAPI JSON:** http://127.0.0.1:8080/api/v1/openapi.json
+
+(Documentation availability depends on `config.toml` settings; see [Overview](01-overview.md#documentation-access).)
+
+## Key Concepts
+
+### Trunk and Branches
+
+CTAM uses a **tree-like branching model** similar to version control:
+
+- **Trunk** → The canonical state (main chain equivalent)
+- **Branches** → Temporary or experimental states derived from trunk
+- **Commit** → Promotes a branch to become the new trunk
+
+Each state is a large bitspace (`2^context_size` bits).
+
+### Context Size
+
+The **context size** is an exponent: a context of size `N` represents a bitspace of `2^N` bits.
+
+- Set at machine initialization via the `--init-cxt-size` flag (default and protocol floor: 27)
+- A persisted checkpoint's context size wins over `--init-cxt-size` on startup
+- Can be resized at runtime via the `/admin/context-size` endpoint
+- Affects all branches and CXOR operations; requests carrying a stale size are rejected with 422
+
+### CXOR (Context XOR)
+
+CXOR is a transformation primitive that:
+- Consumes hex-encoded input as one contiguous bit stream
+- Derives a context index from a sliding window over the preceding input bits
+- XORs each input bit against the state bit at that index, writing back only on a change
+- Updates the branch overlay (the trunk stays read-only) and returns the result as hex
+
+### Trunk vs. Branch Storage
+
+A branch is a **sparse overlay**, not a copy: it stores only the bits that differ from the trunk,
+and reads fall through to the trunk. Creating a branch is therefore cheap regardless of
+`context_size`. A commit folds the overlay into the trunk with XOR — which is what makes
+[trunk rewind](03-admin.md#post-admintrunkrewind) possible, since XOR is its own inverse.
+
+### CTA-SHA256
+
+A context-aware variant of SHA-256 that:
+- Accepts optional branch cloning and custom initial states
+- Injects context-derived XOR masks into SHA-256 rounds (via CXOR operations)
+- Optionally retains the created/cloned branch after hashing
+
+### Mining Worker
+
+Mining uses a start/poll/stop job API under `/mining`:
+- `POST /mining` starts a nonce search and returns a `job_id`
+- `GET /mining/{job_id}` polls progress and terminal results
+- `POST /mining/{job_id}/stop` requests cooperative stop
+
+### State Persistence
+
+CTAM checkpoints to the `--state-path` directory (`trunk.bin`, `branches.bin`,
+`committed_branches.bin`) on commit, resize, rewind, and state load. `GET /admin/state` reports
+what is on disk without loading it; `POST /admin/state/save` forces a checkpoint and surfaces
+I/O errors that the commit path can only record.
+
+## Getting Started
+
+1. Start the CTAM server: `cargo run -- --config config.toml`
+2. Verify it's running: `curl http://127.0.0.1:8080/health`
+3. Check status: `curl http://127.0.0.1:8080/status`
+4. Create a branch: `curl -X POST http://127.0.0.1:8080/branches`
+
+See [Examples](09-examples.md) for detailed workflows.
