@@ -1,8 +1,8 @@
 # Broken design
 
-- [ ] Missing client-facing documentation for the CTAM server -> write it under `doc/ctam/`
+1. [ ] Missing client-facing documentation for the CTAM server -> write it under `doc/ctam/`
 
-    -> The REST API *is* documented, but scattered across
+    -> (a) The REST API *is* documented, but scattered across
        `doc/bng/gip/implemented/GIP-0004-ctam-rest-mining-interface/**` (11 files), whose README
        explicitly declines to freeze endpoints or payloads. There is no single reference.
        Consolidate into `doc/ctam/`, next to
@@ -14,11 +14,11 @@
        daemon also serves explicit branch management (`POST /branches`,
        `POST /branches/:key/clone`, `GET /branches`) that the C++ client never touches.
 
-    -> Scope: the daemon **as an interface, from the caller's side** — the API contract and the
+    -> (b) Scope: the daemon **as an interface, from the caller's side** — the API contract and the
        state semantics of each call. Explicitly *not* in scope: how the Rust daemon
        implements any of it.
 
-    -> The heart of the doc is CTAM's **stateful transactional model**. Two layers, and the doc
+    -> (c) The heart of the doc is CTAM's **stateful transactional model**. Two layers, and the doc
        needs both:
 
        - **calls** — the 11 REST endpoints, each an indivisible request the daemon serves;
@@ -71,13 +71,13 @@
        relative to Core's existing validation and networking paths. This is what clarifies
        component responsibilities and guides future development.
 
-- [ ] Cheap, stateless anti-DoS pre-filter for a batch of headers received from a peer
+2. [ ] Cheap, stateless anti-DoS pre-filter for a batch of headers received from a peer
 
     ->  `HasValidProofOfWork()` ([validation.cpp:4158](src/validation.cpp#L4158)) is
         called from `PeerManagerImpl::CheckHeadersPoW()` ([net_processing.cpp:2482](src/net_processing.cpp#L2482)) as a cheap anti-DoS pre-filter
     -> But this needs some serious redesign based on : doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/HasValidProofOfWork-vs-ContextualCheckBlockHeader.md
 
-- [ ] Confused identity hash vs PoW hash in CTAM header verification
+3. [ ] Confused identity hash vs PoW hash in CTAM header verification
 
     -> mainly see `doc/bng/gip/accepted/GIP-0003/identity-hash-vs-pow-hash.md` for GetHash() vs 
       CtamMiningBackend::VerifyHeader() confusion, and the resulting `Misbehaving: invalid header received` in `wallet_basic.py` and other tests.
@@ -189,60 +189,60 @@ longer bucket-A issues:
   style assertion). Moved to bucket Z below with their new symptom; the
   `[x]` here just means "no longer a bucket-A CTAM-connect failure".
 
-- [x] feature_addrman — passes
-- [x] feature_anchors — passes
-- [x] feature_asmap — passes
-- [ ] feature_assumeutxo — now `CTAM trunk height 203 does not match expected BNG height 204 (-32603)`, moved to bucket Z
-- [ ] feature_assumevalid — now `AssertionError: Predicate ''''`, moved to bucket Z
-- [ ] feature_blocksdir — still CTAM-connect-refused; test rebuilds its datadir directly via `initialize_datadir()`, bypassing the conf-file fix. Needs its own fix.
-- [x] feature_blocksxor — passes
-- [ ] feature_config_args — still CTAM-connect-refused on `test_testnet3_deprecation_msg`; earlier `test_acceptstalefeeestimates_arg_support` sub-test fully overwrites bitcoin.conf via `util.write_config()`, wiping the injected line. Needs its own fix.
-- [x] feature_discover — passes
-- [ ] feature_init — now `AssertionError: [node 0] bitcoind should have exited within 60s with expected error Corrupted block database detected.`, moved to bucket Z
-- [x] feature_logging — passes
-- [x] feature_maxuploadtarget — passes
-- [x] feature_port — passes
-- [ ] feature_presegwit_node_upgrade — now `AssertionError: not(0 == 4)`, moved to bucket Z
-- [x] feature_proxy — passes
-- [ ] feature_reindex — now `AssertionError: not(0 == 3)`, moved to bucket Z
-- [ ] feature_reindex_init — now `AssertionError: not(0 == 200)`, moved to bucket Z
-- [x] feature_reindex_readonly — passes
-- [x] feature_settings — passes
-- [x] feature_startupnotify — passes
-- [x] feature_uacomment — passes
-- [x] interface_bitcoin_cli — passes
-- [x] mempool_dust — passes
-- [ ] mempool_ephemeral_dust — now `Block sync timed out after 60s`, moved to bucket B
-- [x] mempool_expiry — passes
-- [x] mempool_sigoplimit — passes
-- [x] mempool_truc — passes
-- [ ] mining_prioritisetransaction — now `getblocktemplate returned incorrect type`, moved to bucket C
-- [x] p2p_addr_relay — passes
-- [x] p2p_blocksonly — passes
-- [x] p2p_dns_seeds — passes
-- [x] p2p_feefilter — passes
-- [x] p2p_initial_headers_sync — passes
-- [x] p2p_orphan_handling — passes
-- [x] p2p_permissions — passes
-- [x] p2p_sendtxrcncl — passes
-- [ ] p2p_tx_download — now a different bare `AssertionError`, moved to bucket Z (needs closer look)
-- [ ] rpc_blockchain — now `TestBlockValidity failed: time-too-new, block timestamp too far in the future (-1)`, moved to bucket Z
-- [ ] rpc_blockchain (second parameterization) — same as above
-- [x] rpc_help — passes
-- [x] rpc_misc — passes
-- [x] rpc_packages — passes
-- [x] rpc_setban (first parameterization) — passes
-- [x] rpc_setban (second parameterization) — passes
-- [x] rpc_users — passes
-- [x] tool_wallet — passes
-- [ ] wallet_assumeutxo — now `high-hash (-25)`, moved to bucket Z
-- [ ] wallet_backup — now `Block sync timed out after 60s`, moved to bucket B
-- [x] wallet_crosschain — passes
-- [x] wallet_fallbackfee — passes
-- [x] wallet_fast_rescan — passes
-- [x] wallet_multiwallet (first parameterization) — passes
-- [x] wallet_multiwallet (second parameterization) — passes
-- [ ] wallet_reindex — now `AssertionError: not(0 == 50)`, moved to bucket Z
+1. [x] feature_addrman — passes
+2. [x] feature_anchors — passes
+3. [x] feature_asmap — passes
+4. [ ] feature_assumeutxo — now `CTAM trunk height 203 does not match expected BNG height 204 (-32603)`, moved to bucket Z
+5. [ ] feature_assumevalid — now `AssertionError: Predicate ''''`, moved to bucket Z
+6. [ ] feature_blocksdir — still CTAM-connect-refused; test rebuilds its datadir directly via `initialize_datadir()`, bypassing the conf-file fix. Needs its own fix.
+7. [x] feature_blocksxor — passes
+8. [ ] feature_config_args — still CTAM-connect-refused on `test_testnet3_deprecation_msg`; earlier `test_acceptstalefeeestimates_arg_support` sub-test fully overwrites bitcoin.conf via `util.write_config()`, wiping the injected line. Needs its own fix.
+9. [x] feature_discover — passes
+10. [ ] feature_init — now `AssertionError: [node 0] bitcoind should have exited within 60s with expected error Corrupted block database detected.`, moved to bucket Z
+11. [x] feature_logging — passes
+12. [x] feature_maxuploadtarget — passes
+13. [x] feature_port — passes
+14. [ ] feature_presegwit_node_upgrade — now `AssertionError: not(0 == 4)`, moved to bucket Z
+15. [x] feature_proxy — passes
+16. [ ] feature_reindex — now `AssertionError: not(0 == 3)`, moved to bucket Z
+17. [ ] feature_reindex_init — now `AssertionError: not(0 == 200)`, moved to bucket Z
+18. [x] feature_reindex_readonly — passes
+19. [x] feature_settings — passes
+20. [x] feature_startupnotify — passes
+21. [x] feature_uacomment — passes
+22. [x] interface_bitcoin_cli — passes
+23. [x] mempool_dust — passes
+24. [ ] mempool_ephemeral_dust — now `Block sync timed out after 60s`, moved to bucket B
+25. [x] mempool_expiry — passes
+26. [x] mempool_sigoplimit — passes
+27. [x] mempool_truc — passes
+28. [ ] mining_prioritisetransaction — now `getblocktemplate returned incorrect type`, moved to bucket C
+29. [x] p2p_addr_relay — passes
+30. [x] p2p_blocksonly — passes
+31. [x] p2p_dns_seeds — passes
+32. [x] p2p_feefilter — passes
+33. [x] p2p_initial_headers_sync — passes
+34. [x] p2p_orphan_handling — passes
+35. [x] p2p_permissions — passes
+36. [x] p2p_sendtxrcncl — passes
+37. [ ] p2p_tx_download — now a different bare `AssertionError`, moved to bucket Z (needs closer look)
+38. [ ] rpc_blockchain — now `TestBlockValidity failed: time-too-new, block timestamp too far in the future (-1)`, moved to bucket Z
+39. [ ] rpc_blockchain (second parameterization) — same as above
+40. [x] rpc_help — passes
+41. [x] rpc_misc — passes
+42. [x] rpc_packages — passes
+43. [x] rpc_setban (first parameterization) — passes
+44. [x] rpc_setban (second parameterization) — passes
+45. [x] rpc_users — passes
+46. [x] tool_wallet — passes
+47. [ ] wallet_assumeutxo — now `high-hash (-25)`, moved to bucket Z
+48. [ ] wallet_backup — now `Block sync timed out after 60s`, moved to bucket B
+49. [x] wallet_crosschain — passes
+50. [x] wallet_fallbackfee — passes
+51. [x] wallet_fast_rescan — passes
+52. [x] wallet_multiwallet (first parameterization) — passes
+53. [x] wallet_multiwallet (second parameterization) — passes
+54. [ ] wallet_reindex — now `AssertionError: not(0 == 50)`, moved to bucket Z
 
 ## Bucket B — Block sync timed out after 60s (44)
 
@@ -386,137 +386,137 @@ parked here rather than patched.
 
 
 
-- [ ] feature_bip68_sequence
-- [ ] feature_coinstatsindex
-- [ ] feature_fee_estimation
-- [ ] feature_minchainwork
-- [ ] feature_segwit (first parameterization)
-- [ ] feature_segwit (second parameterization)
-- [ ] interface_rest
-- [ ] mempool_package_rbf
-- [ ] mempool_packages
-- [ ] mempool_reorg
-- [ ] p2p_1p1c_network
-- [ ] p2p_blockfilters
-- [ ] p2p_compactblocks_hb (first parameterization)
-- [ ] p2p_compactblocks_hb (second parameterization)
-- [ ] p2p_ibd_txrelay
-- [ ] p2p_net_deadlock
-- [ ] p2p_node_network_limited (first parameterization)
-- [ ] p2p_node_network_limited (second parameterization)
-- [ ] p2p_segwit
-- [ ] p2p_sendheaders
-- [ ] rpc_createmultisig
-- [ ] rpc_getchaintips
-- [ ] rpc_psbt
-- [ ] rpc_rawtransaction
-- [ ] wallet_abandonconflict
-- [ ] wallet_address_types
-- [ ] wallet_avoid_mixing_output_types
-- [ ] wallet_balance
-- [ ] wallet_basic
-- [ ] wallet_bumpfee
-- [ ] wallet_change_address
-- [ ] wallet_fundrawtransaction
-- [ ] wallet_groups
-- [ ] wallet_hd
-- [ ] wallet_importdescriptors
-- [ ] wallet_importprunedfunds
-- [ ] wallet_keypool_topup
-- [ ] wallet_labels
-- [ ] wallet_listreceivedby
-- [ ] wallet_listsinceblock
-- [ ] wallet_listtransactions
-- [ ] wallet_orphanedreward
-- [ ] wallet_send
-- [ ] wallet_signrawtransactionwithwallet
+1. [ ] feature_bip68_sequence
+2. [ ] feature_coinstatsindex
+3. [ ] feature_fee_estimation
+4. [ ] feature_minchainwork
+5. [ ] feature_segwit (first parameterization)
+6. [ ] feature_segwit (second parameterization)
+7. [ ] interface_rest
+8. [ ] mempool_package_rbf
+9. [ ] mempool_packages
+10. [ ] mempool_reorg
+11. [ ] p2p_1p1c_network
+12. [ ] p2p_blockfilters
+13. [ ] p2p_compactblocks_hb (first parameterization)
+14. [ ] p2p_compactblocks_hb (second parameterization)
+15. [ ] p2p_ibd_txrelay
+16. [ ] p2p_net_deadlock
+17. [ ] p2p_node_network_limited (first parameterization)
+18. [ ] p2p_node_network_limited (second parameterization)
+19. [ ] p2p_segwit
+20. [ ] p2p_sendheaders
+21. [ ] rpc_createmultisig
+22. [ ] rpc_getchaintips
+23. [ ] rpc_psbt
+24. [ ] rpc_rawtransaction
+25. [ ] wallet_abandonconflict
+26. [ ] wallet_address_types
+27. [ ] wallet_avoid_mixing_output_types
+28. [ ] wallet_balance
+29. [ ] wallet_basic
+30. [ ] wallet_bumpfee
+31. [ ] wallet_change_address
+32. [ ] wallet_fundrawtransaction
+33. [ ] wallet_groups
+34. [ ] wallet_hd
+35. [ ] wallet_importdescriptors
+36. [ ] wallet_importprunedfunds
+37. [ ] wallet_keypool_topup
+38. [ ] wallet_labels
+39. [ ] wallet_listreceivedby
+40. [ ] wallet_listsinceblock
+41. [ ] wallet_listtransactions
+42. [ ] wallet_orphanedreward
+43. [ ] wallet_send
+44. [ ] wallet_signrawtransactionwithwallet
 
 ## Bucket C — getblocktemplate "returned incorrect type" (4)
 
-- [ ] feature_nulldummy
-- [ ] mining_getblocktemplate_longpoll
-- [ ] p2p_compactblocks
-- [ ] p2p_mutated_blocks
+1. [ ] feature_nulldummy
+2. [ ] mining_getblocktemplate_longpoll
+3. [ ] p2p_compactblocks
+4. [ ] p2p_mutated_blocks
 
 ## Bucket D — bech32 HRP mismatch, bcrt1 vs bngr1 (6)
 
-- [ ] rpc_decodescript — `not(bcrt1pfeesnyr2tx == bngr1pfeesmhajpw)`
-- [ ] rpc_deriveaddresses (first parameterization)
-- [ ] rpc_deriveaddresses (second parameterization)
-- [ ] rpc_generate
-- [ ] wallet_signer
-- [ ] wallet_taproot
+1. [ ] rpc_decodescript — `not(bcrt1pfeesnyr2tx == bngr1pfeesmhajpw)`
+2. [ ] rpc_deriveaddresses (first parameterization)
+3. [ ] rpc_deriveaddresses (second parameterization)
+4. [ ] rpc_generate
+5. [ ] wallet_signer
+6. [ ] wallet_taproot
 
 ## Bucket E — sync_all/connect_nodes: a node has zero peers (18)
 
-- [ ] example_test
-- [ ] feature_maxtipage
-- [ ] feature_notifications
-- [ ] feature_rbf
-- [ ] mempool_persist
-- [ ] mempool_unbroadcast
-- [ ] p2p_v2_transport
-- [ ] rpc_getblockfilter
-- [ ] rpc_getblockfrompeer
-- [ ] rpc_invalidateblock
-- [ ] rpc_scanblocks
-- [ ] rpc_txoutproof
-- [ ] wallet_conflicts
-- [ ] wallet_reorgsrestore
-- [ ] wallet_transactiontime_rescan
-- [ ] wallet_txn_clone
-- [ ] wallet_txn_doublespend (first parameterization)
-- [ ] wallet_txn_doublespend (second parameterization)
+1. [ ] example_test
+2. [ ] feature_maxtipage
+3. [ ] feature_notifications
+4. [ ] feature_rbf
+5. [ ] mempool_persist
+6. [ ] mempool_unbroadcast
+7. [ ] p2p_v2_transport
+8. [ ] rpc_getblockfilter
+9. [ ] rpc_getblockfrompeer
+10. [ ] rpc_invalidateblock
+11. [ ] rpc_scanblocks
+12. [ ] rpc_txoutproof
+13. [ ] wallet_conflicts
+14. [ ] wallet_reorgsrestore
+15. [ ] wallet_transactiontime_rescan
+16. [ ] wallet_txn_clone
+17. [ ] wallet_txn_doublespend (first parameterization)
+18. [ ] wallet_txn_doublespend (second parameterization)
 
 ## Bucket F — raw P2PInterface never connects / drops (15)
 
-- [ ] feature_block
-- [ ] feature_csv_activation
-- [ ] feature_versionbits_warning
-- [ ] p2p_compactblocks_blocksonly
-- [ ] p2p_eviction
-- [ ] p2p_fingerprint
-- [ ] p2p_ibd_stalling (first parameterization)
-- [ ] p2p_ibd_stalling (second parameterization)
-- [ ] p2p_invalid_block
-- [ ] p2p_invalid_messages
-- [ ] p2p_invalid_tx (first parameterization)
-- [ ] p2p_invalid_tx (second parameterization)
-- [ ] p2p_outbound_eviction
-- [ ] p2p_unrequested_blocks
-- [ ] p2p_v2_encrypted
+1. [ ] feature_block
+2. [ ] feature_csv_activation
+3. [ ] feature_versionbits_warning
+4. [ ] p2p_compactblocks_blocksonly
+5. [ ] p2p_eviction
+6. [ ] p2p_fingerprint
+7. [ ] p2p_ibd_stalling (first parameterization)
+8. [ ] p2p_ibd_stalling (second parameterization)
+9. [ ] p2p_invalid_block
+10. [ ] p2p_invalid_messages
+11. [ ] p2p_invalid_tx (first parameterization)
+12. [ ] p2p_invalid_tx (second parameterization)
+13. [ ] p2p_outbound_eviction
+14. [ ] p2p_unrequested_blocks
+15. [ ] p2p_v2_encrypted
 
 ## Bucket Z — distinct per-test issues (29)
 
-- [ ] feature_abortnode — `AssertionError: Predicate ''''`
-- [ ] feature_cltv — `not({'active': False, ...} == {'active': True, ...})`
-- [ ] feature_dersig — expected log message about `bad-version(0x00000002)` not found
-- [ ] feature_loadblock — no exception text captured, needs a closer look
-- [ ] feature_remove_pruned_files_on_startup — `not(6 == 4)`
-- [ ] feature_signet — `generatetoaddress` RPC timed out after 30s
-- [ ] feature_taproot — `not(0 == 1)`
-- [ ] interface_http — `not(bad-major-work-ctx-size == high-hash)` (GIP-0003 reject-reason wording?)
-- [ ] interface_rpc — batch JSON-RPC response key order/shape mismatch
-- [ ] mempool_resurrect — `CTAM trunk height 201 does not match expected BNG height 200 (-32603)`
-- [ ] mempool_updatefromblock — `not(25 == 100)`
-- [ ] mining_basic — `TestBlockValidity failed: time-too-new, block timestamp too far in the future (-1)`
-- [ ] mining_mainnet — `not(bad-diffbits == None)`
-- [ ] mining_template_verification — `not(high-hash == bad-txns-inputs-missingorspent)`
-- [ ] p2p_disconnect_ban (first parameterization) — `not(1 == 2)`
-- [ ] p2p_disconnect_ban (second parameterization) — `not(1 == 2)`
-- [ ] p2p_headers_sync_with_minchainwork — expected log "Synchronizing blockheaders, height: 14" not found
-- [ ] rpc_dumptxoutset — UTXO set hash mismatch (two different hex hashes)
-- [ ] rpc_getblockstats — `Target block height 101 after current tip 0 (-8)`
-- [ ] rpc_invalid_address_message — Bech32 error message wording mismatch
-- [ ] rpc_net (first parameterization) — `not(1 == 2)`
-- [ ] rpc_net (second parameterization) — `not(1 == 2)`
-- [ ] rpc_preciousblock — `assert node_dest.submitblock(blockdata) in (None, 'inconclusive')`
-- [ ] rpc_validateaddress — Bech32 error message wording mismatch (checksum vs generic)
-- [ ] tool_signet_miner — `contrib/signet/miner generate` subprocess exits non-zero
-- [ ] tool_utils — `assert not data_mismatch and not formatting_mismatch`
-- [ ] wallet_anchor — `not(False == True)`
-- [ ] wallet_create_tx — `TestBlockValidity failed: time-too-new, block timestamp too far in the future (-1)`
-- [ ] wallet_resendwallettransactions — expected log "resubmit 1 unconfirmed transactions" not found
+1. [ ] feature_abortnode — `AssertionError: Predicate ''''`
+2. [ ] feature_cltv — `not({'active': False, ...} == {'active': True, ...})`
+3. [ ] feature_dersig — expected log message about `bad-version(0x00000002)` not found
+4. [ ] feature_loadblock — no exception text captured, needs a closer look
+5. [ ] feature_remove_pruned_files_on_startup — `not(6 == 4)`
+6. [ ] feature_signet — `generatetoaddress` RPC timed out after 30s
+7. [ ] feature_taproot — `not(0 == 1)`
+8. [ ] interface_http — `not(bad-major-work-ctx-size == high-hash)` (GIP-0003 reject-reason wording?)
+9. [ ] interface_rpc — batch JSON-RPC response key order/shape mismatch
+10. [ ] mempool_resurrect — `CTAM trunk height 201 does not match expected BNG height 200 (-32603)`
+11. [ ] mempool_updatefromblock — `not(25 == 100)`
+12. [ ] mining_basic — `TestBlockValidity failed: time-too-new, block timestamp too far in the future (-1)`
+13. [ ] mining_mainnet — `not(bad-diffbits == None)`
+14. [ ] mining_template_verification — `not(high-hash == bad-txns-inputs-missingorspent)`
+15. [ ] p2p_disconnect_ban (first parameterization) — `not(1 == 2)`
+16. [ ] p2p_disconnect_ban (second parameterization) — `not(1 == 2)`
+17. [ ] p2p_headers_sync_with_minchainwork — expected log "Synchronizing blockheaders, height: 14" not found
+18. [ ] rpc_dumptxoutset — UTXO set hash mismatch (two different hex hashes)
+19. [ ] rpc_getblockstats — `Target block height 101 after current tip 0 (-8)`
+20. [ ] rpc_invalid_address_message — Bech32 error message wording mismatch
+21. [ ] rpc_net (first parameterization) — `not(1 == 2)`
+22. [ ] rpc_net (second parameterization) — `not(1 == 2)`
+23. [ ] rpc_preciousblock — `assert node_dest.submitblock(blockdata) in (None, 'inconclusive')`
+24. [ ] rpc_validateaddress — Bech32 error message wording mismatch (checksum vs generic)
+25. [ ] tool_signet_miner — `contrib/signet/miner generate` subprocess exits non-zero
+26. [ ] tool_utils — `assert not data_mismatch and not formatting_mismatch`
+27. [ ] wallet_anchor — `not(False == True)`
+28. [ ] wallet_create_tx — `TestBlockValidity failed: time-too-new, block timestamp too far in the future (-1)`
+29. [ ] wallet_resendwallettransactions — expected log "resubmit 1 unconfirmed transactions" not found
 
 ---
 

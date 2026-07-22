@@ -47,6 +47,42 @@ design discussions:
 A BNG side chain is evaluated using one or more CTAM branches. It does not become the CTAM trunk
 merely because its headers were checked.
 
+## A tree of state trees
+
+The main BNG/CTAM mental model is a **tree of trees**. BNG owns the outer tree: the block index
+contains the active chain and competing candidate block branches. Every block tip in that tree
+denotes a corresponding post-block CTAM effective state. That state may be live in the daemon,
+temporarily represented by a CTAM branch, or reconstructible by rewinding and replaying from a
+known ancestor; BNG remains the source of truth for which block and ancestry it belongs to.
+
+At any moment, one node of the outer block tree is materialized as the root of an inner CTAM
+state tree:
+
+- the **CTAM trunk** is the committed state at that BNG block tip, identified by its BNG height
+  and block hash; and
+- **CTAM branches** are isolated candidate continuations over that trunk state, used to validate
+  a candidate, carry an ordered fast-forward run, or mine the next block.
+
+For example, while CTAM is anchored at BNG block `B`, candidate block sequences can be evaluated
+as separate CTAM lineages:
+
+```text
+BNG block tree (outer)                 CTAM state tree rooted at B
+
+G --- A --- B --- C                    trunk T(B)
+           |                              +-- branch for C
+           +--- D --- E                   +-- branch lineage for D -> E
+                                          +-- branch used to mine B's successor
+```
+
+The inner tree is a dynamic working view, not a permanently stored CTAM subtree under every BNG
+block. If BNG adopts `C`, its winning CTAM branch is committed and `T(C)` becomes the new trunk;
+the old sibling branches are discarded or orphaned. If BNG instead reorganizes from `C` to
+`D -> E`, orchestration first rewinds the CTAM trunk to the common state `T(B)`, then fast-forwards
+by replaying and committing `D` and `E` oldest-first. Thus BNG chooses a route through the outer
+block tree, while CTAM materializes, branches from, rewinds, and advances the state associated
+with that route.
+
 ## Two layers of the interface
 
 The interface has two layers that must not be conflated.

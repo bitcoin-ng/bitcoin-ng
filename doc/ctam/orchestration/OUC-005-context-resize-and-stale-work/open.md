@@ -1,0 +1,4 @@
+1. Open question (iii) may be consensus-relevant, not just orchestration. If a shrink drops trunk entries, every node must drop exactly the same ones or their trunks diverge and later digests disagree. I couldn't find where that determinism is specified. I put it first in tests.md as the item everything else waits behind. If it's guaranteed somewhere I didn't look, that whole concern collapses — but I'd rather it be checked than assumed.
+
+
+2. Two call paths contradict each other on who may resize. EnsureContextSize/ReplayAndCommitRun resize whenever the live size differs; impl-branch-managed-mining.md § Step 6 says mining must never silently resize. Both are sensible alone, but together a replay path can resize the machine out from under a mining job that was forbidden from doing it itself.

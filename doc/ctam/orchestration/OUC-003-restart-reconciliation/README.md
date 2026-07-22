@@ -1,0 +1,115 @@
+# OUC-003 — restart reconciliation
+
+A node holds two persistent stores that are **never committed atomically together**:
+
+| Store | Contents | On restart |
+|---|---|---|
+| BNG | block files + chainstate LevelDB (stock Core) | loads active tip *N* from disk; no re-execution, no re-validation |
+| CTAM | `--state-path` trunk: tip height/hash, rewind history, context size | comes back at whatever height it last durably committed |
+
+There is no shared transaction across the two, so after a restart — especially an unclean one —
+the BNG tip and the CTAM checkpoint legitimately sit at different heights. This use case is the
+orchestration that puts them back together.
+
+It is the only one where **the direction is diagnosed rather than chosen.** Everywhere else BNG
+knows what it wants CTAM to do; here it has to first find out what happened.
+
+a. Read CTAM's checkpoint — `GET /status` gives `bng_height` and `bng_block_hash`.
+
+b. Locate that checkpoint in BNG's block index and compare it to the active tip. Three outcomes:
+
+   i.   **Aligned** (CTAM == BNG tip) — no work.
+   ii.  **CTAM ahead** (it committed *N+1*, BNG flushed only *N*) — rewind to *N*.
+   iii. **CTAM behind** (BNG at *N*, CTAM at *M < N*) — fast-forward replay *M+1..N*, which is
+        [OUC-002](../OUC-002-branch-fast-forward/README.md).
+
+   In the general case CTAM's checkpoint is not an ancestor of the tip at all, so the real
+   operation is: find `LastCommonAncestor`, rewind to it, then replay forward from there.
+
+c. If that path is not available — the gap exceeds retained rewind history, or the common
+   ancestor is genesis — fall through to `POST /admin/reset` plus a full header replay from
+   genesis.
+
+## The asymmetry, and why the bad direction is the common one
+
+The two recovery directions are not symmetric:
+
+- **CTAM behind** is cheap and unbounded — header-only forward replay, any distance.
+- **CTAM ahead** is bounded by `rewind_history_depth` (default 16). Past that, recovery degrades
+  to reset + full replay.
+
+And *ahead* is not the rare direction. Mining commits the CTAM winner **before** BNG finishes
+body validation and flush ([`ctam_miner.cpp:243`](../../../../src/node/ctam_miner.cpp)), so at
+runtime CTAM is routinely ahead of BNG's durable tip. A crash lands in that window by default.
+
+**This was considered and deliberately not fixed.** Forcing a BNG flush before every CTAM commit
+would defeat Core's batched-flush design for no real gain, and there is no practical way to
+control the interleave across two independently-durable stores. The accepted answer is: let an
+oversized ahead-gap fall through to reset + replay. Nothing is lost — BNG is the source of truth
+and headers replay losslessly from the block index — it is just a slower startup after an
+unclean shutdown.
+
+## The contract this rests on
+
+**CTAM is a derived cache of the BNG active chain, never authoritative.** BNG chainstate is the
+source of truth; reconcile CTAM *to* it, never the reverse, and never let CTAM decide the tip.
+The consequence that matters operationally: a corrupt or missing CTAM state-path is always
+recoverable by reconciliation, and is never a consensus failure.
+
+Three things follow, all already decided:
+
+- **Replay is header-only, therefore pruning-safe.** CTAM work-bytes derive solely from the BNG
+  header, which the block index reconstructs losslessly via `CBlockIndex::GetBlockHeader()`. No
+  full blocks are read, so this survives a pruned node.
+- **`--state-path` and the BNG datadir are separate, uncoupled stores by design.** The daemon is
+  meant to be operable off-box — [`CTAMClientOptions`](../../../../src/crypto/ctam_client.h) is
+  host:port, not a path — so co-locating them would only serve the same-machine case. Hence
+  `-reindex` / `-reindex-chainstate` do not reach into CTAM state at all; ordinary reconciliation
+  brings it back into line afterwards. Physical separation does not change trust: CTAM is one
+  logical unit with the node, not an independently-trusted peer.
+- **Snapshot load needs nothing special.** Loading a UTXO snapshot jumps the tip to *H* without
+  replaying blocks *1..H*, but the headers for that range are present regardless (headers-first
+  sync precedes snapshot load), so reconciliation works the same header-only way. Only a
+  brand-new node bootstrapping straight from a snapshot, with no prior CTAM state, hits the
+  reset+replay fallback — a one-time bootstrap cost, not a recurring one.
+
+## Status: largely built
+
+Unlike the other use cases here, this one is implemented.
+[`EnsureCtamAlignedTo()`](../../../../src/node/ctam_sync.cpp) does the whole diagnose-and-act
+sequence — `LastCommonAncestor`, bounded rewind, `ReplayAndCommitRun`, with reset+replay as the
+catch — and [`init.cpp:2006`](../../../../src/init.cpp) calls it at startup, out of `cs_main`,
+after the block index loads and before mining or inbound blocks are accepted.
+
+The pruned-node hazard the design record warned about (test-side sync reading via `ReadBlock`) is
+also resolved: `TestChain100Setup::SyncCtamToActiveChain` now delegates to the same function.
+
+## What remains open
+
+i.   **Durability granularity.** How often the daemon actually flushes sets the worst-case
+     post-crash rewind distance. Treated as a CTAM-side implementation detail, but noted for
+     revisiting — `fsync` can lie, not merely cost.
+
+ii.  **A deeper rewind history would shrink the fallback.** Persisting more than 16 checkpoints,
+     or a rewind log alongside `--state-path`, would reduce both the probability and the cost of
+     hitting reset+replay. Explicitly deferred; today's answer is "live with occasional
+     reset+replay".
+
+iii. **Pre-baked CTAM state alongside a UTXO snapshot.** `POST /admin/state/save` / `load` could
+     make the unlucky bootstrap case cheap — ship a CTAM state dir with the snapshot instead of
+     replaying headers from genesis. Future work, not needed for correctness.
+
+iv.  **Rewind across a context-size change is unspecified.** Rewind operands were recorded while
+     the machine had some `context_size`; if an epoch boundary changed it since, it is not
+     documented whether those operands are still meaningful. Reconciliation depends on rewind, so
+     this is [OUC-005](../OUC-005-context-resize-and-stale-work/README.md) landing directly on
+     this use case. Worth answering before trusting a long rewind.
+
+## See also
+
+- [`tests.md`](tests.md) — coverage and current status
+- [`persistence-n-reconciliation.md`](../../../bng/gip/accepted/GIP-0003-dual-mining-difficulty/persistence-n-reconciliation.md)
+  — the design record this is drawn from
+- [`../OUC-004-trunk-commit-impact/README.md`](../OUC-004-trunk-commit-impact/README.md) — commits
+  are what create the rewind operands this depends on, and a commit without checkpoint metadata
+  clears them
