@@ -1,7 +1,7 @@
 # CTAM branch and trunk architecture
 
 This page expands the state model introduced in [`README.md`](README.md). It describes the
-expected CTAM branch/trunk architecture and its caller-visible consequences for CTAM 0.3.0.
+expected CTAM branch/trunk architecture and its caller-visible consequences for CTAM 0.4.0.
 Current BNG/Core wiring, implementation gaps, and status belong in
 [`integration.md`](integration.md).
 
@@ -93,10 +93,11 @@ Each CTAM branch includes:
 | `states` | Sparse L1 overrides relative to that trunk generation. |
 | `cxor_count` | Number of ordered CXOR calls accumulated on this branch cursor. |
 | `last_ctx_seed` | Branch-local continuation seed after its latest CXOR call. |
+| rewind provenance | Present only on a branch produced by `POST /branches/{key}/rewind`; records the journal depth folded into the overlay. Selects pop mode at commit. |
 
-The REST branch-info DTO exposes identity, parent, orphan status, and CXOR count. The sparse map
-and continuation seed are behavioral state: callers observe their effects but do not receive
-their contents through branch-info responses.
+The REST branch-info DTO exposes identity, parent, orphan status, and CXOR count. The sparse map,
+the continuation seed, and the rewind provenance are behavioral state: callers observe their
+effects but do not receive their contents through branch-info responses.
 
 ## 4. The seed also follows L1-then-L2 fallback
 
@@ -172,26 +173,32 @@ forking an in-progress calculation into isolated candidate continuations.
 | Operation | Branch effect | Trunk effect |
 |---|---|---|
 | `POST /branches` | Create an empty L1 overlay with `parent = trunk_key`. | None. |
-| `POST /branches/{key}/clone` | Copy one branch's overlay and cursor into an independent sibling. | None. |
+| `POST /branches/{key}/clone` | Copy one branch's overlay, cursor, and rewind provenance into an independent sibling. | None. |
 | `POST /branches/{key}/cxor` | Mutate that branch's overlay, seed, and CXOR count. | None. |
+| `POST /branches/{key}/rewind` | Fill an **empty** branch's overlay with a historical diff and set its seed to the target checkpoint's. Other branches untouched; journal not consumed. | None. |
 | `POST /crypto/cta_sha256`, `keep_branch=false` | Create or clone a work branch, calculate, then discard the new work branch. | None. |
 | `POST /crypto/cta_sha256`, `keep_branch=true` | Create or clone a work branch, calculate, and retain it under the returned `branch_key`. | None. |
 | `GET /branches` | Inspect retained branch identities, parents, orphan state, and counts. | None. |
 | `POST /branches/{key}/commit` | Consume a retained branch and clear the branch registry. | Fold branch work into trunk and advance its generation. |
+| `POST /branches/{key}/commit` on a **rewound** branch | Same. | Fold the historical diff in, popping K journal operands: the trunk moves **back**. |
+
+Branch rewind is the one operation that both writes an overlay and touches nothing else. It is
+therefore safe to run against a live, busy daemon — including while a mining job is searching. The
+trunk moves only at commit, which is where the mining interlock lives.
 
 `POST /crypto/cta_sha256` always performs its calculation on a newly created work branch: either
 an empty branch from trunk or a clone selected by `clone_from`. For an ordered crypto sequence,
 the caller retains a result and supplies its `branch_key` as the next call's `clone_from`.
 
-Retained branches are ephemeral in the architectural contract. CTAM 0.3.0 may serialize them as
+Retained branches are ephemeral in the architectural contract. CTAM 0.4.0 does serialize them as
 part of a checkpoint, but callers must not treat uncommitted branch work as canonical or durable.
-Commit, rewind, reset, or state load can clear it.
+Commit, reset, or state load clears the registry.
 
 ## 8. Commit folds L1 into L2
 
-Commit is the only normal branch-data-path operation that promotes calculated work into shared
-trunk state. Administrative rewind, reset, resize, and state load are separate recovery and
-lifecycle operations.
+Commit is the only operation that promotes calculated work into shared trunk state — in either
+direction. Administrative reset, resize, and state load are separate recovery and lifecycle
+operations.
 
 Before commit, CTAM requires:
 
@@ -215,6 +222,11 @@ that the committed branch represented immediately before commit.
 
 After commit, future branches fall back to this new shared table and inherit its promoted seed.
 
+Toggling — rather than assigning — is why the operation runs equally well backwards. A committed
+branch is retained in a bounded journal and is, by that same algebra, its own undo record. The
+backward direction is [`POST /branches/{key}/rewind`](api/04-branches.md#post-brancheskeyrewind)
+followed by a commit; see [`state-algebra.md`](state-algebra.md).
+
 ## 9. Why a trunk change invalidates sibling branches
 
 Suppose A and B are both derived from trunk generation T:
@@ -236,7 +248,7 @@ Therefore:
 - callers must treat an orphan as dead rather than continue calculating on it; and
 - relevant work must be re-forked and replayed from a valid base.
 
-CTAM 0.3.0 clears the retained branch registry during commit, so sibling branches are normally
+CTAM 0.4.0 clears the retained branch registry during commit, so sibling branches are normally
 dropped immediately. The parent-generation rule is still the architectural invariant that makes
 the transition correct.
 
@@ -302,7 +314,8 @@ The expected discipline is:
 | Compare competing BNG side chains | Use isolated CTAM branch lineages from the same valid base; commit none during evaluation. |
 | Mine a winning next block | Retain the winner and commit only after re-checking its trunk parent. |
 | Connect an adopted active-tip block | Replay it from its active parent and commit one checkpointed branch. |
-| Adopt a reorganization | Let BNG choose first; then rewind trunk to the common ancestor and replay/commit the selected chain oldest-first. |
+| Validate against a state the trunk has moved past | Rewind a fresh branch to that checkpoint, calculate on it, discard it. Nothing else in the machine changes. |
+| Adopt a reorganization | Let BNG choose first; then rewind a branch to the common ancestor and pop-commit it, then replay/commit the selected chain oldest-first. |
 
 Evaluation is branch work. Trunk movement happens only when BNG adopts state.
 

@@ -9,6 +9,18 @@ This use case exists to state how far that blast radius reaches, because it is e
 underestimate from the caller's side: the syntax is a single `POST /branches/{key}/commit` on one
 branch key, and it looks local.
 
+## Two commits, one blast radius
+
+CTAM 0.4.0 has a second commit shape — **pop mode**, taken automatically by a branch produced by
+`POST /branches/{key}/rewind` — which moves the trunk *backwards* and pops K journal operands
+instead of pushing one. Everything on this page applies to it unchanged: it clears the whole
+registry the same way, for the same reason. Rewinding is safe; committing a rewind is a trunk
+move like any other.
+
+The one difference worth knowing: a pop-mode commit is **rejected with `409` while a mining job
+is running**, where an ordinary commit is not. The interlock that used to sit on
+`POST /admin/trunk/rewind` moved here when that route was retired.
+
 ## What commit does
 
 Per [`../../README.md`](../../README.md):
@@ -40,7 +52,7 @@ state that no longer exists anywhere in the machine. There is nothing to read an
 re-base — the documented remedy is that "the losing caller must re-fork and replay against the
 new trunk", i.e. do it again from scratch.
 
-**This is why CTAM 0.3.0 clearing the whole registry on commit is right, not a shortcut.**
+**This is why CTAM clearing the whole registry on commit is right, not a shortcut.**
 Retaining orphans would preserve bytes that can no longer be interpreted. An earlier draft of
 this use case proposed marking-and-retaining with a client-driven prune call; it was withdrawn
 once the semantics above were read properly. Keeping the branch buys nothing, and the API surface
@@ -51,7 +63,7 @@ managing garbage.
 
 | Use case | What a commit elsewhere does to it |
 |---|---|
-| [OUC-001](../OUC-001-branch-rewinding/README.md) — rewinding | Any validation branch in flight is destroyed and the work must be redone against the new generation. A rewind branch at `[p-k]` goes with it, and `k` shifts by one. Validation racing a commit is the normal case, not an edge case. |
+| [OUC-001](../OUC-001-branch-rewinding/README.md) — rewinding | Any validation branch in flight is destroyed and the work must be redone against the new generation. A rewind branch at `[p-k]` goes with it, and `k` shifts by one. Validation racing a commit is the normal case, not an edge case — which is why the rewind request asserts `tip_*` and gets a clean `409` instead of a silently wrong depth. |
 | [OUC-002](../OUC-002-branch-fast-forward/README.md) — fast-forward | Step 5 is exactly what forces today's branch→commit→branch loop: after each commit there is no branch left to keep hashing on. Step 4 also means each intermediate commit spends one of the 16 rewind-operand slots. |
 | OUC-003 — restart reconciliation | Commits are what *create* the rewind operands recovery depends on. A commit without `bng_height` + `bng_block_hash` clears the rewind stack outright, downgrading the next restart from a bounded rewind to `AdminReset` + full replay. |
 | OUC-005 — resize and stale work | Two independent invalidation axes that look alike from the caller's side: commit invalidates by *generation*, resize invalidates by *context size*. Both take the machine write lock, so neither overlaps anything else. |
@@ -73,9 +85,15 @@ i.   **Mining is the case that hurts.** `POST /mining` starts an asynchronous jo
 
 ii.  **Whether anything should ever be protected from a commit.** The rewind branch of
      [OUC-001](../OUC-001-branch-rewinding/README.md) is the only candidate worth arguing about,
-     since it is created deliberately detached. The argument against is the same as above: when
-     the trunk moves it collides too, and its overlay stops meaning anything. Recorded here as
-     considered and rejected, so it does not get re-proposed.
+     since it is created deliberately detached. The argument against is the same as above, and
+     CTAM 0.4.0's implementation makes it concrete: a rewound branch's overlay is a set of literal
+     *negations of the live trunk's bits*, so it is meaningless against any other generation —
+     more tightly coupled to the trunk it was built from than an ordinary branch, not less.
+     Recorded here as considered and rejected, so it does not get re-proposed.
+
+     The cost of losing one is also low, which is the other half of the argument: rebuilding is
+     three calls and no CXOR, and the journal was never consumed, so the operand is still there
+     to fold again.
 
 iii. **Whether callers can ever avoid the race.** Every use case has to answer "what if a commit
      lands while I am mid-sequence", and today the answer is always "start over". Whether that is

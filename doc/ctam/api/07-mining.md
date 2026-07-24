@@ -163,8 +163,8 @@ For `completed`, inspect `found` to distinguish a winning nonce from an exhauste
   5 seconds, whichever comes first
 - **Lock behavior:** The worker holds only a *read* lock while hashing a chunk, so status polls
   stay responsive. It briefly takes the write lock between chunks
-- **Trunk mutation is blocked:** A running job rejects `POST /admin/trunk/rewind` and
-  `POST /admin/state/load` with `409`
+- **Trunk mutation is blocked:** A running job rejects pop-mode commit of a rewound branch and
+  `POST /admin/state/load` with `409`; creating the rewound branch remains safe
 - **Energy target:** Each digest is compared against the compact target derived from `energy_difficulty`
 - **Major CTAM difficulty:** `context_size_difficulty` is required and must equal the live machine `context_size`
 - **Minor CTAM difficulty:** The search uses `injection_rounds_difficulty` as the injection cadence

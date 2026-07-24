@@ -4,8 +4,9 @@ This is the client-facing entry point for the CTAM server used by BNG. It descri
 contract and the state transitions a caller builds from REST calls. It describes the state model
 where that model affects callers, without documenting the Rust service implementation itself.
 
-**Documented server version: CTAM 0.3.0.** The route paths are currently unversioned. The
-detailed API reference in [`api/`](api/README.md) is copied from the CTAM 0.3.0 source tree.
+**Documented server version: CTAM 0.4.0.** The route paths are currently unversioned. The
+detailed API reference in [`api/`](api/README.md) is copied verbatim from the CTAM 0.4.0 source
+tree; see [`api/SYNC.md`](api/SYNC.md) for how that snapshot is refreshed.
 
 ## Read this page first
 
@@ -27,9 +28,14 @@ prepared out of sight on a branch, an explicit commit makes it canonical, and un
 discarded. CTAM has no transaction object, isolation levels, or abort call. The actual interface
 has CTAM branches and one branch-commit operation.
 
-Administrative reset, rewind, resize, and state-load calls are control-plane recovery operations.
-They can replace or transform live machine state, but they are not an alternative way to promote
-computed branch work in the normal mining and validation path.
+Administrative reset, resize, and state-load calls are control-plane recovery operations. They can
+replace or transform live machine state, but they are not an alternative way to promote computed
+branch work in the normal mining and validation path.
+
+Rewind is **not** one of them. As of CTAM 0.4.0 it is a branch operation: it materialises an
+earlier checkpoint on an empty branch, changing nothing, and the trunk moves only if that branch
+is then committed — through the same rule 4 as any other commit. Going backwards and going
+forwards use one mechanism.
 
 ## Terminology
 
@@ -78,8 +84,9 @@ G --- A --- B --- C                    trunk T(B)
 The inner tree is a dynamic working view, not a permanently stored CTAM subtree under every BNG
 block. If BNG adopts `C`, its winning CTAM branch is committed and `T(C)` becomes the new trunk;
 the old sibling branches are discarded or orphaned. If BNG instead reorganizes from `C` to
-`D -> E`, orchestration first rewinds the CTAM trunk to the common state `T(B)`, then fast-forwards
-by replaying and committing `D` and `E` oldest-first. Thus BNG chooses a route through the outer
+`D -> E`, orchestration first moves the CTAM trunk back to the common state `T(B)` — by rewinding
+a branch to that checkpoint and committing it — then fast-forwards by replaying and committing `D`
+and `E` oldest-first. Thus BNG chooses a route through the outer
 block tree, while CTAM materializes, branches from, rewinds, and advances the state associated
 with that route.
 
@@ -90,27 +97,33 @@ The interface has two layers that must not be conflated.
 ### Calls
 
 Each HTTP request is one indivisible daemon operation from the caller's perspective. The BNG
-client surface consists of these 11 route forms:
+client surface consists of these 12 route forms:
 
 | Call | Purpose in the C++ client |
 |---|---|
 | `GET /health` | Liveness check. |
 | `GET /status` | Read live context size, trunk generation, BNG checkpoint, and branch count. |
 | `POST /crypto/cta_sha256` | Hash on a fresh or cloned CTAM branch; discard or retain it. |
-| `POST /branches/{key}/commit` | Fold retained work into the trunk and attach BNG checkpoint metadata. |
+| `POST /branches` | Create the empty branch that a rewind is materialised onto. |
+| `POST /branches/{key}/rewind` | Materialise an earlier BNG ancestor's state on that branch, without touching the trunk. |
+| `POST /branches/{key}/commit` | Fold retained work into the trunk and attach BNG checkpoint metadata — or, for a rewound branch, move the trunk *back* to its checkpoint. |
 | `POST /admin/reset` | Return to the zero-block state before replay. |
 | `POST /admin/context-size` | Reconcile the live context size with a header's major difficulty. |
-| `POST /admin/trunk/rewind` | Undo checkpointed commits to an earlier BNG active-chain ancestor. |
 | `POST /mining` | Start an asynchronous nonce-search job. |
 | `GET /mining/{job_id}` | Poll a mining job. |
 | `POST /mining/{job_id}/stop` | Request cooperative cancellation. |
 | `POST /crypto/mine_csha256` | Synchronous compatibility mining call. |
 
-The complete daemon API additionally exposes `GET/POST /branches`, `GET /branches/{key}`,
+The complete daemon API additionally exposes `GET /branches`, `GET /branches/{key}`,
 `POST /branches/{key}/clone`, `POST /branches/{key}/cxor`, `GET /mining`, context inspection,
 and persisted-state inspection/save/load. The complete route and DTO reference is in
 [`api/`](api/README.md); the implementation mapping of these surfaces belongs in
 [`integration.md`](integration.md).
+
+> **Retired in 0.4.0.** `POST /admin/trunk/rewind` no longer exists. Undoing committed blocks is
+> `POST /branches` → `POST /branches/{key}/rewind` → `POST /branches/{key}/commit`, where the last
+> step automatically takes pop mode from the branch's rewind provenance. The C++ client has not
+> caught up — see [`integration.md`](integration.md).
 
 A sequence of successful calls is not automatically a single atomic operation. Callers must
 inspect every response, preserve ordering, and reconcile after an ambiguous failure. In
@@ -120,13 +133,19 @@ requests; it does not blindly repeat `POST` because the first request may alread
 ### State transitions
 
 A state transition is the higher-level operation a caller composes from one or more calls. Name
-the three normal transitions by how the working branch ends:
+them by how the working branch ends:
 
 | State transition | Calls | CTAM branch ends as | CTAM trunk |
 |---|---|---|---|
 | **verify and forget** | `POST /crypto/cta_sha256`, `keep_branch=false` | Discarded (logical rollback). | Unchanged. |
 | **verify and keep** | `POST /crypto/cta_sha256`, `keep_branch=true` | Retained under `branch_key`; extendable but still ephemeral. | Unchanged. |
 | **verify and commit** | Verify and keep, then `POST /branches/{key}/commit` | Consumed and folded into trunk. | **Mutated.** |
+| **rewind and commit** | `POST /branches`, `POST /branches/{key}/rewind`, then commit | Consumed; K journal operands popped. | **Moved back** to the target checkpoint. |
+
+The fourth is the backward direction and shares the third's shape deliberately: nothing reaches
+the trunk except through a commit. A rewind on its own is a **read**, safe to perform at any time
+against a live daemon, and is the transition to reach for when a header must be checked against
+state the trunk has already moved past.
 
 Header pre-validation and BNG fork/reorg evaluation should end by forgetting. A multi-header
 evaluation keeps a CTAM branch only long enough to extend its ordered lineage, then discards it.
@@ -192,9 +211,14 @@ The fields that define these branch semantics are:
   exposed by the REST branch-info DTO);
 - `orphan`: whether its parent is no longer the current trunk generation.
 
-Retained branches are **ephemeral by contract**. CTAM 0.3.0 may include them in a daemon
-checkpoint, but callers cannot regard that as canonical durability: commit, rewind, reset, or
-state load clears the branch registry, and uncommitted work may be lost.
+- `rewind` provenance: whether the branch was produced by `POST /branches/{key}/rewind`, and to
+  what depth (behavioral, not exposed by the REST branch-info DTO). It survives clone and
+  persistence, and is what selects pop mode at commit.
+
+Retained branches are **ephemeral by contract**. CTAM 0.4.0 does include them in a daemon
+checkpoint, but callers cannot regard that as canonical durability: commit, reset, or state load
+clears the branch registry, and uncommitted work may be lost. (Branch rewind is the exception
+that proves the rule — it creates a branch and leaves every other one in place.)
 
 ### Causal order across the trunk
 
@@ -210,7 +234,7 @@ trunk generation A
 
 Commit requires the candidate's `parent_key` to equal the current `trunk_key`. Once A commits,
 B was derived from the wrong generation and cannot be adopted. At most one sibling candidate is
-committable for a generation. CTAM 0.3.0 clears the entire branch registry on commit, so sibling
+committable for a generation. CTAM 0.4.0 clears the entire branch registry on commit, so sibling
 work is normally dropped immediately; the lineage rule remains the invariant a caller must use.
 
 This constraint follows directly from the two-layer lookup model. B's sparse entries describe
@@ -248,7 +272,7 @@ it would silently combine state from incompatible generations.
 ## What commit means
 
 For `POST /branches/{key}/commit`, a BNG caller should provide `bng_height` and
-`bng_block_hash` together. On success, CTAM 0.3.0 performs the following externally visible
+`bng_block_hash` together. On success, CTAM 0.4.0 performs the following externally visible
 transition:
 
 1. Verify that the branch exists and was derived from the current trunk generation.
@@ -264,6 +288,30 @@ failure does not reject an already-applied commit. The caller detects this condi
 `state_in_sync` in `/status` and `last_save_error` in `/admin/state`, then performs operational
 reconciliation. Omitting BNG checkpoint metadata also clears rewind history, so BNG integrations
 should not use the metadata-free commit form.
+
+### Pop-mode commit
+
+The same route behaves differently for a branch produced by `POST /branches/{key}/rewind`. That
+branch carries rewind provenance, which CTAM revalidates against the live journal and uses to
+select **pop mode** automatically:
+
+| | ordinary commit | pop-mode commit |
+|---|---|---|
+| Trunk | folds the overlay in | *identical operation* — the overlay happens to be an undo diff |
+| Journal | pushes one operand | **pops K operands** |
+| `trunk_key` | the committed branch's key | restored from the oldest popped entry |
+| Checkpoint | from the request body | restored from the oldest popped entry; **body is ignored** |
+| While a mining job runs | permitted | **rejected with 409** |
+| Branch registry | cleared | cleared |
+
+Two caller-visible consequences. First, **a caller cannot request pop mode** — it follows from
+provenance, because popping K real operands off an ordinary branch would be an unrecoverable loss.
+Second, **the mining interlock lives on the commit, not on the rewind**: building the rewound
+branch is always safe, so an orchestration that must undo a block while mining should stop the job
+before the commit, not before the rewind.
+
+The trunk result is identical to the retired `POST /admin/trunk/rewind`, including the restored
+context seed. See [`state-algebra.md`](state-algebra.md) for why.
 
 ## Expected BNG/CTAM behavior
 
@@ -288,12 +336,13 @@ The expected division is:
 | Situation | CTAM branch behavior | Expected trunk result |
 |---|---|---|
 | Validate one candidate header | Calculate against effective state representing its BNG parent; check the digest; discard the working branch. | Unchanged. |
+| Validate a header whose parent is behind the trunk | Create an empty branch, rewind it to the parent's checkpoint, calculate on it, discard it. The journal is not consumed. | Unchanged. |
 | Validate an ordered header batch | Start from a CTAM state matching the batch's known ancestor; carry one retained/cloned branch lineage through headers oldest-first; discard the lineage when evaluation ends. | Unchanged. |
 | Evaluate competing BNG side chains | Give each candidate sequence an isolated CTAM branch lineage derived from the same valid base; compare only after replaying each sequence in order; discard all evaluation branches. | Unchanged. |
 | Mine the next block | Search from a branch based on the current active-tip trunk; retain only a winning branch; re-check its parent generation before commit. | Commit the winner with its BNG height/hash. |
 | Connect a received block to the active tip | Ensure trunk represents the block's active parent; replay the already-validated header into a retained branch; commit that branch. | Advance exactly one BNG block. |
-| Disconnect the active tip | Use its one checkpointed commit as the rewind operand. | Return exactly one BNG block, or reset at the height-zero boundary. |
-| Adopt a reorganization | First let BNG select the new active chain; then rewind CTAM to the common ancestor and replay/commit the selected headers oldest-first, one commit per block. | End at the new BNG active tip. |
+| Disconnect the active tip | Rewind a fresh branch by one commit, then commit it in pop mode. | Return exactly one BNG block, or reset at the height-zero boundary. |
+| Adopt a reorganization | First let BNG select the new active chain; then rewind a branch to the common ancestor and pop-commit it, then replay/commit the selected headers oldest-first. | End at the new BNG active tip. |
 | Start with missing or divergent CTAM state | Compare the CTAM checkpoint with BNG's selected tip; rewind/replay when history permits, otherwise reset and replay ordered headers from the canonical BNG index. | End exactly aligned with BNG. |
 
 The critical separation is **evaluate first, mutate only after adoption**. Header validation,
@@ -334,10 +383,16 @@ are separate phases: evaluation is branch-only; adoption is rewind followed by o
   that the trunk checkpoint still names the expected BNG parent.
 - Commit exactly one checkpointed branch per adopted block so one disconnect corresponds to one
   rewind operand.
-- Serialize trunk commit, rewind, reset, resize, and alignment for one BNG node.
+- Serialize trunk commit, reset, resize, and alignment for one BNG node. A branch rewind mutates
+  nothing and needs no serialization; the pop-mode commit that follows it does.
 - Never retry an ambiguous state-changing `POST` without first reading status and reconciling.
 - Rewind only within retained history and never through the height-zero boundary; otherwise reset
-  and replay oldest-first.
+  and replay oldest-first. Read `rewind_depth` from `GET /admin/state` before planning a jump.
+- Never reconstruct historical state by cloning a journaled branch. Its stored values are
+  post-commit values, so the clone is an inert view of the *live* trunk — wrong, and plausibly so.
+  Use `POST /branches/{key}/rewind`.
+- Treat `trunk_key` as a per-generation token, never as a chain identity: it is not unique over
+  time. Lineage is `(height, block_hash)`.
 - CTAM checkpoint data never overrides BNG chain selection. If CTAM is behind, ahead, or aligned
   to the wrong side chain, derive the repair from BNG's canonical block index.
 - Use one CTAM daemon per BNG node. Sharing one trunk across nodes with different active chains
@@ -346,16 +401,35 @@ are separate phases: evaluation is branch-only; adoption is rewind followed by o
 The implementation mapping and known gaps are deliberately kept out of this contract. See
 [`integration.md`](integration.md) for current BNG/Core status.
 
-## Detailed reference
+## Where everything lives
 
+Four layers, deepest question first. Each page answers one kind of question; if you are looking
+in the wrong layer the answer will not be there.
+
+| Layer | Page | Answers |
+|---|---|---|
+| **Story** | [`lifecycle.md`](lifecycle.md) | What actually happens, call by call, to one block? **Start here if you are new.** |
+| **Contract** | this page | What is CTAM to BNG, and what may a caller do? |
+| **Model** | [`ctam-branches-vs-trunk.md`](ctam-branches-vs-trunk.md) | *What* is a branch, a trunk, a commit? |
+| | [`state-algebra.md`](state-algebra.md) | *Why* are commit and rewind sound, and what do they cost? |
+| **Orchestration** | [`orchestration/`](orchestration/README.md) | What call sequence does BNG perform for a given situation, and what is unresolved about it? |
+| **Reference** | [`api/`](api/README.md) | What are the exact routes, bodies, and status codes? |
+| **Status** | [`integration.md`](integration.md) | What does the C++ client do *today*, and where does it fall short? |
+
+The orchestration catalogue is where a feature-level question belongs — reorg adoption, restart
+recovery, epoch resize. Start at [`orchestration/README.md`](orchestration/README.md); it names
+[OUC-004](orchestration/OUC-004-trunk-commit-impact/README.md) as the one to read first.
+
+### API reference pages
+
+- [`api/README.md`](api/README.md) — snapshot index and key concepts
+- [`api/SYNC.md`](api/SYNC.md) — snapshot provenance, local adaptations, refresh procedure
 - [`api/01-overview.md`](api/01-overview.md) — transport, configuration, versioning, and general concepts
 - [`api/02-auth-errors.md`](api/02-auth-errors.md) — status codes, problem details, and validation failures
-- [`api/03-admin.md`](api/03-admin.md) — health, status, context, reset, rewind, and persisted state
-- [`api/04-branches.md`](api/04-branches.md) — create, list, inspect, and clone CTAM branches
+- [`api/03-admin.md`](api/03-admin.md) — health, status, context size, reset, and persisted state
+- [`api/04-branches.md`](api/04-branches.md) — create, list, inspect, clone, and rewind CTAM branches
 - [`api/05-branch-operations.md`](api/05-branch-operations.md) — CXOR and commit semantics
 - [`api/06-crypto.md`](api/06-crypto.md) — CTA-SHA256 and synchronous mining compatibility
 - [`api/07-mining.md`](api/07-mining.md) — asynchronous mining job lifecycle
 - [`api/08-data-models.md`](api/08-data-models.md) — request and response DTOs
 - [`api/09-examples.md`](api/09-examples.md) — curl and Python examples
-- [`ctam-branches-vs-trunk.md`](ctam-branches-vs-trunk.md) — deeper branch/trunk reasoning for BNG developers
-- [`integration.md`](integration.md) — current BNG/Core wiring, limitations, and status

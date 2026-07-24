@@ -158,10 +158,16 @@ Both BNG fields must be supplied **together** or both omitted; `bng_block_hash` 
 64-character hex string (it is lowercased before storage). If the body is omitted entirely, CTAM
 commits the branch and clears any BNG checkpoint metadata for the new trunk.
 
-**Committing without checkpoint metadata also clears the retained rewind history**, because the
-trunk mutates without a replayable undo record. Callers that intend to use
-[`POST /admin/trunk/rewind`](03-admin.md#post-admintrunkrewind) must always commit with
-`bng_height` + `bng_block_hash`.
+**Committing an ordinary branch without checkpoint metadata also clears the retained rewind
+history**, because the trunk mutates without a replayable undo record. Callers that intend to
+retain a rewind runway must always commit ordinary branches with `bng_height` +
+`bng_block_hash`.
+
+A branch created by [`POST /branches/{key}/rewind`](04-branches.md#post-brancheskeyrewind)
+carries persisted provenance and automatically uses pop mode. Its commit ignores this optional
+checkpoint body, pops the selected journal segment, and restores the target checkpoint and
+`trunk_key` from the oldest popped entry. Pop mode cannot be requested by the caller and is
+blocked while a mining job is running.
 
 ### Response
 
@@ -334,7 +340,7 @@ for i in {1..5}; do
       "context_size": 27,
       "stream": ["'$(printf %08x $i)'"]
     }')
-
+  
   COUNT=$(echo $RESULT | jq .branch_cxor_count)
   echo "Operation $i: CXOR count = $COUNT"
 done
@@ -358,9 +364,10 @@ done
 
 ### Rollback
 
-Committed blocks are undone with
-[`POST /admin/trunk/rewind`](03-admin.md#post-admintrunkrewind), which XORs the retained
-committed branches back out of the trunk in LIFO order.
+Committed blocks are undone by creating an empty branch, calling
+[`POST /branches/{key}/rewind`](04-branches.md#post-brancheskeyrewind), and committing it. The
+first call is non-destructive; the provenance-selected pop-mode commit XORs the collapsed
+operand into the trunk and removes the selected journal entries.
 
 Two constraints apply:
 
@@ -384,4 +391,4 @@ Two constraints apply:
 - [Branches](04-branches.md) — Branch lifecycle and querying
 - [Crypto](06-crypto.md) — CTA-SHA256 with CXOR integration
 - [Data Models](08-data-models.md) — Complete DTO schemas
-- [BNG integration model](../README.md) — Stateful branch sequencing and commit discipline
+- [State algebra](../state-algebra.md) — CXOR, seed continuation, and what commit does to the trunk

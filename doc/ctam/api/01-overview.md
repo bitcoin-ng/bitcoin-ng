@@ -198,14 +198,13 @@ The API is organized into four categories:
 
 ### 1. Admin Endpoints
 
-System-level operations: health, status, context size, trunk reset/rewind, persisted state.
+System-level operations: health, status, context size, trunk reset, persisted state.
 
 - `GET /health` — Health check
 - `GET /status` — Full machine status
 - `GET /admin/context-size` — Get current context size
 - `POST /admin/context-size` — Resize context
 - `POST /admin/reset` — Reinitialize live state at a context size
-- `POST /admin/trunk/rewind` — Undo committed blocks from the trunk tip
 - `GET /admin/state` — Inspect the persisted checkpoint without loading it
 - `POST /admin/state/save` — Force a checkpoint
 - `POST /admin/state/load` — Load a checkpoint into the running daemon
@@ -214,7 +213,9 @@ See [Admin Endpoints](03-admin.md).
 
 ### 2. Branch Endpoints
 
-Branch lifecycle management: list, create, query individual branches.
+Branch lifecycle management: list, create, query, rewind, and commit individual branches.
+
+- `POST /branches/{key}/rewind` — Materialise an earlier checkpoint without changing the trunk
 
 - `GET /branches` — List all branches
 - `POST /branches` — Create a new branch
@@ -282,4 +283,5 @@ See [Examples](09-examples.md) for practical workflows.
 - [Data Models](08-data-models.md) — Request and response schemas
 - [Error Handling](02-auth-errors.md) — Status codes and error formats
 - [Examples](09-examples.md) — Practical usage examples
+- [State algebra](../state-algebra.md) — CXOR, the sliding context window, and the commit/rewind algebra
 - [BNG integration model](../README.md) — Client-side state transitions and component responsibilities

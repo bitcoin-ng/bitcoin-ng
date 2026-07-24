@@ -26,6 +26,12 @@ next call against it fails and the caller learns immediately. After a shrink, a 
 *present*, holds a plausible `cxor_count`, answers queries, and no longer means what it meant.
 Nothing in the API signals that its contents were edited.
 
+A **rewound** branch is the worst case of this. Its overlay is a set of literal negations of
+particular trunk bits, so pruning it to a smaller address space does not degrade it gracefully —
+it silently becomes a diff against a state that never existed. Unlike an ordinary work branch,
+there is no recomputing it from the caller's own inputs either; the caller never had them. Discard
+and rebuild any rewound branch across a resize.
+
 ## What this makes unclear
 
 i.   **Who is allowed to resize.** The rules currently disagree by call path:
@@ -45,20 +51,41 @@ ii.  **How everyone else learns.** Same shape as the staleness question in OUC-0
      live `context_size`, so a caller can poll and compare — but that is the caller inferring
      invalidation, not being told, and there is a window between the resize and the next poll.
 
-iii. **Whether a shrink is lossy for the trunk in a consensus-relevant way.** Resize affects the
-     trunk too, and shrink drops entries outside the new range. Presumably that is intended —
-     context size *is* a difficulty parameter under GIP-0003, so the state is supposed to change
-     shape at an epoch boundary. But it means every node must lose exactly the same entries, or
-     their trunks diverge and subsequent digests disagree. Whether that determinism is
-     guaranteed, and where it is specified, is not written down anywhere I could find. **This is
-     the sharpest open question in this use case** — everything else here is an orchestration
-     inconvenience, this one would be a consensus split.
+iii. **Whether a shrink is lossy for the trunk in a consensus-relevant way — determinism is
+     specified, but path-independence is not what it looks like.** The determinism half is
+     settled, upstream rather than here: `resize_context` is a pure prefix-preserving function of
+     (old trunk, old size, new size). Shrink keeps exactly `[0, 2^M)` and drops the rest; grow
+     keeps the old prefix and fills `[2^N, 2^M)` from `minrndseed.blob`, repeated as needed. The
+     blob is frozen consensus material — 16 MiB, pinned SHA-256, validated at daemon startup,
+     changing it is a hard fork. Two nodes applying the same resize to the same trunk get the same
+     bits. (CTAM `doc/RESIZE.md` and `doc/MINING_OWNERSHIP.md`; neither is vendored into
+     [`../../api/`](../../api/README.md), which is why it reads as unspecified from here.)
 
-iv.  **Interaction with rewind history.** Rewind operands were recorded while the machine had a
-     different `context_size`. Whether they remain replayable across a resize boundary is
-     unspecified, and [OUC-003](../OUC-003-restart-reconciliation/README.md) depends on rewind
-     for restart recovery. If they do not survive, an epoch boundary silently truncates the
-     recovery runway.
+     What is *not* settled, and is the sharper point: **growth is path-independent, shrink is
+     not.** The blob divides every power-of-two boundary at or above the floor, so `27 -> 29` in
+     one call equals `27 -> 28 -> 29` in two — a node several epochs behind can jump straight to
+     the header's `nMajorWorkCtxSize`. A shrink in between breaks that: it discards bits a later
+     grow refills from the blob rather than restoring. So a replay that skips intermediate sizes
+     and jumps to the final one diverges from a node that applied each epoch in order, whenever
+     the skipped range contains a shrink.
+
+     The rule that follows: **replay must apply each epoch's resize in order, not jump to the
+     tip's size.** `ReplayAndCommitRun()` resizing per-step is therefore load-bearing, not an
+     inefficiency to optimise away, and a bulk `EnsureContextSize()` before a multi-epoch replay
+     is a correctness bug rather than a shortcut. Worth a test that shrinks and re-grows.
+
+iv.  **Interaction with rewind history — answered by CTAM 0.4.0.** Operands recorded at a
+     different `context_size` are **not** replayable: the rewind path checks every folded entry
+     against the live trunk's `context_size` and refuses the whole request with `409`. So an
+     epoch boundary does truncate the recovery runway — but loudly, and only for jumps that would
+     cross it. The effective depth available to
+     [OUC-003](../OUC-003-restart-reconciliation/README.md) is
+     `min(rewind_depth, blocks since the last resize)`.
+
+     What is left is a scheduling question rather than a semantic one: a resize immediately after
+     a commit leaves the node with zero rewind runway until the next block, so an unclean shutdown
+     in that window costs a full reset + replay. Whether that is worth mitigating — by ordering
+     the resize relative to the epoch's first commit, or by simply accepting it — is not decided.
 
 v.   **Blocking during a long-running job.** Resize blocks all other operations until persisted.
      A mining job is running while an epoch boundary arrives; the resize must wait, or the job

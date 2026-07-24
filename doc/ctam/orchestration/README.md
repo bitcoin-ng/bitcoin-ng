@@ -27,11 +27,18 @@ without touching the description.
 
 | ID | Use case | In one line | Status |
 |---|---|---|---|
-| [OUC-001](OUC-001-branch-rewinding/README.md) | Branch rewinding | Validate a peer's block against state `[p-k]`, behind or off the current trunk | Blocked on the 0.4.0 branch-rewind API |
+| [OUC-001](OUC-001-branch-rewinding/README.md) | Branch rewinding | Validate a peer's block against state `[p-k]`, behind or off the current trunk | Daemon-side shipped in CTAM 0.4.0; C++ client still on the retired route |
 | [OUC-002](OUC-002-branch-fast-forward/README.md) | Branch fast-forward | Catch a cold trunk up to an existing local chain on one branch, one commit | Proposed; today's code loops branch→commit per block |
 | [OUC-003](OUC-003-restart-reconciliation/README.md) | Restart reconciliation | Two stores with no shared transaction — diagnose how they diverged, then rewind or replay | Implemented (`EnsureCtamAlignedTo`); open on durability and resize interaction |
 | [OUC-004](OUC-004-trunk-commit-impact/README.md) | The impact of a trunk commit | One commit destroys every other branch in the machine — the blast radius the others must tolerate | Behaviour understood; open on staleness signalling |
 | [OUC-005](OUC-005-context-resize-and-stale-work/README.md) | Context resize and stale work | The second invalidation axis: the machine changes shape and surviving branches are silently altered | Largely unspecified; one open question is consensus-relevant |
+
+For the end-to-end sequences these use cases are cut out of, see
+[`../lifecycle.md`](../lifecycle.md).
+
+The model these rest on is in [`../ctam-branches-vs-trunk.md`](../ctam-branches-vs-trunk.md)
+(what the objects are) and [`../state-algebra.md`](../state-algebra.md) (why the operations are
+sound, and what they cost). Read the second before changing anything that rewinds.
 
 **Read [OUC-004](OUC-004-trunk-commit-impact/README.md) first if you are new here.** It is the
 cross-cutting one: commit is a global event with local-looking syntax, and every other use case

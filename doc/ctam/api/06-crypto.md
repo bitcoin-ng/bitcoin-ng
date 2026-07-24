@@ -38,12 +38,12 @@ Content-Type: application/json
 - **payload_hex** (string, required) — Hex-encoded unpadded payload bytes
   - May be any length, including 56 bytes, 64 bytes, or multiple blocks worth of data
   - CTAM applies SHA-style padding and splits the result into 64-byte CTA-SHA256 compression blocks internally
-
+  
 - **initial_state_hex** (string, optional) — Custom 32-byte initial state (H0..H7)
   - Must be exactly 64 hex characters (32 bytes)
   - If omitted, uses standard SHA-256 IV
   - Useful for chaining hash operations
-
+  
 - **injection_rounds_difficulty** (integer, optional) — Number of injection rounds (0..=64)
   - Default: 4
   - Set to 0 to disable injection rounds (standard SHA-256)
@@ -62,12 +62,12 @@ Content-Type: application/json
 - **clone_from** (integer, optional) — Clone source branch key
   - If provided, creates a new branch as a clone of the source
   - If omitted, creates a new branch from the current trunk
-
+  
 - **keep_branch** (boolean, optional) — Keep the branch after hashing
   - Default: false (auto-clean)
   - If true, the created/cloned branch is retained and returned in response
   - If false, the branch is removed after hashing (only digest returned)
-
+  
 - **branch_name** (string, optional) — Name for the newly created/cloned branch
   - Only observable when `keep_branch` is true; otherwise the branch is discarded
 
@@ -400,4 +400,4 @@ echo "System: $SYSTEM_HASH"
 - [Branch Operations](05-branch-operations.md) — CXOR transformations
 - [Mining Endpoints](07-mining.md) — Job-oriented nonce search
 - [Data Models](08-data-models.md) — Request/response schemas
-- [BNG integration model](../README.md) — Stateful branch sequencing and commit discipline
+- [State algebra](../state-algebra.md) — CXOR, injection rounds, and seed continuation

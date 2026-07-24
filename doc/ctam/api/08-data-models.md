@@ -28,7 +28,7 @@ Comprehensive machine status.
 
 ```json
 {
-  "ctam_version": "0.3.0",
+  "ctam_version": "0.4.0",
   "status": "running",
   "context_size": 27,
   "trunk_key": 0,
@@ -47,7 +47,7 @@ Comprehensive machine status.
 
 | Field                      | Type    | Description                                      |
 | -------------------------- | ------- | ------------------------------------------------ |
-| ctam_version               | string  | CTAM version (e.g., "0.3.0")                     |
+| ctam_version               | string  | CTAM version (e.g., "0.4.0")                     |
 | status                     | string  | Machine status; always "running"                 |
 | context_size               | integer | Current context size exponent                    |
 | trunk_key                  | integer | Unique identifier for the trunk                  |
@@ -108,9 +108,9 @@ Request body for `POST /admin/reset`. Required — the endpoint has no default b
 
 ---
 
-### RewindTrunkRequest
+### RewindBranchRequest
 
-Request body for `POST /admin/trunk/rewind`.
+Request body for `POST /branches/{key}/rewind`.
 
 ```json
 {
@@ -132,33 +132,35 @@ Request body for `POST /admin/trunk/rewind`.
 
 ---
 
-### RewindTrunkResponse
+### RewindBranchResponse
 
 ```json
 {
   "status": "rewound",
-  "old_height": 103,
-  "old_block_hash": "0000...0103",
-  "new_height": 100,
-  "new_block_hash": "0000...0100",
-  "trunk_key": 41,
-  "applied_entries": 12345,
+  "branch_key": 12,
+  "tip_height": 103,
+  "tip_block_hash": "0000...0103",
+  "back_to_height": 100,
+  "back_to_block_hash": "0000...0100",
   "num_of_commits": 3,
-  "remaining_rewind_depth": 5
+  "overlay_entries": 4211,
+  "ctx_seed": 1670,
+  "rewind_depth": 5
 }
 ```
 
-| Field                  | Type    | Description                                                   |
-| ---------------------- | ------- | ------------------------------------------------------------- |
-| status                 | string  | Always `"rewound"` on success                                 |
-| old_height             | integer | Tip height before the rewind                                  |
-| old_block_hash         | string  | Tip hash before the rewind                                    |
-| new_height             | integer | Checkpoint height after the rewind                            |
-| new_block_hash         | string  | Checkpoint hash after the rewind                              |
-| trunk_key              | integer | Trunk generation restored from the oldest popped operand      |
-| applied_entries        | integer | Branch overlay entries XORed back into the trunk              |
-| num_of_commits         | integer | Blocks actually undone (`tip_height - back_to_height`)         |
-| remaining_rewind_depth | integer | Operands still retained, i.e. how many further steps remain    |
+| Field              | Type    | Description                                                   |
+| ------------------ | ------- | ------------------------------------------------------------- |
+| status             | string  | Always `"rewound"` on success                                |
+| branch_key         | integer | Rewound branch key                                            |
+| tip_height         | integer | Live tip height used as the source                            |
+| tip_block_hash     | string  | Live tip hash used as the source                              |
+| back_to_height     | integer | Historical checkpoint presented by the branch                |
+| back_to_block_hash | string  | Historical checkpoint hash                                    |
+| num_of_commits     | integer | Folded journal depth (`tip_height - back_to_height`)           |
+| overlay_entries    | integer | Entries in the collapsed symmetric-difference overlay         |
+| ctx_seed           | integer | Sliding-window seed at the historical checkpoint              |
+| rewind_depth       | integer | Operands retained; unchanged by branch rewind                 |
 
 ---
 
@@ -479,6 +481,10 @@ Optional request body for `POST /branches/{key}/commit`.
 rejected with `422`. The whole body may be omitted, which commits without checkpoint metadata —
 and that **clears the retained rewind history**.
 
+For a branch carrying rewind provenance, commit automatically uses pop mode instead: checkpoint
+fields in this body are ignored, the selected journal entries are popped, and the checkpoint is
+restored from the oldest popped entry. Callers cannot select pop mode explicitly.
+
 ---
 
 ### CommitStatus
@@ -795,7 +801,7 @@ RFC 7807 problem details error response.
   - Can be any UTF-8 string
   - Null if not set
 
-- **Version**: Semantic version (e.g., "0.3.0")
+- **Version**: Semantic version (e.g., "0.4.0")
 
 ### Boolean Types
 

@@ -42,7 +42,7 @@ curl http://127.0.0.1:8080/status | jq .
 Output:
 ```json
 {
-  "ctam_version": "0.3.0",
+  "ctam_version": "0.4.0",
   "status": "running",
   "context_size": 27,
   "trunk_key": 0,
@@ -464,8 +464,9 @@ done
 # How far back can we go?
 curl -s http://127.0.0.1:8080/admin/state | jq '{checkpoint_height, rewind_depth}'
 
-# Undo height 2, back to height 1.
-curl -s -X POST http://127.0.0.1:8080/admin/trunk/rewind \
+# Materialise height 1 without touching the live trunk.
+REWIND_BRANCH=$(curl -s -X POST http://127.0.0.1:8080/branches | jq .new_branch_key)
+curl -s -X POST http://127.0.0.1:8080/branches/$REWIND_BRANCH/rewind \
   -H "Content-Type: application/json" \
   -d "{
     \"tip_height\": 2,
@@ -473,7 +474,10 @@ curl -s -X POST http://127.0.0.1:8080/admin/trunk/rewind \
     \"back_to_height\": 1,
     \"back_to_block_hash\": \"$HASH_1\",
     \"num_of_commits\": 1
-  }" | jq '{status, new_height, remaining_rewind_depth}'
+  }" | jq '{status, back_to_height, overlay_entries, rewind_depth}'
+
+# Move the live trunk to height 1. Provenance automatically selects pop mode.
+curl -s -X POST http://127.0.0.1:8080/branches/$REWIND_BRANCH/commit | jq .status
 ```
 
 ### 3. Choose Rewind vs. Reset Before Paying for Either
@@ -493,7 +497,7 @@ if [ "$CTAM_HEIGHT" -eq "$BNG_TIP" ]; then
 elif [ "$CTAM_HEIGHT" -lt "$BNG_TIP" ]; then
   echo "behind; replay forward with /branches/{key}/commit"
 elif [ $((CTAM_HEIGHT - BNG_TIP)) -le "$DEPTH" ]; then
-  echo "ahead and covered; POST /admin/trunk/rewind"
+  echo "ahead and covered; create branch, POST /branches/{key}/rewind, then commit"
 else
   echo "ahead beyond the retained runway; POST /admin/reset then replay"
 fi
@@ -576,14 +580,14 @@ declare -a INPUTS=("aabbccdd" "11223344" "ffeeddcc" "deadbeef")
 
 for INPUT in "${INPUTS[@]}"; do
   BRANCH=$(curl -s -X POST http://127.0.0.1:8080/branches | jq .new_branch_key)
-
+  
   RESULT=$(curl -s -X POST http://127.0.0.1:8080/branches/$BRANCH/cxor \
     -H "Content-Type: application/json" \
     -d "{
       \"context_size\": 27,
       \"stream\": [\"$INPUT\"]
     }" | jq .result)
-
+  
   echo "Input: $INPUT, Branch: $BRANCH, Result: $RESULT"
 done
 ```
@@ -598,15 +602,15 @@ for i in {1..10}; do
   STATUS=$(curl -s http://127.0.0.1:8080/status)
   BRANCH_COUNT=$(echo $STATUS | jq .branch_count)
   CONTEXT_SIZE=$(echo $STATUS | jq .context_size)
-
+  
   echo "[$i] Branches: $BRANCH_COUNT, Context Size: $CONTEXT_SIZE"
-
+  
   # Create and transform branch
   curl -s -X POST http://127.0.0.1:8080/branches | jq .new_branch_key | \
   xargs -I {} curl -s -X POST http://127.0.0.1:8080/branches/{}/cxor \
     -H "Content-Type: application/json" \
     -d '{"context_size": 27, "stream": ["deadbeef"]}' > /dev/null
-
+  
   sleep 1
 done
 ```

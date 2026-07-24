@@ -41,7 +41,14 @@ ii.  **Context size.** GIP-0003 moves `nMajorWorkCtxSize` at epoch boundaries, a
      it "affects all branches and the trunk"; whether a branch's accumulated state stays
      meaningful across a mid-run resize is not documented either way. If it does not, the run has
      to be segmented at epoch boundaries — one branch + one commit per constant context size.
-     Still O(epochs) commits rather than O(blocks). See also proposed OUC-005.
+     Still O(epochs) commits rather than O(blocks). See also
+     [OUC-005](../OUC-005-context-resize-and-stale-work/README.md).
+
+     Two things there now bear on this directly. A shrink prunes a surviving branch's overlay
+     without telling anyone, so a run that spans a shrink is corrupt rather than merely
+     invalidated — segmenting is the safe reading until proven otherwise. And resize is
+     **path-dependent across a shrink**, so the run must apply each epoch's size in order and
+     must not jump to the tip's.
 
 iii. **Crash mid-run.** Branch state is ephemeral, so an interrupted fast-forward leaves the
      trunk exactly where it started rather than half-advanced. That is arguably the better

@@ -6,7 +6,7 @@ of a commit is currently asserted by documentation only.
 ## Blast radius
 
 - [ ] A commit destroys unrelated branches: open branch X, commit branch Y, assert X is gone and
-      `branch_count` reflects it. This pins the 0.3.0 clearing behaviour as intended rather than
+      `branch_count` reflects it. This pins the clearing behaviour as intended rather than
       incidental, which is the whole premise of [`README.md`](README.md).
 - [ ] A commit invalidates a branch forked from the old generation even if the registry somehow
       retained it — the lineage rule (`parent_key == trunk_key`) enforced independently of

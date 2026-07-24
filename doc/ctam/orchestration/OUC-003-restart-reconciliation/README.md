@@ -30,6 +30,14 @@ c. If that path is not available — the gap exceeds retained rewind history, or
    ancestor is genesis — fall through to `POST /admin/reset` plus a full header replay from
    genesis.
 
+As of CTAM 0.4.0, "rewind to it" is three calls rather than one: create an empty branch, rewind
+that branch to the target checkpoint, commit it (pop mode is automatic). The trunk result is
+identical to the retired `POST /admin/trunk/rewind`, seed included. Two things change for this use
+case. The failure is now **diagnosable before it is destructive** — the rewind either produces a
+branch or refuses, and nothing has moved either way, so an over-deep jump can be detected without
+first having tried it. And the mining interlock sits on the commit, which is where it belongs at
+startup anyway, since alignment runs before mining or inbound blocks are accepted.
+
 ## The asymmetry, and why the bad direction is the common one
 
 The two recovery directions are not symmetric:
@@ -99,11 +107,15 @@ iii. **Pre-baked CTAM state alongside a UTXO snapshot.** `POST /admin/state/save
      make the unlucky bootstrap case cheap — ship a CTAM state dir with the snapshot instead of
      replaying headers from genesis. Future work, not needed for correctness.
 
-iv.  **Rewind across a context-size change is unspecified.** Rewind operands were recorded while
-     the machine had some `context_size`; if an epoch boundary changed it since, it is not
-     documented whether those operands are still meaningful. Reconciliation depends on rewind, so
-     this is [OUC-005](../OUC-005-context-resize-and-stale-work/README.md) landing directly on
-     this use case. Worth answering before trusting a long rewind.
+iv.  **Rewind across a context-size change — answered, and the answer costs runway.** CTAM 0.4.0
+     validates that *every* folded journal entry carries the same `context_size` as the live
+     trunk, and refuses the whole rewind with `409` otherwise. So operands do **not** survive an
+     epoch boundary: crossing one truncates the recovery runway to the blocks since the resize,
+     and reconciliation past it degrades to reset + replay. That is at least loud rather than
+     silent, but it means the effective rewind depth is `min(rewind_depth, blocks since the last
+     resize)` — worth reading that way whenever a long rewind is being planned. The remaining
+     question is scheduling, not semantics: see
+     [OUC-005](../OUC-005-context-resize-and-stale-work/README.md).
 
 ## See also
 

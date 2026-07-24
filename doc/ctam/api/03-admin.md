@@ -1,7 +1,7 @@
 # Admin Endpoints
 
 Admin endpoints provide system-level operations: health checks, status queries, context size
-management, trunk reset/rewind, and persisted-state inspection.
+management, trunk reset, and persisted-state inspection.
 
 | Endpoint                     | Method     | Purpose                                     |
 | ---------------------------- | ---------- | ------------------------------------------- |
@@ -9,7 +9,6 @@ management, trunk reset/rewind, and persisted-state inspection.
 | `/status`                    | GET        | Full machine status                         |
 | `/admin/context-size`        | GET / POST | Read / resize the context exponent          |
 | `/admin/reset`               | POST       | Reinitialize live state at a context size   |
-| `/admin/trunk/rewind`        | POST       | Undo committed blocks from the trunk tip    |
 | `/admin/state`               | GET        | Inspect the persisted checkpoint            |
 | `/admin/state/save`          | POST       | Force a checkpoint                          |
 | `/admin/state/load`          | POST       | Load a checkpoint into the running daemon   |
@@ -70,7 +69,7 @@ GET /status
 
 ```json
 {
-  "ctam_version": "0.3.0",
+  "ctam_version": "0.4.0",
   "status": "running",
   "context_size": 27,
   "trunk_key": 0,
@@ -89,7 +88,7 @@ GET /status
 
 ### Response Fields
 
-- **ctam_version** (string) — CTAM version, from `CARGO_PKG_VERSION` (e.g., "0.3.0")
+- **ctam_version** (string) — CTAM version, from `CARGO_PKG_VERSION` (e.g., "0.4.0")
 - **status** (string) — Machine status; always `"running"` if responsive
 - **context_size** (integer) — Current context size (exponent); context bitspace = 2^context_size
 - **trunk_key** (integer) — Unique identifier for the trunk (typically 0)
@@ -250,7 +249,8 @@ Response:
 
 Reinitialize live machine state at the requested context size. Reset is an **in-memory**
 operation: it does not write a new checkpoint, so a restart still comes back at whatever is
-on disk.
+on disk. Reset plus ordered replay is the recovery fallback described in
+[OUC-003](../orchestration/OUC-003-restart-reconciliation/README.md).
 
 ### Request
 
@@ -313,109 +313,6 @@ registry. It can both grow and shrink the live state relative to the current siz
 curl -X POST http://127.0.0.1:8080/admin/reset \
   -H "Content-Type: application/json" \
   -d '{"context_size": 27, "bng_height": null, "bng_block_hash": null}'
-```
-
----
-
-## POST /admin/trunk/rewind
-
-Undo one or more committed blocks, moving the live trunk from its current tip back to an
-earlier checkpoint in a single jump.
-
-CTAM retains a bounded LIFO stack of committed branches as rewind operands (depth from
-`rewind_history_depth`, default 16). Because commits apply branch state to the trunk with XOR,
-replaying the same operand undoes it.
-
-Check `rewind_depth` from [`GET /admin/state`](#get-adminstate) first: a jump deeper than the
-retained runway is rejected, so reset + replay is the right choice without attempting a rewind.
-
-### Request
-
-```
-POST /admin/trunk/rewind
-Content-Type: application/json
-```
-
-**Body (required):**
-```json
-{
-  "tip_height": 103,
-  "tip_block_hash": "0000000000000000000000000000000000000000000000000000000000000103",
-  "back_to_height": 100,
-  "back_to_block_hash": "0000000000000000000000000000000000000000000000000000000000000100",
-  "num_of_commits": 3
-}
-```
-
-### Request Fields
-
-- **tip_height** (integer, required) — caller's view of the live trunk tip height
-- **tip_block_hash** (string, required) — caller's view of the live trunk tip hash; 64-char hex
-  - Both must equal the live BNG checkpoint metadata or the request is rejected
-- **back_to_height** (integer, required) — target height; must be `< tip_height`
-- **back_to_block_hash** (string, required) — target hash; 64-char hex
-- **num_of_commits** (integer, optional) — number of committed blocks to undo
-  - When present it must equal `tip_height - back_to_height`, as an explicit cross-check
-
-Hashes are compared case-insensitively (they are lowercased before matching).
-
-### Response
-
-**Status:** 200 OK
-
-```json
-{
-  "status": "rewound",
-  "old_height": 103,
-  "old_block_hash": "0000000000000000000000000000000000000000000000000000000000000103",
-  "new_height": 100,
-  "new_block_hash": "0000000000000000000000000000000000000000000000000000000000000100",
-  "trunk_key": 41,
-  "applied_entries": 12345,
-  "num_of_commits": 3,
-  "remaining_rewind_depth": 5
-}
-```
-
-### Response Fields
-
-- **applied_entries** (integer) — total branch overlay entries XORed back into the trunk
-- **num_of_commits** (integer) — blocks actually undone (`tip_height - back_to_height`)
-- **remaining_rewind_depth** (integer) — operands still retained, i.e. how many further steps
-  are possible before the caller must reset and replay instead
-
-### Behavior
-
-The whole LIFO segment is validated *before* any mutation: each retained entry must carry the
-live `context_size` and chain contiguously from the tip down to the requested target. On success
-CTAM pops the segment, XORs each operand into the trunk, restores `trunk.prev_ctx_seed` and
-`trunk_key` from the oldest popped entry, sets the checkpoint metadata to `back_to_*`, **clears
-all active branches**, and persists.
-
-### Error Cases
-
-| Status | Scenario                                                                     |
-| ------ | ---------------------------------------------------------------------------- |
-| 422    | `tip_block_hash` / `back_to_block_hash` is not 64-char hex                    |
-| 422    | `num_of_commits` does not match the height jump                              |
-| 422    | `back_to_height >= tip_height`                                               |
-| 422    | Live trunk tip does not match `tip_height` / `tip_block_hash`                 |
-| 404    | Rewind history is empty, or too shallow for the requested jump                |
-| 409    | Retained history does not chain to the target, or a `context_size` mismatch   |
-| 409    | An active mining job prevents trunk mutation                                  |
-| 409    | Persistence failed after applying the operands                               |
-
-### Example
-
-```bash
-curl -X POST http://127.0.0.1:8080/admin/trunk/rewind \
-  -H "Content-Type: application/json" \
-  -d '{
-    "tip_height": 3,
-    "tip_block_hash": "'"$TIP_HASH"'",
-    "back_to_height": 2,
-    "back_to_block_hash": "'"$PREV_HASH"'"
-  }'
 ```
 
 ---
@@ -600,7 +497,7 @@ curl http://127.0.0.1:8080/status | jq .
 Output:
 ```json
 {
-  "ctam_version": "0.3.0",
+  "ctam_version": "0.4.0",
   "status": "running",
   "context_size": 27,
   "trunk_key": 0,
@@ -644,14 +541,16 @@ done
 ## Notes
 
 - Admin endpoints do not require authentication (currently)
-- Resize and rewind persist a new checkpoint; `POST /admin/reset` deliberately does not
+- Resize and branch commit persist a new checkpoint; `POST /admin/reset` deliberately does not
 - Resizing context may be computationally expensive for large new sizes
 - All operations are synchronous; expect latency proportional to context size
-- Resize, reset, rewind, and state load all take the machine write lock, so they serialize
+- Resize, reset, commit, and state load all take the machine write lock, so they serialize
   against every other request
 
 ## Related
 
 - [Branches](04-branches.md) — Creating and managing branches
 - [Data Models](08-data-models.md) — Complete DTO schemas
-- [BNG integration model](../README.md) — How reset, rewind, resize, and replay fit node recovery
+- [OUC-003](../orchestration/OUC-003-restart-reconciliation/README.md) — Reset plus replay as the recovery fallback
+- [State algebra](../state-algebra.md) — Why branch rewind and pop-mode commit are sound
+- [OUC-005](../orchestration/OUC-005-context-resize-and-stale-work/README.md) — Orchestrating `POST /admin/context-size` at an epoch boundary

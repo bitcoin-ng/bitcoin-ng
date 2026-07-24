@@ -1,6 +1,7 @@
 # Branch Endpoints
 
-Branch endpoints manage the branch lifecycle: listing, creating, and querying individual branches.
+Branch endpoints manage the branch lifecycle: listing, creating, querying, and rewinding
+individual branches.
 
 ## GET /branches
 
@@ -226,6 +227,8 @@ Content-Type: application/json
   committable
 - **State:** The overlay, `cxor_count`, and sliding-window seed (`last_ctx_seed`) are all copied
   verbatim from the source
+- **Rewind provenance:** Also copied. A clone of a rewound branch therefore still selects
+  pop-mode automatically if committed
 - **CXOR count:** **Inherited**, not reset — a clone of a branch with `cxor_count: 5` also
   reports `5`
 - **Name:** Overridden when `name` is supplied; otherwise the source's name is kept
@@ -259,6 +262,78 @@ Response:
   "new_branch_key": 4
 }
 ```
+
+---
+
+## POST /branches/{key}/rewind
+
+Materialise an earlier retained checkpoint on an existing empty branch without changing the
+live trunk or consuming rewind history.
+
+### Request
+
+```text
+POST /branches/{key}/rewind
+Content-Type: application/json
+```
+
+```json
+{
+  "tip_height": 103,
+  "tip_block_hash": "0000000000000000000000000000000000000000000000000000000000000103",
+  "back_to_height": 100,
+  "back_to_block_hash": "0000000000000000000000000000000000000000000000000000000000000100",
+  "num_of_commits": 3
+}
+```
+
+`num_of_commits` is optional; when present it must equal
+`tip_height - back_to_height`. Both hashes must be 64-character hex and the `tip_*` pair must
+match the live BNG checkpoint.
+
+### Response
+
+```json
+{
+  "status": "rewound",
+  "branch_key": 12,
+  "tip_height": 103,
+  "tip_block_hash": "0000000000000000000000000000000000000000000000000000000000000103",
+  "back_to_height": 100,
+  "back_to_block_hash": "0000000000000000000000000000000000000000000000000000000000000100",
+  "num_of_commits": 3,
+  "overlay_entries": 4211,
+  "ctx_seed": 1670,
+  "rewind_depth": 16
+}
+```
+
+`overlay_entries` is the size of the collapsed historical diff. `rewind_depth` is unchanged by
+the call. Other branches, the trunk, and the retained journal are also unchanged.
+
+### Validation and errors
+
+| Status | Scenario |
+| ------ | -------- |
+| 404 | Branch does not exist, or retained history is unavailable/too shallow |
+| 409 | Branch is orphaned or non-empty; live tip/retained lineage/context size conflicts |
+| 422 | Invalid height, hash, or `num_of_commits` |
+
+The target branch must be live and empty (`states` empty and `cxor_count == 0`). The retained
+segment is checked by `(height, block_hash)`, not `trunk_key`, before the overlay is allocated.
+No mining interlock is needed because this call does not mutate the trunk.
+
+### Committing a rewound branch
+
+Rewind provenance is stored on the branch and survives clone and persistence. A later
+`POST /branches/{key}/commit` automatically uses pop mode: it applies the overlay, pops exactly
+`num_of_commits` journal entries, and restores `trunk_key` plus checkpoint metadata from the
+oldest popped entry. The commit request cannot opt an ordinary branch into pop mode, and any
+checkpoint body is ignored for a pop-mode commit. Pop-mode commit is rejected with `409` while
+a mining job is running.
+
+The former `POST /admin/trunk/rewind` route has been retired. To move the live trunk, create an
+empty branch, rewind it, then commit it.
 
 ---
 
@@ -317,8 +392,9 @@ curl -s http://127.0.0.1:8080/branches | jq '.branches | sort_by(.key)'
 
 - Branches **are** persisted: they are written to `branches.bin` alongside the trunk on every
   checkpoint, and restored on startup or `POST /admin/state/load`
-- Branches do **not** survive a commit, rewind, reset, or state load: all four clear the branch
-  registry (a commit consumes every branch, not just the committed one)
+- Branches do **not** survive a commit, reset, or state load: all three clear the branch registry
+  (a commit consumes every branch, not just the committed one). Branch rewind itself leaves all
+  branches in place
 - Orphaned branches remain queryable but cannot be committed to the trunk
 - The trunk is not listed in `/branches` responses; use `/status` for `trunk_key`
 - Branch keys are unique within the machine instance and are reused after the registry is
@@ -329,3 +405,5 @@ curl -s http://127.0.0.1:8080/branches | jq '.branches | sort_by(.key)'
 - [Branch Operations](05-branch-operations.md) — CXOR and commit operations
 - [Crypto](06-crypto.md) — CTA-SHA256 with branch management
 - [Data Models](08-data-models.md) — Complete DTO schemas
+- [State algebra](../state-algebra.md) — Rewind algebra, lineage, and pop-mode semantics
+- [OUC-001](../orchestration/OUC-001-branch-rewinding/README.md) — The orchestration that uses branch rewind
