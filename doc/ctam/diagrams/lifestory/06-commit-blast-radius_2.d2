@@ -1,0 +1,40 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  trunk: { shape: cylinder; style: { fill: "#dcfce7"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  branch: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; stroke-dash: 3; font-color: "#422006" } }
+  hazard: { style: { fill: "#fee2e2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+  gone: { style: { fill: "#f8fafc"; stroke: "#b91c1c"; stroke-width: 2; stroke-dash: 3; font-color: "#7f1d1d" } }
+  ok: { style: { stroke: "#15803d"; stroke-width: 2 } }
+  bad: { style: { stroke: "#b91c1c"; stroke-width: 3; bold: true; font-color: "#7f1d1d" } }
+}
+
+t: "6b — Always send both checkpoint fields" { class: title }
+
+b: "the branch to commit" { class: branch }
+
+good: "POST /branches/B/commit\nbng_height + bng_block_hash" {
+  style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16"; bold: true }
+
+  gt: "trunk advances" { class: trunk }
+  gj: "rewind journal\n[ op1  op2  op3  NEW ]\nthe runway grows by one" { class: branch }
+}
+
+bad: "POST /branches/B/commit\n(checkpoint fields omitted)" {
+  style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a"; bold: true }
+
+  bt: "trunk advances\njust the same" { class: trunk }
+  bj: "rewind journal\n[ ]\nthe ENTIRE stack is cleared" { class: gone }
+}
+
+cost: "The trunk moved with no undo record.\nThis is not 'a commit that skipped some metadata' —\nit costs the node its whole recovery runway,\nand the only way back is POST /admin/reset + full replay." { class: hazard }
+
+b -> good: "with checkpoint" { class: ok }
+b -> bad: "without" { class: bad }
+bad.bj -> cost: { class: bad }
+
+n: "One commit per adopted block, each carrying its checkpoint,\nis what makes one disconnect equal one rewind operand." { class: note }

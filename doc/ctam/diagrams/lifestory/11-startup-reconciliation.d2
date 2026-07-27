@@ -1,0 +1,42 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  probe: { style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  done: { style: { fill: "#dcfce7"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  fix: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a" } }
+  heavy: { style: { fill: "#fee2e2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+  common: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 3; font-color: "#422006" } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+}
+
+t: "11 — Flow 6: starting up, the only flow that diagnoses its direction" { class: title }
+
+direction: right
+
+why: "BNG's chainstate and CTAM's --state-path\nare two stores with no shared transaction.\nOn restart, neither knows which of them\nis stale until they are compared." { class: probe }
+
+probe: "GET /status\n->  CTAM's bng_height (M) / bng_block_hash\ncompare against BNG's active tip (N)" { class: probe }
+
+outcomes: "" {
+  eq: "M == N, hashes match\n->  done, nothing to do" { class: done }
+  behind: "CTAM behind (M < N)\n->  replay M+1..N, commit each\n(slide 7, connect)" { class: fix }
+  ahead: "CTAM ahead — committed N+1,\nBNG flushed only N\n->  rewind + pop-commit\n(slide 7, disconnect)" { class: common }
+  diverged: "neither — the two chains diverged\n->  LastCommonAncestor, rewind to it,\nthen replay forward" { class: fix }
+  reset: "gap exceeds the runway, or the\ncommon ancestor is genesis\n->  POST /admin/reset + full replay" { class: heavy }
+}
+
+ahead_why: "'Ahead' is the common direction, not the rare one:\nmining commits the CTAM winner before BNG finishes\nbody validation and flush, so at runtime CTAM is\nroutinely ahead of BNG's durable tip — and a crash\nlands in that window by default.\n\nDeliberately not fixed: an oversized ahead-gap just\nfalls through to reset + replay, which is slower but\nloses nothing. BNG is the source of truth, and headers\nreplay losslessly from the block index." { class: common }
+
+why -> probe: { class: free }
+probe -> outcomes.eq: { class: free }
+probe -> outcomes.behind: { class: free }
+probe -> outcomes.ahead: { class: free }
+probe -> outcomes.diverged: { class: free }
+probe -> outcomes.reset: { class: free }
+outcomes.ahead -> ahead_why: { class: free }
+
+n: "Today: EnsureCtamAlignedTo(), called from init.cpp after the block index loads\nand before mining or inbound blocks are accepted. See OUC-003." { class: note }

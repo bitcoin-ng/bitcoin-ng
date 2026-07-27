@@ -1,0 +1,46 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  trunk: { shape: cylinder; style: { fill: "#dcfce7"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  branch: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; stroke-dash: 3; font-color: "#422006" } }
+  gone: { style: { fill: "#f8fafc"; stroke: "#b91c1c"; stroke-width: 2; stroke-dash: 3; font-color: "#7f1d1d" } }
+  mutate: { style: { stroke: "#b91c1c"; stroke-width: 3; bold: true; font-color: "#7f1d1d" } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+}
+
+t: "6a — A trunk commit is a global event" { class: title }
+
+before: "Before — three live branches over one trunk" {
+  style: { fill: "#f8fafc"; stroke: "#94a3b8"; stroke-width: 2; font-color: "#334155"; bold: true }
+
+  t0: "trunk @ height N" { class: trunk }
+  w: "W — the mining winner\n(checkpointed, about to commit)" { class: branch }
+  r: "R — a rewound validation branch\n(another code path, mid-flight)" { class: branch }
+  v: "V — a speculative fork\n(nobody has decided about it)" { class: branch }
+
+  w -> t0: { class: free }
+  r -> t0: { class: free }
+  v -> t0: { class: free }
+}
+
+after: "After — POST /branches/W/commit" {
+  style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#7f1d1d"; bold: true }
+
+  t1: "trunk @ height N+1\nW's writes are now the trunk" { class: trunk }
+  r1: "R — dead" { class: gone }
+  v1: "V — dead" { class: gone }
+}
+
+before -> after: "commit" { class: mutate }
+
+why: "This is correct, not a limitation: an orphaned overlay\nhas no surviving base to interpret it against.\nThe next call against R or V fails with 409, not 404." {
+  style: { fill: "#e0f2fe"; stroke: "#0369a1"; stroke-width: 2; font-color: "#082f49" }
+}
+
+after -> why: { class: free }
+
+n: "Every other branch in the machine dies with the commit —\nincluding validation work in flight on another code path. See OUC-004." { class: note }

@@ -1,0 +1,49 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  loud: { style: { fill: "#fee2e2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+  quiet: { style: { fill: "#ffedd5"; stroke: "#c2410c"; stroke-width: 2; font-color: "#431407" } }
+  lock: { style: { fill: "#f1f5f9"; stroke: "#64748b"; stroke-width: 2; font-color: "#0f172a" } }
+  key: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  keyq: { style: { fill: "#fff7ed"; stroke: "#c2410c"; stroke-width: 3; font-color: "#431407"; bold: true } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+}
+
+t: "9 — Flow 5: the two things that invalidate everything" { class: title }
+
+lock: "Both are machine-wide. Both take the write lock.\nNeither can be prevented by a caller mid-sequence." { class: lock }
+
+commit: "Trunk commit — the loud one" {
+  style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a"; bold: true }
+
+  c1: "Trigger\nany adopted block, anywhere in the node" { class: loud }
+  c2: "Branches\ncleared — the next call against one fails" { class: loud }
+  c3: "How a caller notices\nIMMEDIATELY" { class: key }
+  c4: "Rewind journal\none operand pushed — or the whole stack\ncleared, if the metadata was omitted" { class: loud }
+
+  c1 -> c2 -> c3 -> c4: { class: free }
+}
+
+resize: "Context resize — the quiet one" {
+  style: { fill: "#fff7ed"; stroke: "#c2410c"; stroke-width: 2; font-color: "#431407"; bold: true }
+
+  r1: "Trigger\na GIP-0003 epoch boundary\nmoving nMajorWorkCtxSize" { class: quiet }
+  r2: "Branches\nSURVIVE, silently pruned\nto the new address space" { class: quiet }
+  r3: "How a caller notices\nIT DOES NOT" { class: keyq }
+  r4: "Rewind journal\noperands across the boundary\nbecome unusable (409)" { class: quiet }
+
+  r1 -> r2 -> r3 -> r4: { class: free }
+}
+
+asym: "The asymmetry in row three is the whole point.\nA commit announces itself; a resize does not.\nThe resize is the quieter hazard and the harder to detect —\nwhich is why OUC-005 exists." { class: quiet }
+
+lock -> commit.c1: { class: free }
+lock -> resize.r1: { class: free }
+commit.c4 -> asym: { class: free }
+resize.r4 -> asym: { class: free }
+
+n: "A surviving-but-pruned branch is worse than a cleared one:\nthe call succeeds, and the answer is wrong." { class: note }

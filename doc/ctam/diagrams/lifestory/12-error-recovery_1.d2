@@ -1,0 +1,50 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  sym: { style: { fill: "#f1f5f9"; stroke: "#64748b"; stroke-width: 2; font-color: "#0f172a" } }
+  move: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a" } }
+  heavy: { style: { fill: "#fee2e2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+}
+
+t: "12a — Reading a failure: the codes that mean 'something moved'" { class: title }
+
+e422: "422 — context size mismatch" {
+  style: { fill: "#fff7ed"; stroke: "#c2410c"; stroke-width: 2; font-color: "#431407"; bold: true }
+
+  s: "the header's nMajorWorkCtxSize\n!= the live context_size" { class: sym }
+  m: "resize first (slides 10a-10b).\nNever relax the check." { class: move }
+  s -> m: { class: free }
+}
+
+e409: "409 — somebody else moved while you were working" {
+  style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a"; bold: true }
+
+  s1: "on commit, 'orphaned'\na commit landed underneath;\nthe branch's base is gone" { class: sym }
+  m1: "re-fork from the new trunk\nand redo the work" { class: move }
+
+  s2: "on commit, missing branch\nthe same thing, one step later —\nnote this is 409, NOT 404" { class: sym }
+
+  s3: "on rewind, tip mismatch\nthe caller's tip_* is stale" { class: sym }
+  m3: "re-read /status,\nrecompute k, retry" { class: move }
+
+  s4: "on rewind, context size\nan epoch boundary sits inside\nthe folded segment" { class: sym }
+  m4: "reset + replay —\nthe runway ends at the resize" { class: heavy }
+
+  s5: "on pop-mode commit\na mining job is running" { class: sym }
+  m5: "stop the job, then commit.\nThe branch survives." { class: move }
+
+  s1 -> m1: { class: free }
+  s2 -> m1: { class: free }
+  s3 -> m3: { class: free }
+  s4 -> m4: { class: free }
+  s5 -> m5: { class: free }
+}
+
+e422 -> e409: "the wiring fault, then the race" { class: free }
+
+n: "Client-side reading of the daemon's status codes.\nThe full server-side taxonomy lives in api/02-auth-errors.md." { class: note }

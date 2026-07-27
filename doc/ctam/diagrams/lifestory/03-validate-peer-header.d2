@@ -1,0 +1,37 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  bng: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a" } }
+  ctam: { style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  data: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  hazard: { style: { fill: "#fee2e2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+}
+
+t: "3 — Flow 1: validating a header from a peer" { class: title }
+
+flow: "" {
+  shape: sequence_diagram
+
+  bng: BNG { class: bng }
+  ctam: CTAM { class: ctam }
+
+  bng -> ctam: "GET /status"
+  ctam -> bng: "{ context_size, bng_height, bng_block_hash }"
+  bng."confirm context_size, and that the\ncheckpoint is this header's parent" { class: data }
+
+  bng -> ctam: "POST /crypto/cta_sha256\npayload = serialized header work bytes\ncontext_size_difficulty = nMajorWorkCtxSize\ninjection_rounds_difficulty = minor difficulty\nkeep_branch: false"
+
+  ctam."context_size_difficulty is REQUIRED, and must equal the live context_size.\nA 422 here is always a client wiring fault: CTAM refuses rather than\nresizing itself, so a peer on the wrong retarget schedule fails loudly\ninstead of quietly moving consensus-critical memory.\nIf the header's nMajorWorkCtxSize differs, resize first — slide 10a." { class: hazard }
+
+  ctam."work branch created,\nread, and discarded" { class: data }
+  ctam -> bng: "{ digest_hex }"
+
+  bng."compare digest_hex against the header's claimed\nCTA hash, and against the energy target.\nAccept or reject — nothing to undo either way." { class: data }
+}
+
+n: "The common case, and the one that must never move the trunk.\nToday: CtamMiningBackend::VerifyHeader()." { class: note }

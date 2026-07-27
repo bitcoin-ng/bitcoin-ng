@@ -1,0 +1,44 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  ctam: { style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  trunk: { shape: cylinder; style: { fill: "#dcfce7"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  branch: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; stroke-dash: 3; font-color: "#422006" } }
+  choice: { shape: diamond; style: { fill: "#e0f2fe"; stroke: "#0369a1"; stroke-width: 2; font-color: "#082f49" } }
+  gone: { style: { fill: "#f8fafc"; stroke: "#94a3b8"; stroke-width: 2; stroke-dash: 3; font-color: "#475569" } }
+  hazard: { style: { fill: "#fee2e2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+  mutate: { style: { stroke: "#b91c1c"; stroke-width: 3; bold: true; font-color: "#7f1d1d" } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+}
+
+t: "2 — Get to the right ctam state, calculate cta_sha256 hash (n+ times), and only then commit" { class: title }
+
+m1: "Move 1 — get to the right ctam state" {
+  style: { fill: "#fefce8"; stroke: "#a16207"; stroke-width: 2; font-color: "#422006"; bold: true }
+
+  here: "ctam state (trunk) is aligned with blockchain tip\nPOST /branches" { class: branch }
+  behind: "blockchain tip is ahead of the ctam trunk\n+ POST /branches/{key}/rewind" { class: branch }
+  ahead: "blockchain tip is behind the ctam trunk\n+ replay forward" { class: branch }
+}
+
+m2: "Move 2 — calculate on that branch\nPOST /crypto/cta_sha256\n(or POST /mining to search a nonce range)" { class: ctam }
+
+q: "has BNG adopted\nthis block?" { class: choice }
+
+discard: "discard the branch\nthe machine is unchanged" { class: gone }
+
+m3: "Move 3 — POST /branches/{key}/commit\nbng_height + bng_block_hash" { class: hazard }
+
+trunk: "trunk" { class: trunk }
+
+m1 -> m2: { class: free }
+m2 -> q: { class: free }
+q -> discard: "no" { class: free }
+q -> m3: "yes" { class: mutate }
+m3 -> trunk: "advances; every other branch dies" { class: mutate }
+
+n: "Only the last arrow mutates anything shared. Everything above it is free to fail, race, or be thrown away." { class: note }

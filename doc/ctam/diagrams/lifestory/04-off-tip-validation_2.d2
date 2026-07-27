@@ -1,0 +1,38 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  trunk: { shape: cylinder; style: { fill: "#dcfce7"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  branch: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; stroke-dash: 3; font-color: "#422006" } }
+  data: { shape: page; style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+  chain: { style: { stroke: "#a16207"; stroke-width: 2 } }
+}
+
+t: "4b — Flow 2: the parent is on a side chain, not just behind" { class: title }
+
+trunk: "trunk tip\n(the chain BNG currently believes)" { class: trunk }
+
+R: "R — POST /branches, then\nPOST /branches/R/rewind\nback to the last common ancestor" { class: branch }
+
+replay: "replay the competing headers forward on R\noldest first, keep_branch: true" {
+  style: { fill: "#fefce8"; stroke: "#a16207"; stroke-width: 2; font-color: "#422006"; bold: true }
+
+  b1: "POST /crypto/cta_sha256\nclone_from: R\n-> B1" { class: branch }
+  b2: "POST /crypto/cta_sha256\nclone_from: B1\n-> B2" { class: branch }
+  b3: "POST /crypto/cta_sha256\nclone_from: B2\n-> B3" { class: branch }
+
+  b1 -> b2: "chain branch_key\ninto the next clone_from" { class: chain }
+  b2 -> b3: { class: chain }
+}
+
+verdict: "BNG compares the two chains and chooses.\nOnly then does anything commit." { class: data }
+
+trunk -> R: "fork; the trunk is never touched" { class: free }
+R -> replay.b1: { class: chain }
+replay.b3 -> verdict: "digests for every competing header" { class: free }
+
+n: "Still nothing committed — BNG has not chosen yet. Today: not implemented; see OUC-001." { class: note }

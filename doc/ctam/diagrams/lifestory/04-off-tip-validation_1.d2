@@ -1,0 +1,38 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  bng: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a" } }
+  ctam: { style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  data: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+}
+
+t: "4a — Flow 2: the header's parent is behind the trunk tip" { class: title }
+
+flow: "" {
+  shape: sequence_diagram
+
+  bng: BNG { class: bng }
+  ctam: CTAM { class: ctam }
+
+  bng -> ctam: "GET /admin/state"
+  ctam -> bng: "{ rewind_depth, ... }"
+  bng."is the gap k within the runway?\nif not, this becomes reset + replay" { class: data }
+
+  bng -> ctam: "POST /branches"
+  ctam -> bng: "-> branch R (empty)"
+
+  bng -> ctam: "POST /branches/R/rewind\ntip_* = what BNG believes is live\nback_to_* = the header's parent"
+  ctam -> bng: "{ overlay_entries, ... }"
+  ctam."the fold lands in R's overlay:\ntrunk untouched, journal not consumed" { class: data }
+
+  bng -> ctam: "POST /crypto/cta_sha256\nclone_from: R, keep_branch: false"
+  ctam -> bng: "{ digest_hex }"
+
+  bng."discard R — or leave it;\nthe next commit clears it anyway" { class: data }
+}
+
+n: "Same shape as Flow 1, one prefix. This is where the trunk being in the wrong place stops being fatal.\nToday: not implemented — the daemon primitives exist as of CTAM 0.4.0, but no BNG caller uses them (OUC-001)." { class: note }

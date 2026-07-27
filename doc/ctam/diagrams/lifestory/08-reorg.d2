@@ -1,0 +1,47 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  trunk: { shape: cylinder; style: { fill: "#dcfce7"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  old: { style: { fill: "#f8fafc"; stroke: "#94a3b8"; stroke-width: 2; stroke-dash: 3; font-color: "#475569" } }
+  new: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a" } }
+  anchor: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 3; font-color: "#422006" } }
+  step: { style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  pop: { style: { stroke: "#b91c1c"; stroke-width: 3; bold: true; font-color: "#7f1d1d" } }
+  push: { style: { stroke: "#15803d"; stroke-width: 3; bold: true; font-color: "#14532d" } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+}
+
+t: "8 — A reorg is those two, composed, in this order and no other" { class: title }
+
+chains: "BNG has already chosen: chain B outweighs chain A" {
+  style: { fill: "#f8fafc"; stroke: "#94a3b8"; stroke-width: 2; font-color: "#334155"; bold: true }
+
+  a102: "102\ncommon ancestor" { class: anchor }
+  a103: "A103" { class: old }
+  a104: "A104" { class: old }
+  a105: "A105  <- CTAM trunk" { class: old }
+
+  b103: "B103" { class: new }
+  b104: "B104" { class: new }
+  b105: "B105" { class: new }
+  b106: "B106  <- BNG's new tip" { class: new }
+
+  a102 -> a103 -> a104 -> a105: { class: free }
+  a102 -> b103 -> b104 -> b105 -> b106: { class: free }
+}
+
+phase1: "Phase 1 — pop-commit back to the common ancestor\n\nA105:  /branches -> R, /branches/R/rewind (1), /branches/R/commit\nA104:  the same three calls\nA103:  the same three calls\n\ntrunk is now at 102; three operands popped" { class: step }
+
+phase2: "Phase 2 — connect the selected chain, oldest first\n\nB103:  cta_sha256 keep_branch -> B, /branches/B/commit (height 103, hash)\nB104:  the same two calls\nB105:  the same two calls\nB106:  the same two calls\n\ntrunk is now at 106; four operands pushed" { class: step }
+
+tip: "trunk @ 106 — CTAM now agrees with BNG" { class: trunk }
+
+chains -> phase1: "3 x disconnect" { class: pop }
+phase1 -> phase2: "never interleaved, never reversed" { class: push }
+phase2 -> tip: { class: push }
+
+n: "BNG chooses first; CTAM never decides a tip. Every commit in both phases\ncarries bng_height and bng_block_hash — or the journal is gone, and so is the runway." { class: note }

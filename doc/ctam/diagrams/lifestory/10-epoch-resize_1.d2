@@ -1,0 +1,32 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  step: { style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  choice: { shape: diamond; style: { fill: "#e0f2fe"; stroke: "#0369a1"; stroke-width: 2; font-color: "#082f49" } }
+  hazard: { style: { fill: "#fee2e2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+  ok: { style: { stroke: "#15803d"; stroke-width: 2 } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+}
+
+t: "10a — The required sequence at an epoch boundary" { class: title }
+
+read: "read the header's nMajorWorkCtxSize" { class: step }
+status: "GET /status  ->  the live context_size" { class: step }
+q: "do they differ?" { class: choice }
+resize: "POST /admin/context-size\napply the header's size" { class: step }
+hash: "only NOW hash\nPOST /crypto/cta_sha256\ncontext_size_difficulty = the header's size" { class: step }
+
+wrong: "Hash first, resize after?\nThe digest is computed against the wrong address space,\nand nothing in the response says so." { class: hazard }
+
+read -> status: { class: free }
+status -> q: { class: free }
+q -> resize: "yes" { class: ok }
+q -> hash: "no" { class: ok }
+resize -> hash: { class: ok }
+hash -> wrong: "get this order backwards and:" { class: free }
+
+n: "CTAM will not resize itself to satisfy a request — it returns 422 instead.\nNever relax that check; resize deliberately, then hash." { class: note }

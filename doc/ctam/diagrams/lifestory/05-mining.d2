@@ -1,0 +1,41 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  bng: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a" } }
+  ctam: { style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  data: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  hazard: { style: { fill: "#fee2e2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+}
+
+t: "5 — Flow 3: mining, and adopting the winner" { class: title }
+
+flow: "" {
+  shape: sequence_diagram
+
+  bng: BNG { class: bng }
+  ctam: CTAM { class: ctam }
+
+  bng -> ctam: "POST /mining\nnonce range, difficulty triple, keep_branch: true"
+  ctam -> bng: "{ job_id }"
+
+  poll: "poll until the search settles" {
+    bng -> ctam: "GET /mining/{job_id}"
+    ctam -> bng: "{ status: running, attempts }"
+    ctam."the worker holds only a read lock per\n1024-nonce chunk, so /status stays responsive" { class: data }
+  }
+
+  ctam -> bng: "{ found: true, branch_key: W,\nwinning_nonce, digest_hex }"
+  bng."independently replay the solved header\nto verify it — the Flow 1 sequence" { class: data }
+
+  commit: "only now, and only for a winner" {
+    bng -> ctam: "POST /branches/W/commit\nbng_height + bng_block_hash, together" { style.stroke: "#b91c1c"; style.stroke-width: 3 }
+    ctam -> bng: "{ status: committed }"
+    ctam."trunk advances; ALL branches cleared;\none rewind operand pushed" { class: hazard }
+  }
+}
+
+n: "The one flow that is supposed to move the trunk forward. Only a winner may be retained —\nfailed, stopped, and exhausted searches keep no branch. Today: CtamMiningBackend::SolveHeader()." { class: note }

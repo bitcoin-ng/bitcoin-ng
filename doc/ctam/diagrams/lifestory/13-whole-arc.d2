@@ -1,0 +1,48 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  trunk: { shape: cylinder; style: { fill: "#dcfce7"; stroke: "#15803d"; stroke-width: 3; font-color: "#052e16" } }
+  ro: { style: { fill: "#f1f5f9"; stroke: "#64748b"; stroke-width: 2; font-color: "#0f172a" } }
+  rw: { style: { fill: "#fee2e2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+  todo: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; stroke-dash: 3; font-color: "#422006" } }
+  mutate: { style: { stroke: "#b91c1c"; stroke-width: 3; bold: true; font-color: "#7f1d1d" } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+}
+
+t: "13 — The whole arc: what touches the trunk, and what cannot" { class: title }
+
+ro: "Read-only — runs on branches, throws them away" {
+  style: { fill: "#f8fafc"; stroke: "#64748b"; stroke-width: 2; font-color: "#334155"; bold: true }
+
+  f1: "Flow 1\nvalidate a peer header\nVerifyHeader()" { class: ro }
+  f2: "Flow 2\nvalidate off the tip\nnot implemented (OUC-001)" { class: todo }
+  f3s: "Flow 3, search half\nPOST /mining, poll\nSolveHeader()" { class: ro }
+}
+
+trunk: "the trunk\ncommitted context + bng_height / bng_block_hash\n+ the rewind journal that is the undo runway" { class: trunk }
+
+rw: "Mutating — only after BNG has decided" {
+  style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a"; bold: true }
+
+  f3c: "Flow 3, adopt half\ncommit the winner W" { class: rw }
+  f4: "Flow 4\nconnect / disconnect / reorg\nimplemented; disconnect path still\ncalls the retired admin route" { class: rw }
+  f6: "Flow 6\nstartup reconciliation\nEnsureCtamAlignedTo()" { class: rw }
+}
+
+hz: "Flow 5 — the two machine-wide invalidations\ntrunk commit (loud, clears every branch)\ncontext resize (quiet, silently prunes them)" { class: rw }
+
+ro.f1 -> trunk: "reads through" { class: free }
+ro.f2 -> trunk: "reads through" { class: free }
+ro.f3s -> trunk: "reads through" { class: free }
+
+rw.f3c -> trunk: { class: mutate }
+rw.f4 -> trunk: { class: mutate }
+rw.f6 -> trunk: { class: mutate }
+
+trunk -> hz: "every mutation above\nfires one of these" { class: mutate }
+
+n: "BNG decides; CTAM computes and remembers. Get to the right state, calculate on a branch,\nand — only if BNG has decided — commit." { class: note }

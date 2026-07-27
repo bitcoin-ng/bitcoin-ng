@@ -1,13 +1,17 @@
 # The life of a block, in CTAM calls
 
-The other pages here each take one cut through the system: [`README.md`](README.md) states the
-contract, [`ctam-branches-vs-trunk.md`](ctam-branches-vs-trunk.md) the model,
-[`state-algebra.md`](state-algebra.md) the algebra, [`orchestration/`](orchestration/README.md)
-the individual problems, [`api/`](api/README.md) the routes. This page runs the other way —
+The other pages here each take one cut through the system: [`README.md`](../README.md) states the
+contract, [`ctam-branches-vs-trunk.md`](../ctam-branches-vs-trunk.md) the model,
+[`state-algebra.md`](../state-algebra.md) the algebra, [`orchestration/`](../orchestration/README.md)
+the individual problems, [`api/`](../api/README.md) the routes. This page runs the other way —
 straight through, one block at a time — so the sequence is visible before the parts are.
 
 It is descriptive, not normative. Where a flow is not implemented yet, it says so and points at
 the use case that owns it.
+
+For the same story told as a deck of diagrams — one idea per picture, in the same order — see
+[`lifestory/README.md`](lifestory/README.md). This page is the long version; that one is the
+short version.
 
 ## The one-sentence version
 
@@ -86,7 +90,7 @@ first, chaining each call's `branch_key` into the next `clone_from`. Still nothi
 BNG has not chosen yet.
 
 **Today:** not implemented. The daemon primitives exist as of CTAM 0.4.0; no BNG caller uses them.
-See [OUC-001](orchestration/OUC-001-branch-rewinding/README.md).
+See [OUC-001](../orchestration/OUC-001-branch-rewinding/README.md).
 
 ## Flow 3 — mining, and adopting the winner
 
@@ -117,7 +121,7 @@ Three things that bite here:
 - **The commit is a global event.** Every other branch in the machine dies with it, including
   any validation work in flight on another code path. That is correct, not a limitation — an
   orphaned overlay has no surviving base to interpret it against. See
-  [OUC-004](orchestration/OUC-004-trunk-commit-impact/README.md).
+  [OUC-004](../orchestration/OUC-004-trunk-commit-impact/README.md).
 
 **Today:** implemented by `CtamMiningBackend::SolveHeader()`.
 
@@ -142,7 +146,7 @@ ancestor, then connect the selected chain oldest-first, one commit per block. BN
 CTAM never decides a tip.
 
 **Today:** implemented, but the disconnect path calls the retired `POST /admin/trunk/rewind` and
-404s against a 0.4.0 daemon. See [`integration.md`](integration.md).
+404s against a 0.4.0 daemon. See [`integration.md`](../integration.md).
 
 ## Flow 5 — the two things that invalidate everything
 
@@ -156,7 +160,7 @@ mid-sequence.
 | How a caller notices | immediately | it does not |
 | Rewind journal | one operand pushed (or the stack cleared, if metadata was omitted) | operands across the boundary become unusable (`409`) |
 
-The asymmetry in row three is the whole reason [OUC-005](orchestration/OUC-005-context-resize-and-stale-work/README.md)
+The asymmetry in row three is the whole reason [OUC-005](../orchestration/OUC-005-context-resize-and-stale-work/README.md)
 exists. A resize is the quieter of the two hazards and the harder to detect.
 
 The required sequence at an epoch boundary is: read the header's `nMajorWorkCtxSize`, compare
@@ -194,12 +198,12 @@ because BNG is the source of truth and headers replay losslessly from the block 
 
 **Today:** implemented by `EnsureCtamAlignedTo()`, called from `init.cpp` after the block index
 loads and before mining or inbound blocks are accepted. See
-[OUC-003](orchestration/OUC-003-restart-reconciliation/README.md).
+[OUC-003](../orchestration/OUC-003-restart-reconciliation/README.md).
 
 ## What to do when a call fails
 
 Client-side reading of the daemon's status codes. The full server-side taxonomy is in
-[`api/02-auth-errors.md`](api/02-auth-errors.md).
+[`api/02-auth-errors.md`](../api/02-auth-errors.md).
 
 | Symptom | What it means | Move |
 |---|---|---|
@@ -215,7 +219,7 @@ Client-side reading of the daemon's status codes. The full server-side taxonomy 
 
 ## See also
 
-- [`README.md`](README.md) — the contract these flows must obey
-- [`state-algebra.md`](state-algebra.md) — why rewind and commit are sound, and what they cost
-- [`orchestration/README.md`](orchestration/README.md) — the per-situation catalogue, with open questions
-- [`integration.md`](integration.md) — which of these flows the C++ client actually performs today
+- [`README.md`](../README.md) — the contract these flows must obey
+- [`state-algebra.md`](../state-algebra.md) — why rewind and commit are sound, and what they cost
+- [`orchestration/README.md`](../orchestration/README.md) — the per-situation catalogue, with open questions
+- [`integration.md`](../integration.md) — which of these flows the C++ client actually performs today
