@@ -15,7 +15,7 @@ classes: {
   free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
 }
 
-t: "8 — A reorg is those two, composed, in this order and no other" { class: title }
+t: "8 — Staged reorg: pure-pop old suffix, then connect the replacement" { class: title }
 
 chains: "BNG has already chosen: chain B outweighs chain A" {
   style: { fill: "#f8fafc"; stroke: "#94a3b8"; stroke-width: 2; font-color: "#334155"; bold: true }
@@ -41,7 +41,7 @@ phase2: "Phase 2 — connect the selected chain, oldest first\n\nB103:  cta_sha2
 tip: "trunk @ 106 — CTAM now agrees with BNG" { class: trunk }
 
 chains -> phase1: "3 x disconnect" { class: pop }
-phase1 -> phase2: "never interleaved, never reversed" { class: push }
+phase1 -> phase2: "staged path" { class: push }
 phase2 -> tip: { class: push }
 
-n: "BNG chooses first; CTAM never decides a tip. Every commit in both phases\ncarries bng_height and bng_block_hash — or the journal is gone, and so is the runway." { class: note }
+n: "Pure-pop commits in phase 1 are untouched and omit metadata; forward commits in phase 2 carry height + hash.\nCTAM 0.5.0 also supports an atomic dirty-rewind replacement commit. BNG chooses; CTAM never decides a tip." { class: note }

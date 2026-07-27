@@ -1,18 +1,18 @@
 # API snapshot provenance
 
-The nine numbered pages plus `README.md` in this folder are a **verbatim copy** of the CTAM
-server's own API reference. They are not written here and must not be edited here — an edit made
-locally is lost at the next refresh and, worse, silently disagrees with the daemon in the interim.
+The nine numbered pages plus `README.md` in this folder start from the CTAM server's own API
+reference. Local changes are limited to the version banner, links to vendored BNG material, and
+the code-verified clarifications listed below.
 
 | | |
 |---|---|
 | Upstream tree | `ctam/doc/api/` in the CTAM repository |
-| Snapshot version | **CTAM 0.4.0** (`Cargo.toml` `version`, also reported as `ctam_version` by `GET /status`) |
-| Last refreshed | 2026-07-23 |
+| Snapshot version | **CTAM 0.5.0** (`Cargo.toml` `version`, also reported as `ctam_version` by `GET /status`) |
+| Last refreshed | 2026-07-27 |
 
 ## What is adapted locally
 
-Only cross-references. Upstream pages link to CTAM design notes that live outside `doc/api/`
+Upstream pages link to CTAM design notes that live outside `doc/api/`
 (`../CXOR.md`, `../RESET.md`, `../RESIZE.md`, `../REWIND_BRANCH.md`, `../VISION.md`); those files
 are not vendored here, so each link is repointed at the BNG-local page covering the same ground:
 
@@ -24,15 +24,29 @@ are not vendored here, so each link is repointed at the BNG-local page covering 
 | `../RESIZE.md` | [`../orchestration/OUC-005-context-resize-and-stale-work/`](../orchestration/OUC-005-context-resize-and-stale-work/README.md) |
 | `../VISION.md` | [`../README.md`](../README.md) |
 
-`README.md` additionally carries the version banner and a pointer to this page. Nothing else
-differs from upstream.
+`README.md` additionally carries the version banner and a pointer to this page.
+
+The CTAM 0.5.0 implementation selects `context_size_difficulty` from `clone_from`'s
+branch-owned `context_size` when present, falling back to the live machine size only for work
+created from trunk (`src/server/rest/crypto.rs` and `mining.rs`). The upstream prose still says
+"live" unconditionally in several places. The local copies of `02-auth-errors.md`,
+`06-crypto.md`, `07-mining.md`, and `08-data-models.md` use the implemented selected-branch rule.
+`03-admin.md` and `05-branch-operations.md` contain matching terminology clarifications for
+branch-preserving resize and rewind-aware commit/runway planning. The local admin/data-model
+pages also correct the stale "format 4 current" prose to match `STATE_FORMAT_VERSION = 5`.
+`09-examples.md` includes the required 0.5.0 rewind context-size fields and plans against live
+`rewind_usable_depth`.
+`04-branches.md` clarifies that branch creation's optional body carries tip preconditions but
+still cannot set a name, and its index includes the 0.5.0 release endpoints.
+The selected-branch difficulty and tip-precondition explanations consistently distinguish
+branch logical size from live trunk generation.
 
 ## Refreshing
 
 ```bash
 cp <ctam>/doc/api/*.md doc/ctam/api/
-# re-apply the banner in README.md and the link table above
-diff -rq <ctam>/doc/api doc/ctam/api    # expect only README.md and the linked pages to differ
+# re-apply the banner, local links, and code-verified clarifications listed above
+diff -rq <ctam>/doc/api doc/ctam/api
 ```
 
 Then reconcile the **surrounding** BNG pages, which are written here and do go stale:
@@ -44,14 +58,15 @@ Then reconcile the **surrounding** BNG pages, which are written here and do go s
 - [`../integration.md`](../integration.md) — what the C++ client actually calls today
 
 A route that appears or disappears upstream is the signal that one of those needs work.
-The 0.3.0 → 0.4.0 refresh, for example, retired `POST /admin/trunk/rewind` and replaced it with
-`POST /branches/{key}/rewind` + pop-mode commit, which changed the disconnect and reorg
-orchestrations, not just the reference pages.
+The 0.4.0 → 0.5.0 refresh added replacement-tip reorg commits, branch release, tip
+preconditions, mixed-context-size rewind, branch-owned context size, stable problem codes, and
+live runway/backing observability. Those changes remove several daemon-side blockers from the
+disconnect, reorg, resize, and stale-work orchestrations.
 
 ## Checking a live daemon against this snapshot
 
 ```bash
-curl -s http://127.0.0.1:8080/status | jq .ctam_version    # must read "0.4.0"
+curl -s http://127.0.0.1:8080/status | jq .ctam_version    # must read "0.5.0"
 ```
 
 The daemon also serves its own hand-written OpenAPI spec at `/api/v1/openapi.json` when

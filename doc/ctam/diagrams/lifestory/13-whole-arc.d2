@@ -33,7 +33,7 @@ rw: "Mutating — only after BNG has decided" {
   f6: "Flow 6\nstartup reconciliation\nEnsureCtamAlignedTo()" { class: rw }
 }
 
-hz: "Flow 5 — the two machine-wide invalidations\ntrunk commit (loud, clears every branch)\ncontext resize (quiet, silently prunes them)" { class: rw }
+hz: "Flow 5 — two global transitions\ntrunk commit clears the old generation\ncontext resize preserves branch-owned views" { class: rw }
 
 ro.f1 -> trunk: "reads through" { class: free }
 ro.f2 -> trunk: "reads through" { class: free }

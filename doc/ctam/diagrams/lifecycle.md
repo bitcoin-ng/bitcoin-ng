@@ -100,16 +100,16 @@ memory. If the header's `nMajorWorkCtxSize` differs from the live size, resize *
 Same shape, one prefix. This is where the trunk being in the wrong place stops being fatal.
 
 ```text
- |-- GET /admin/state ------------->|   rewind_depth: is k within the runway?
+ |-- GET /status ------------------>|   labelled tip and rewind_usable_depth
  |-- POST /branches --------------->|   -> R  (empty)
  |-- POST /branches/R/rewind ------>|   tip_* = what BNG believes is live
- |     back_to_* = the parent       |   back_to_* = the header's parent
+ |     back_to_* = the parent       |   assert BNG-derived checkpoint sizes
  |<--- {overlay_entries, ...} ------|   trunk untouched; journal not consumed
  |                                  |
  |-- POST /crypto/cta_sha256 ------>|   clone_from: R, keep_branch: false
  |<--------- {digest_hex} ----------|
  |                                  |
- discard R (or leave it; the next commit clears it)
+ DELETE /branches/R
 ```
 
 If the parent is on a **side chain** rather than simply behind, rewind to the last common
@@ -117,7 +117,7 @@ ancestor and then replay the competing headers forward on `R` with `keep_branch:
 first, chaining each call's `branch_key` into the next `clone_from`. Still nothing committed —
 BNG has not chosen yet.
 
-**Today:** not implemented. The daemon primitives exist as of CTAM 0.4.0; no BNG caller uses them.
+**Today:** not implemented. The daemon primitives are complete in CTAM 0.5.0; no BNG caller uses them.
 See [OUC-001](../orchestration/OUC-001-branch-rewinding/README.md).
 
 ## Flow 3 — mining, and adopting the winner
@@ -160,8 +160,8 @@ connect an adopted block                disconnect the tip
 ------------------------                -------------------
 trunk is at the block's parent          POST /branches            -> R
 POST /crypto/cta_sha256                 POST /branches/R/rewind   (num_of_commits: 1)
-   keep_branch: true       -> B         POST /branches/R/commit   (pop mode, automatic)
-POST /branches/B/commit                    trunk moves BACK one block;
+   keep_branch: true       -> B         POST /branches/R/commit   (untouched = pure pop)
+POST /branches/B/commit                    pure pop; trunk moves BACK one block;
    bng_height, bng_block_hash              one operand popped
 ```
 
@@ -169,12 +169,13 @@ Commit exactly one checkpointed branch per adopted block, so that one disconnect
 one rewind operand. At height 1 there is nothing to pop: the height-zero boundary is
 `POST /admin/reset`, not a rewind.
 
-A **reorg** is these two composed, in this order and no other: pop-commit back to the common
-ancestor, then connect the selected chain oldest-first, one commit per block. BNG chooses first;
-CTAM never decides a tip.
+A **reorg** may compose these two by pure-popping to the common ancestor and connecting the
+selected chain oldest-first. CTAM 0.5.0 also permits a mutated rewind branch to commit a
+replacement tip atomically. BNG chooses first and must preserve the per-block checkpoint
+granularity it needs for later disconnects; CTAM never decides a tip.
 
 **Today:** implemented, but the disconnect path calls the retired `POST /admin/trunk/rewind` and
-404s against a 0.4.0 daemon. See [`integration.md`](../integration.md).
+404s against a 0.5.0 daemon. See [`integration.md`](../integration.md).
 
 ## Flow 5 — the two things that invalidate everything
 
@@ -184,12 +185,13 @@ mid-sequence.
 | | Trunk commit | Context resize |
 |---|---|---|
 | Trigger | any adopted block, anywhere in the node | a GIP-0003 epoch boundary moving `nMajorWorkCtxSize` |
-| Branches | cleared — the next call against one fails | **survive, silently pruned** to the new address space |
-| How a caller notices | immediately | it does not |
-| Rewind journal | one operand pushed (or the stack cleared, if metadata was omitted) | operands across the boundary become unusable (`409`) |
+| Branches | cleared — the next call against one fails | survive with their own logical size and effective view |
+| How a caller notices | missing/orphan error | branch DTO size; wrong branch difficulty is `422` |
+| Rewind journal | one operand pushed (or the stack cleared, if metadata was omitted) | preserved as mixed-size history; pending transition enters the next checkpointed commit |
 
-The asymmetry in row three is the whole reason [OUC-005](../orchestration/OUC-005-context-resize-and-stale-work/README.md)
-exists. A resize is the quieter of the two hazards and the harder to detect.
+The two operations remain different: commit invalidates a generation, while resize prepares a
+new logical view without rewriting existing branches. See
+[OUC-005](../orchestration/OUC-005-context-resize-and-stale-work/README.md).
 
 The required sequence at an epoch boundary is: read the header's `nMajorWorkCtxSize`, compare
 against `GET /status`, `POST /admin/context-size` if they differ, *then* hash. And when replaying
@@ -239,9 +241,10 @@ Client-side reading of the daemon's status codes. The full server-side taxonomy 
 | `409` on commit, "orphaned" | a commit landed underneath; the branch's base is gone | re-fork from the new trunk and redo the work |
 | `409` on commit, missing branch | same, one step later — note this is **409, not 404** | as above |
 | `409` on rewind, tip mismatch | the caller's `tip_*` is stale | re-read `/status`, recompute `k`, retry |
-| `409` on rewind, context size | an epoch boundary is inside the folded segment | reset + replay; the runway ends at the resize |
-| `409` on pop-mode commit | a mining job is running | stop the job, then commit; the branch survives |
-| `404` on rewind | the jump exceeds `rewind_depth` | reset + replay (Flow 6) |
+| `409 rewind-history-mismatch` | tip/target identity or context-size assertion disagrees with retained history | recompute from BNG ancestry; reset + replay if CTAM history is not the selected lineage |
+| `409 reorg-metadata-required` | a dirty rewind branch was committed without replacement identity | supply the adopted tip or rebuild a pure-pop flow |
+| `409 mining-job-running` on rewind-aware commit or resize | a mining job is running | stop the job, wait for terminal state, then retry |
+| `404` on rewind | the jump exceeds `rewind_usable_depth` | reset + replay (Flow 6) |
 | `state_in_sync: false` on `/status` | a commit applied but did not persist | `POST /admin/state/save` to surface the I/O error; the commit itself stands |
 | ambiguous transport failure on a `POST` | the request may already have executed | **never blindly retry.** Read `/status` and reconcile — only idempotent `GET`s are safely retried |
 

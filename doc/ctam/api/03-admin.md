@@ -69,13 +69,21 @@ GET /status
 
 ```json
 {
-  "ctam_version": "0.4.0",
+  "ctam_version": "0.5.0",
   "status": "running",
   "context_size": 27,
+  "backing_context_size": 28,
+  "required_backing_context_size": 28,
   "trunk_key": 0,
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 5,
+  "rewind_depth": 3,
+  "rewind_usable_depth": 2,
+  "rewind_oldest_height": 812343,
+  "rewind_oldest_block_hash": "00000000000000000000abc...",
+  "rewind_oldest_context_size": 27,
+  "pending_context_resizes": 1,
   "min_context_size": 27,
   "resize_mode": "synchronous-blocking",
   "resize_seed_blob_sha256": "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1",
@@ -88,13 +96,28 @@ GET /status
 
 ### Response Fields
 
-- **ctam_version** (string) — CTAM version, from `CARGO_PKG_VERSION` (e.g., "0.4.0")
+- **ctam_version** (string) — CTAM version, from `CARGO_PKG_VERSION` (e.g., "0.5.0")
 - **status** (string) — Machine status; always `"running"` if responsive
 - **context_size** (integer) — Current context size (exponent); context bitspace = 2^context_size
+- **backing_context_size** (integer) — Physical trunk allocation exponent currently retained
+- **required_backing_context_size** (integer) — Reachability high-water mark from the live
+  trunk, journal, and live branches; explains why backing has not yet shrunk
 - **trunk_key** (integer) — Unique identifier for the trunk (typically 0)
 - **bng_height** (integer|null) — BNG block height represented by the current trunk checkpoint
 - **bng_block_hash** (string|null) — BNG block hash represented by the current trunk checkpoint
 - **branch_count** (integer) — Number of active branches
+- **rewind_depth** (integer) — Rewind operands retained **in memory**. `GET /admin/state`
+  reports the same count *as persisted*; the two disagreeing is what `state_in_sync: false`
+  means, so the two are deliberately not merged
+- **rewind_usable_depth** (integer) — how many of those a rewind would actually accept across
+  recorded context-size transitions. The walk stops at a corrupt/disconnected operand or one
+  with no parent checkpoint to rewind *to* — the first commit after a reset is
+  retained but not rewindable. **Plan jumps against this, not `rewind_depth`.**
+- **rewind_oldest_height** (integer|null) — checkpoint a full-depth rewind would land on;
+  `null` when the runway is zero
+- **rewind_oldest_block_hash** (string|null) — its hash
+- **rewind_oldest_context_size** (integer|null) — its journal-derived logical size
+- **pending_context_resizes** (integer) — persisted resizes awaiting a checkpointed commit
 - **min_context_size** (integer) — Protocol floor for accepted resize requests
 - **resize_mode** (string) — Resize execution mode; currently always `"synchronous-blocking"`
 - **resize_seed_blob_sha256** (string) — SHA256 digest of the configured `minrndseed.blob`
@@ -184,7 +207,9 @@ Content-Type: application/json
 ```json
 {
   "old": 27,
-  "new": 28
+  "new": 28,
+  "old_backing_context_size": 27,
+  "new_backing_context_size": 28
 }
 ```
 
@@ -192,19 +217,57 @@ Content-Type: application/json
 
 - **old** (integer) — Previous context size exponent
 - **new** (integer) — New context size exponent
+- **old_backing_context_size** / **new_backing_context_size** (integer) — Physical retained
+  backing before and after the resize
 
 ### Behavior
 
-- **Immediate effect:** All new branches and operations use the new context size
-- **Existing branches:** Existing branch overlays are pruned to the resized address space; entries outside the new range are dropped
+- **Immediate effect:** New branches and trunk-derived operations use the new context size;
+  existing branches keep their own size
+- **Prepared checkpoint:** Resize changes the live/prepared view but leaves `bng_height` and
+  `bng_block_hash` naming the parent checkpoint. `pending_context_resizes` increases until the
+  next checkpointed commit consumes the transition
+- **Commit requirement:** While resize transitions are pending, the next ordinary branch commit
+  must include both `bng_height` and `bng_block_hash`. An uncheckpointed commit is rejected
+  because it could not attach the transition to height/hash-addressable history
+- **Existing branches:** Branches own their logical `context_size`. Growth and shrink preserve
+  their overlay and seed; a branch larger than the live trunk keeps reading its inactive suffix
+  from retained backing. It can be released with `DELETE /branches/{key}`
+- **Rewind runway:** Resize preserves the retained journal. `rewind_depth` therefore does not
+  normally decrease. Entries requiring backing beyond `max_backing_drift_bits` are evicted
+  explicitly, shortening the advertised runway instead of risking an unbounded allocation.
+  Pending transitions are attached to the next checkpointed commit, and mixed-size entries
+  remain one continuous rewind runway
 - **Grow behavior:** Newly exposed state bits are filled by repeated copies of the configured 16 MiB `minrndseed.blob`; CTAM copies full slices and truncates only the final partial copy if needed
+- **Shrink behavior:** Shrink changes the logical limit but does not itself truncate reachable
+  backing. Reclamation follows journal eviction, branch deletion, commit cleanup, and reset
+- **Mining interlock:** Rejected with `409` while a mining job is running. A running worker holds
+  its base branch outside the branch map, so resize cannot safely rebase/preserve that in-flight
+  view
 - **Validation:** Requests below the protocol floor or above the machine limit are rejected with `422`
-- **Blocking behavior:** Resize runs synchronously and blocks other operations until the new state is persisted
+- **Blocking behavior:** Resize and any reclamation run synchronously and block other operations
+  until the new state is persisted
+
+After a successful `27 → 28` resize, `/status` therefore resembles:
+
+```json
+{
+  "context_size": 28,
+  "bng_height": 103,
+  "bng_block_hash": "0000...0103",
+  "pending_context_resizes": 1
+}
+```
+
+Committing block 104 with checkpoint metadata moves that transition into block 104's journal
+entry and returns `pending_context_resizes` to `0`. A restart preserves either state: an
+unconsumed pending transition or the completed mixed-size journal entry.
 
 ### Error Cases
 
 | Status | Scenario                                          |
 | ------ | ------------------------------------------------- |
+| 409    | A mining job is running                           |
 | 422    | Context size < 27 or >= `usize::BITS`            |
 | 503    | Resize state allocation or persistence fails      |
 
@@ -215,6 +278,7 @@ If validation fails, the response body will contain error details:
   "type": "about:blank",
   "title": "Unprocessable Entity",
   "status": 422,
+  "code": "invalid-request",
   "detail": "context_size too large: got 99, must be < 64"
 }
 ```
@@ -248,9 +312,10 @@ Response:
 ## POST /admin/reset
 
 Reinitialize live machine state at the requested context size. Reset is an **in-memory**
-operation: it does not write a new checkpoint, so a restart still comes back at whatever is
-on disk. Reset plus ordered replay is the recovery fallback described in
-[OUC-003](../orchestration/OUC-003-restart-reconciliation/README.md).
+operation by default: it does not write a new checkpoint, so a restart still comes back at
+whatever is on disk. Pass `persist: true` to write it through. See
+[restart reconciliation](../orchestration/OUC-003-restart-reconciliation/README.md) for the
+client-side recovery semantics.
 
 ### Request
 
@@ -264,7 +329,8 @@ Content-Type: application/json
 {
   "context_size": 27,
   "bng_height": null,
-  "bng_block_hash": null
+  "bng_block_hash": null,
+  "persist": false
 }
 ```
 
@@ -274,9 +340,12 @@ Content-Type: application/json
   - Must be >= 27 (the protocol floor) and < `usize::BITS`
 - **bng_height** (integer|null) — must be `null`
 - **bng_block_hash** (string|null) — must be `null`
+- **persist** (boolean, optional) — write the reset through to disk. Default `false`
 
 The BNG fields exist for a future state-history restore flow. Sending a non-null value for
-either one is rejected today.
+either one is rejected today: a freshly seeded trunk labelled with a nonzero height would be a
+lie, since the bitspace does not correspond to that block. To reach a warm trunk at a known
+checkpoint, use [`POST /admin/state/load`](#post-adminstateload) instead.
 
 ### Response
 
@@ -289,15 +358,29 @@ either one is rejected today.
   "trunk_key": 0,
   "bng_height": null,
   "bng_block_hash": null,
-  "branch_count": 0
+  "branch_count": 0,
+  "persisted": false,
+  "state_in_sync": false
 }
 ```
+
+- **persisted** (boolean) — whether this reset was written through to disk
+- **state_in_sync** (boolean) — `false` when the persisted checkpoint still holds the pre-reset
+  trunk. That is the *expected* result of a default reset, not an error
 
 ### Behavior
 
 Reset reinitializes the trunk at the requested size and clears branches, `trunk_key`
 (back to `0`), BNG checkpoint metadata, the retained rewind stack, and the mining job
 registry. It can both grow and shrink the live state relative to the current size.
+
+**Persistence is opt-in on purpose.** Overwriting the checkpoint on every reset would make a
+mistaken reset unrecoverable; leaving it means a restart or `POST /admin/state/load` still
+reaches the pre-reset trunk, and `state_in_sync: false` says so immediately.
+
+Set `persist: true` when the reset is the first step of a reset-and-replay: without it, a crash
+part-way through the replay brings the daemon back on the very trunk the reset meant to discard.
+`POST /admin/state/save` is the equivalent second call.
 
 ### Error Cases
 
@@ -306,6 +389,10 @@ registry. It can both grow and shrink the live state relative to the current siz
 | 422    | `context_size` below 27 or >= `usize::BITS`                          |
 | 422    | `bng_height` or `bng_block_hash` is non-null                         |
 | 503    | Trunk reinitialization failed (e.g. the resize seed blob is unusable)|
+| 503    | `persist: true` and the checkpoint write failed                      |
+
+A `503` from the persist step leaves the machine reset in memory; the reset itself is not rolled
+back. Retry with `POST /admin/state/save`.
 
 ### Example
 
@@ -313,6 +400,12 @@ registry. It can both grow and shrink the live state relative to the current siz
 curl -X POST http://127.0.0.1:8080/admin/reset \
   -H "Content-Type: application/json" \
   -d '{"context_size": 27, "bng_height": null, "bng_block_hash": null}'
+
+# Reset as the first step of a replay — durable, so a crash mid-replay does not
+# resurrect the discarded trunk.
+curl -X POST http://127.0.0.1:8080/admin/reset \
+  -H "Content-Type: application/json" \
+  -d '{"context_size": 27, "bng_height": null, "bng_block_hash": null, "persist": true}'
 ```
 
 ---
@@ -339,7 +432,7 @@ GET /admin/state
 {
   "present": true,
   "state_path": "/var/lib/ctam/state.bin",
-  "format_version": 4,
+  "format_version": 5,
   "generation": 12,
   "context_size": 27,
   "trunk_key": 8123456789,
@@ -357,12 +450,11 @@ GET /admin/state
 ### Response Fields
 
 - **present** (boolean) — `false` on first boot; every detail field is then `null`
-- **format_version** (integer|null) — on-disk format; 4 is current, 0–3 are legacy and still load
+- **format_version** (integer|null) — on-disk format; 5 is current, 0–4 are legacy and still load
 - **generation** (integer|null) — monotonic checkpoint counter shared by all three state files
 - **checkpoint_height / checkpoint_block_hash** — the persisted BNG checkpoint
-- **rewind_depth** (integer|null) — rewind operands retained **on disk**. Compare against the
-  gap you intend to undo: a deeper jump will be rejected, so reset+replay is the right choice
-  without attempting a rewind first.
+- **rewind_depth** (integer|null) — rewind operands retained **on disk**. Use it to diagnose
+  persisted recovery state; plan a live jump against `/status.rewind_usable_depth`.
 - **in_sync** (boolean) — whether a restart would come back at the live in-memory checkpoint
 - **last_save_error** (string|null) — sticky reason the last persist failed
 
@@ -497,7 +589,7 @@ curl http://127.0.0.1:8080/status | jq .
 Output:
 ```json
 {
-  "ctam_version": "0.4.0",
+  "ctam_version": "0.5.0",
   "status": "running",
   "context_size": 27,
   "trunk_key": 0,
@@ -551,6 +643,6 @@ done
 
 - [Branches](04-branches.md) — Creating and managing branches
 - [Data Models](08-data-models.md) — Complete DTO schemas
-- [OUC-003](../orchestration/OUC-003-restart-reconciliation/README.md) — Reset plus replay as the recovery fallback
-- [State algebra](../state-algebra.md) — Why branch rewind and pop-mode commit are sound
-- [OUC-005](../orchestration/OUC-005-context-resize-and-stale-work/README.md) — Orchestrating `POST /admin/context-size` at an epoch boundary
+- [Restart reconciliation](../orchestration/OUC-003-restart-reconciliation/README.md) — Reset and recovery orchestration
+- [State algebra](../state-algebra.md) — Non-destructive historical branches and rewind-aware commit
+- [Context resize](../orchestration/OUC-005-context-resize-and-stale-work/README.md) — Grow/shrink and mixed-size history orchestration

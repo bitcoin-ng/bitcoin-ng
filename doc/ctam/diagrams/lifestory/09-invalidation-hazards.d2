@@ -13,11 +13,11 @@ classes: {
   free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
 }
 
-t: "9 — Flow 5: the two things that invalidate everything" { class: title }
+t: "9 — Flow 5: commit and resize are different global events" { class: title }
 
-lock: "Both are machine-wide. Both take the write lock.\nNeither can be prevented by a caller mid-sequence." { class: lock }
+lock: "Both take the machine write lock.\nOnly commit invalidates the old branch generation." { class: lock }
 
-commit: "Trunk commit — the loud one" {
+commit: "Trunk commit" {
   style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a"; bold: true }
 
   c1: "Trigger\nany adopted block, anywhere in the node" { class: loud }
@@ -28,22 +28,22 @@ commit: "Trunk commit — the loud one" {
   c1 -> c2 -> c3 -> c4: { class: free }
 }
 
-resize: "Context resize — the quiet one" {
+resize: "Context resize" {
   style: { fill: "#fff7ed"; stroke: "#c2410c"; stroke-width: 2; font-color: "#431407"; bold: true }
 
   r1: "Trigger\na GIP-0003 epoch boundary\nmoving nMajorWorkCtxSize" { class: quiet }
-  r2: "Branches\nSURVIVE, silently pruned\nto the new address space" { class: quiet }
-  r3: "How a caller notices\nIT DOES NOT" { class: keyq }
-  r4: "Rewind journal\noperands across the boundary\nbecome unusable (409)" { class: quiet }
+  r2: "Branches\nSURVIVE with their own logical size,\noverlay, effective state, and seed" { class: quiet }
+  r3: "Wrong branch difficulty\nfails with 422" { class: keyq }
+  r4: "Rewind journal\npreserves the resize transition\nfor mixed-size rewind" { class: quiet }
 
   r1 -> r2 -> r3 -> r4: { class: free }
 }
 
-asym: "The asymmetry in row three is the whole point.\nA commit announces itself; a resize does not.\nThe resize is the quieter hazard and the harder to detect —\nwhich is why OUC-005 exists." { class: quiet }
+asym: "CTAM 0.5.0 makes context size checkpointed state.\nA commit destroys an old generation; resize prepares a new live view\nwithout rewriting existing branches." { class: quiet }
 
 lock -> commit.c1: { class: free }
 lock -> resize.r1: { class: free }
 commit.c4 -> asym: { class: free }
 resize.r4 -> asym: { class: free }
 
-n: "A surviving-but-pruned branch is worse than a cleared one:\nthe call succeeds, and the answer is wrong." { class: note }
+n: "Tip preconditions catch stale trunk identity; branch-owned context size catches wrong-size work." { class: note }

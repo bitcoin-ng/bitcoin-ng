@@ -105,8 +105,10 @@ state_load_root = "/var/lib/ctam"
 init_cxt_size = 27
 resize_seed_blob_path = "./minrndseed.blob"
 always_preseed_random_state = true
-# LIFO depth of retained committed branches available for trunk rewind
+# LIFO depth of retained committed branches available for branch rewind
 rewind_history_depth = 16
+# Maximum retained journal backing spread above the live logical size
+max_backing_drift_bits = 2
 
 [rest.docs]
 enabled = true              # default: true in debug builds, false in release
@@ -213,13 +215,16 @@ See [Admin Endpoints](03-admin.md).
 
 ### 2. Branch Endpoints
 
-Branch lifecycle management: list, create, query, rewind, and commit individual branches.
+Branch lifecycle management: list, create, query, rewind, release, and commit individual
+branches.
 
 - `POST /branches/{key}/rewind` — Materialise an earlier checkpoint without changing the trunk
 
 - `GET /branches` — List all branches
 - `POST /branches` — Create a new branch
 - `GET /branches/{key}` — Get branch info
+- `DELETE /branches/{key}` — Release a branch
+- `DELETE /branches` — Release every live branch
 - `POST /branches/{key}/clone` — Clone a branch
 - `POST /branches/{key}/cxor` — CXOR transformation
 - `POST /branches/{key}/commit` — Commit branch to trunk

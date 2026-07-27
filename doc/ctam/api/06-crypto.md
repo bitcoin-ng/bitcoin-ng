@@ -54,8 +54,8 @@ Content-Type: application/json
   - Not used by `POST /crypto/cta_sha256` for nonce search
   - Used by `POST /mining` and the legacy `POST /crypto/mine_csha256`
 
-- **context_size_difficulty** (integer, required) — Requested CTAM difficulty as the expected `context_size` exponent
-  - Must match the current CTAM machine `context_size`
+- **context_size_difficulty** (integer, required) — Requested CTAM difficulty as the selected branch's `context_size` exponent
+  - Must match `clone_from`'s branch size when supplied; otherwise the current machine size
   - If it is missing or does not match, the request is rejected with `422`
   - This reflects consensus-controlled CTAM state growth and shrink schedules
 
@@ -70,6 +70,13 @@ Content-Type: application/json
   
 - **branch_name** (string, optional) — Name for the newly created/cloned branch
   - Only observable when `keep_branch` is true; otherwise the branch is discarded
+
+- **expect_height** / **expect_block_hash** (optional, both or neither) — assert the trunk
+  generation this work was built for
+  - `context_size_difficulty` checks the selected branch's size; this rejects work invalidated
+    by a *commit*, which the size field alone cannot see
+  - `409` when the live trunk has moved, with the live tip in `detail`
+  - See [Tip preconditions](02-auth-errors.md#tip-preconditions)
 
 ### Accepted Field Aliases
 
@@ -111,7 +118,8 @@ Responses always use the canonical names.
   working state at the selected rounds
 - **Difficulty compatibility:** `energy_difficulty` may be sent by clients, but this endpoint
   performs no nonce search and ignores it
-- **Major difficulty check:** `context_size_difficulty` is required and must equal the current CTAM `context_size`
+- **Major difficulty check:** `context_size_difficulty` is required and must equal the selected
+  source branch's `context_size`, or the live machine size when no source branch is selected
 - **Branch creation:** A new branch is always created for the hash operation (either cloned or
   from trunk), and it consumes a branch key even when it is discarded afterwards
 - **Auto-cleanup:** If `keep_branch` is false, the branch is dropped after hashing. When it was
@@ -127,8 +135,9 @@ Responses always use the canonical names.
 | 422    | `payload_hex` is missing or not valid hex                          |
 | 422    | `initial_state_hex` is not exactly 32 bytes                        |
 | 422    | `context_size_difficulty` is missing                               |
-| 422    | `context_size_difficulty` does not match the live `context_size`   |
+| 422    | `context_size_difficulty` does not match the selected branch size |
 | 404    | `clone_from` branch does not exist                                 |
+| 409    | `expect_height` / `expect_block_hash` do not match the live trunk  |
 
 **Error Response Example:**
 ```json

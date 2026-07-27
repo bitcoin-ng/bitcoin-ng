@@ -1,7 +1,7 @@
 # CTAM branch and trunk architecture
 
 This page expands the state model introduced in [`README.md`](README.md). It describes the
-expected CTAM branch/trunk architecture and its caller-visible consequences for CTAM 0.4.0.
+expected CTAM branch/trunk architecture and its caller-visible consequences for CTAM 0.5.0.
 Current BNG/Core wiring, implementation gaps, and status belong in
 [`integration.md`](integration.md).
 
@@ -93,11 +93,12 @@ Each CTAM branch includes:
 | `states` | Sparse L1 overrides relative to that trunk generation. |
 | `cxor_count` | Number of ordered CXOR calls accumulated on this branch cursor. |
 | `last_ctx_seed` | Branch-local continuation seed after its latest CXOR call. |
-| rewind provenance | Present only on a branch produced by `POST /branches/{key}/rewind`; records the journal depth folded into the overlay. Selects pop mode at commit. |
+| `context_size` | Branch-local logical address-space exponent; may differ from the live trunk after rewind or resize. |
+| rewind provenance | Present only on a branch produced by `POST /branches/{key}/rewind`; records the journal segment folded into the overlay and selects rewind-aware commit. |
 
-The REST branch-info DTO exposes identity, parent, orphan status, and CXOR count. The sparse map,
-the continuation seed, and the rewind provenance are behavioral state: callers observe their
-effects but do not receive their contents through branch-info responses.
+The REST branch-info DTO exposes identity, parent, explicit orphan state, CXOR count,
+`overlay_entries`, `last_ctx_seed`, `context_size`, and rewind provenance. The sparse map itself
+is not returned.
 
 ## 4. The seed also follows L1-then-L2 fallback
 
@@ -172,15 +173,17 @@ forking an in-progress calculation into isolated candidate continuations.
 
 | Operation | Branch effect | Trunk effect |
 |---|---|---|
-| `POST /branches` | Create an empty L1 overlay with `parent = trunk_key`. | None. |
+| `POST /branches` | Create an empty L1 overlay with `parent = trunk_key` and the live logical size. | None. |
 | `POST /branches/{key}/clone` | Copy one branch's overlay, cursor, and rewind provenance into an independent sibling. | None. |
 | `POST /branches/{key}/cxor` | Mutate that branch's overlay, seed, and CXOR count. | None. |
 | `POST /branches/{key}/rewind` | Fill an **empty** branch's overlay with a historical diff and set its seed to the target checkpoint's. Other branches untouched; journal not consumed. | None. |
 | `POST /crypto/cta_sha256`, `keep_branch=false` | Create or clone a work branch, calculate, then discard the new work branch. | None. |
 | `POST /crypto/cta_sha256`, `keep_branch=true` | Create or clone a work branch, calculate, and retain it under the returned `branch_key`. | None. |
-| `GET /branches` | Inspect retained branch identities, parents, orphan state, and counts. | None. |
+| `GET /branches` | Inspect retained branch identity, lifecycle, logical-size, overlay, seed, and rewind metadata. | None. |
+| `DELETE /branches/{key}` / `DELETE /branches` | Release one or all live work branches. | None; journal unchanged. |
 | `POST /branches/{key}/commit` | Consume a retained branch and clear the branch registry. | Fold branch work into trunk and advance its generation. |
-| `POST /branches/{key}/commit` on a **rewound** branch | Same. | Fold the historical diff in, popping K journal operands: the trunk moves **back**. |
+| `POST /branches/{key}/commit` on an **untouched rewound** branch | Same. | Pop K journal operands and restore the historical checkpoint. |
+| `POST /branches/{key}/commit` on a **mutated rewound** branch | Same; replacement checkpoint metadata required. | Replace the old suffix and append a rewindable replacement operand. |
 
 Branch rewind is the one operation that both writes an overlay and touches nothing else. It is
 therefore safe to run against a live, busy daemon — including while a mining job is searching. The
@@ -190,9 +193,10 @@ trunk moves only at commit, which is where the mining interlock lives.
 an empty branch from trunk or a clone selected by `clone_from`. For an ordered crypto sequence,
 the caller retains a result and supplies its `branch_key` as the next call's `clone_from`.
 
-Retained branches are ephemeral in the architectural contract. CTAM 0.4.0 does serialize them as
+Retained branches are ephemeral in the architectural contract. CTAM 0.5.0 does serialize them as
 part of a checkpoint, but callers must not treat uncommitted branch work as canonical or durable.
-Commit, reset, or state load clears the registry.
+Commit, reset, or state load clears the registry; explicit DELETE endpoints release abandoned
+branches sooner.
 
 ## 8. Commit folds L1 into L2
 
@@ -248,7 +252,7 @@ Therefore:
 - callers must treat an orphan as dead rather than continue calculating on it; and
 - relevant work must be re-forked and replayed from a valid base.
 
-CTAM 0.4.0 clears the retained branch registry during commit, so sibling branches are normally
+CTAM 0.5.0 clears the retained branch registry during commit, so sibling branches are normally
 dropped immediately. The parent-generation rule is still the architectural invariant that makes
 the transition correct.
 
@@ -315,7 +319,7 @@ The expected discipline is:
 | Mine a winning next block | Retain the winner and commit only after re-checking its trunk parent. |
 | Connect an adopted active-tip block | Replay it from its active parent and commit one checkpointed branch. |
 | Validate against a state the trunk has moved past | Rewind a fresh branch to that checkpoint, calculate on it, discard it. Nothing else in the machine changes. |
-| Adopt a reorganization | Let BNG choose first; then rewind a branch to the common ancestor and pop-commit it, then replay/commit the selected chain oldest-first. |
+| Adopt a reorganization | Let BNG choose first; then either pure-pop to the common ancestor and replay, or commit a mutated rewind branch as a replacement tip. Preserve the checkpoint granularity needed for later one-block disconnects. |
 
 Evaluation is branch work. Trunk movement happens only when BNG adopts state.
 
@@ -324,7 +328,7 @@ Evaluation is branch work. Trunk movement happens only when BNG adopts state.
 | Property | CTAM trunk | CTAM branch |
 |---|---|---|
 | Lookup layer | Shared L2 fallback | Private L1 override |
-| Storage | Dense `2^context_size` bit table | Sparse map of differences |
+| Storage | Dense retained backing plus a live logical size | Sparse map of differences plus a branch logical size |
 | Visibility | Shared by every valid branch | Visible only through that branch |
 | Seed | Shared `prev_ctx_seed` | Local `last_ctx_seed`, then trunk fallback |
 | Mutation during CXOR | None | Overlay, seed, and count change |
@@ -333,7 +337,7 @@ Evaluation is branch work. Trunk movement happens only when BNG adopts state.
 | Clone behavior | Not cloneable | Copies overlay and cursor into an independent sibling |
 | Normal promotion | Receives one committed branch | Explicit commit only |
 | Lifetime | Canonical until commit/recovery changes it | Ephemeral until discarded or committed |
-| BNG identity | Carries committed height/hash checkpoint | No independent BNG checkpoint |
+| BNG identity | Carries committed height/hash checkpoint | Rewind provenance can identify a historical base; replacement identity is supplied only at commit |
 
 ## Related documentation
 

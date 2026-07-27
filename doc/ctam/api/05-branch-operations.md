@@ -33,6 +33,14 @@ Content-Type: application/json
   - Each string is a hex representation of a byte sequence
   - Blocks are XORed in order against the branch's bitspace
   - No size limit per block, but reasonable sizes recommended
+- **expect_height** / **expect_block_hash** (optional, both or neither) — assert the trunk
+  generation this stream was built for; `409` if the trunk has moved. See
+  [Tip preconditions](02-auth-errors.md#tip-preconditions)
+
+An explicitly **orphaned** branch is refused with `409`, because its overlay is a diff against a
+trunk generation that no longer exists. Orphan state is persisted and is not inferred solely
+from numeric `parent`/`trunk_key` equality. The branch is left in place; release it with
+`DELETE /branches/{key}`.
 
 ### Response
 
@@ -76,6 +84,7 @@ Content-Type: application/json
 | Status | Scenario                                            |
 | ------ | --------------------------------------------------- |
 | 404    | Branch does not exist                               |
+| 409    | Branch is explicitly orphaned                        |
 | 422    | Context size mismatch                               |
 | 422    | Invalid hex in stream                               |
 | 422    | Context size >= `usize::BITS` (validation error)   |
@@ -86,6 +95,7 @@ Content-Type: application/json
   "type": "about:blank",
   "title": "Unprocessable Entity",
   "status": 422,
+  "code": "context-size-mismatch",
   "detail": "context_size mismatch: got 16, expected 20"
 }
 ```
@@ -163,11 +173,17 @@ history**, because the trunk mutates without a replayable undo record. Callers t
 retain a rewind runway must always commit ordinary branches with `bng_height` +
 `bng_block_hash`.
 
+If `/status.pending_context_resizes` is nonzero, checkpoint metadata is mandatory: the commit
+must attach those prepared resize transitions to a named child checkpoint. Omitting the body is
+atomically rejected with `409`; it does not clear the pending transitions or journal.
+
 A branch created by [`POST /branches/{key}/rewind`](04-branches.md#post-brancheskeyrewind)
-carries persisted provenance and automatically uses pop mode. Its commit ignores this optional
-checkpoint body, pops the selected journal segment, and restores the target checkpoint and
-`trunk_key` from the oldest popped entry. Pop mode cannot be requested by the caller and is
-blocked while a mining job is running.
+carries persisted provenance. If it is untouched and committed without a body, CTAM performs a
+pure pop. If it has been hashed/CXORed, the body is required and describes the new replacement
+tip. CTAM then pops the replaced suffix and appends a new replacement operand relative to the
+rewind base, so the new tip remains rewindable. A dirty rewind commit without both fields is
+atomically rejected as `409 reorg-metadata-required`. Rewind-aware commits are blocked while a
+mining job is running.
 
 ### Response
 
@@ -202,7 +218,11 @@ blocked while a mining job is running.
 | Status | Scenario                                                        |
 | ------ | --------------------------------------------------------------- |
 | 409    | Branch does not exist                                            |
-| 409    | Branch is orphaned (its parent is no longer the current trunk)    |
+| 409    | Branch is explicitly orphaned                                     |
+| 409    | Dirty rewind branch is missing replacement tip metadata            |
+| 409    | Rewind provenance/history is invalid or unavailable                |
+| 409    | Pending context resizes exist but checkpoint metadata was omitted   |
+| 409    | A mining job is running during a rewind-aware commit               |
 | 422    | Only one of `bng_height` / `bng_block_hash` was supplied          |
 | 422    | `bng_block_hash` is not a 64-character hex string                 |
 
@@ -215,13 +235,13 @@ every failure from the commit path onto `Conflict`.
   "type": "about:blank",
   "title": "Conflict",
   "status": 409,
+  "code": "branch-orphaned",
   "detail": "Branch is orphaned; cannot commit"
 }
 ```
 
 ### Constraints
 
-- **Trunk parent:** Cannot commit a branch whose parent is not the current trunk (it must be directly derived from the trunk)
 - **Orphan branches:** Cannot commit an orphaned branch
 - **Only one trunk:** Only one branch can be the trunk at a time
 
@@ -365,16 +385,17 @@ done
 ### Rollback
 
 Committed blocks are undone by creating an empty branch, calling
-[`POST /branches/{key}/rewind`](04-branches.md#post-brancheskeyrewind), and committing it. The
-first call is non-destructive; the provenance-selected pop-mode commit XORs the collapsed
-operand into the trunk and removes the selected journal entries.
+[`POST /branches/{key}/rewind`](04-branches.md#post-brancheskeyrewind), and committing it
+untouched without metadata. The first call is non-destructive; the inferred pure-pop commit XORs
+the collapsed operand into the trunk and removes the selected journal entries. A mutated rewind
+branch instead requires replacement-tip metadata and creates a rewindable replacement operand.
 
 Two constraints apply:
 
 1. Only commits made **with** `bng_height` + `bng_block_hash` are retained as rewind operands;
    a commit without them clears the rewind stack.
-2. The runway is bounded by `rewind_history_depth` (default 16). Check `rewind_depth` from
-   `GET /admin/state` before attempting a jump; deeper jumps require
+2. The runway is bounded by `rewind_history_depth` (default 16) and backing retention. Check
+   live `rewind_usable_depth` from `GET /status` before attempting a jump; deeper jumps require
    `POST /admin/reset` followed by replay.
 
 ---

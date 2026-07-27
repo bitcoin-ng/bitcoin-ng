@@ -1,6 +1,6 @@
 # Branch Endpoints
 
-Branch endpoints manage the branch lifecycle: listing, creating, querying, and rewinding
+Branch endpoints manage the branch lifecycle: listing, creating, querying, rewinding, and releasing
 individual branches.
 
 ## GET /branches
@@ -24,15 +24,23 @@ GET /branches
       "key": 1,
       "name": "experiment-1",
       "parent_key": 0,
+      "context_size": 27,
       "orphan": false,
-      "cxor_count": 5
+      "cxor_count": 5,
+      "overlay_entries": 4211,
+      "last_ctx_seed": 1670,
+      "rewind": null
     },
     {
       "key": 2,
       "name": null,
       "parent_key": 0,
+      "context_size": 27,
       "orphan": false,
-      "cxor_count": 0
+      "cxor_count": 0,
+      "overlay_entries": 0,
+      "last_ctx_seed": null,
+      "rewind": null
     }
   ]
 }
@@ -44,8 +52,13 @@ GET /branches
   - **key** (integer) — Unique branch identifier
   - **name** (string or null) — Optional human-readable name
   - **parent_key** (integer) — Parent branch key; typically 0 (trunk)
-  - **orphan** (boolean) — Whether branch is orphaned (parent is no longer the trunk)
+  - **context_size** (integer) — Logical address width owned by this branch
+  - **orphan** (boolean) — Explicit persisted orphan lifecycle state
   - **cxor_count** (integer) — Number of CXOR operations performed on this branch
+  - **overlay_entries** (integer) — Number of entries in the sparse trunk-diff overlay
+  - **last_ctx_seed** (integer or null) — Sliding-window seed for the next CXOR call
+  - **rewind** (object or null) — Historical provenance (`tip_*`, `back_to_*`, and
+    `num_of_commits`) when the branch was materialised by rewind
 
 ### Use Cases
 
@@ -72,7 +85,18 @@ Create a new branch.
 POST /branches
 ```
 
-**Note:** This endpoint does not accept a request body. It creates a new branch from the current trunk with no optional parameters.
+**Body (optional):**
+```json
+{
+  "expect_height": 812345,
+  "expect_block_hash": "00000000000000000000abc..."
+}
+```
+
+The body may be omitted entirely — the historical bodyless form still works and is still the
+common case. When present, both fields must be sent together and are checked against the live
+trunk checkpoint, so a branch is never forked from a generation the caller did not intend. See
+[Tip preconditions](02-auth-errors.md#tip-preconditions).
 
 ### Response
 
@@ -92,8 +116,8 @@ POST /branches
 
 - **Parent:** New branch's parent is the current trunk generation (`trunk_key`)
 - **Orphan status:** Initially `false` (parent is trunk)
-- **Name:** Always `null`; this endpoint takes no body. Use `POST /branches/{key}/clone` or the
-  crypto endpoints' `branch_name` to get a named branch
+- **Name:** Always `null`; the optional body carries only tip preconditions. Use
+  `POST /branches/{key}/clone` or the crypto endpoints' `branch_name` to get a named branch
 - **State:** An **empty overlay**, not a copy of the trunk. A branch stores only the bits that
   differ from the trunk; reads fall through to the trunk. This is why creating a branch is
   cheap regardless of `context_size`
@@ -142,7 +166,10 @@ GET /branches/{key}
   "name": "experiment-1",
   "parent_key": 0,
   "orphan": false,
-  "cxor_count": 5
+  "cxor_count": 5,
+  "overlay_entries": 4211,
+  "last_ctx_seed": 1670,
+  "rewind": null
 }
 ```
 
@@ -177,6 +204,88 @@ Same as in `GET /branches` response, but for a single branch.
 
 ```bash
 curl http://127.0.0.1:8080/branches/1
+```
+
+---
+
+## DELETE /branches/{key}
+
+Release a branch. The trunk, the rewind journal, and every other branch are untouched.
+
+### Request
+
+```http
+DELETE /branches/{key}
+```
+
+No request body.
+
+### Response
+
+```json
+{
+  "status": "deleted",
+  "branch_key": 1
+}
+```
+
+### Error Cases
+
+| Status | Scenario              |
+| ------ | --------------------- |
+| 404    | Branch does not exist |
+
+### Behavior
+
+- **In-memory only.** Like `POST /branches`, branch release is not checkpointed on its own; the
+  disk copy catches up at the next commit, resize, or `POST /admin/state/save`.
+- **A running mining job cannot be disturbed.** The job's base branch is owned by its worker task
+  and is absent from the branch map for the job's duration, so it is not reachable here — a
+  `DELETE` against its key answers `404` until the job finishes.
+
+### Use Cases
+
+- Discard a verification branch that is deliberately never committed — the stateful verifier
+  forks, rewinds, hashes, and must then let go. Without this, branches left the map only via the
+  wholesale clear on commit, so a run of header checks grew it without bound.
+- Drop the intermediate branches of an ordered replay run once the last `branch_key` has been
+  chained into the next `clone_from`.
+
+### Example
+
+```bash
+curl -X DELETE http://127.0.0.1:8080/branches/1
+```
+
+---
+
+## DELETE /branches
+
+Release every live branch at once.
+
+### Request
+
+```http
+DELETE /branches
+```
+
+No request body.
+
+### Response
+
+```json
+{
+  "status": "deleted",
+  "deleted": 4
+}
+```
+
+`deleted` is how many branches were dropped; releasing an empty map is not an error.
+
+### Example
+
+```bash
+curl -X DELETE http://127.0.0.1:8080/branches
 ```
 
 ---
@@ -228,7 +337,8 @@ Content-Type: application/json
 - **State:** The overlay, `cxor_count`, and sliding-window seed (`last_ctx_seed`) are all copied
   verbatim from the source
 - **Rewind provenance:** Also copied. A clone of a rewound branch therefore still selects
-  pop-mode automatically if committed
+  rewind-aware commit semantics
+- **Orphan state:** The explicit `orphan` lifecycle flag is copied verbatim
 - **CXOR count:** **Inherited**, not reset — a clone of a branch with `cxor_count: 5` also
   reports `5`
 - **Name:** Overridden when `name` is supplied; otherwise the source's name is kept
@@ -281,15 +391,18 @@ Content-Type: application/json
 {
   "tip_height": 103,
   "tip_block_hash": "0000000000000000000000000000000000000000000000000000000000000103",
+  "tip_context_size": 28,
   "back_to_height": 100,
   "back_to_block_hash": "0000000000000000000000000000000000000000000000000000000000000100",
+  "back_to_context_size": 27,
   "num_of_commits": 3
 }
 ```
 
 `num_of_commits` is optional; when present it must equal
-`tip_height - back_to_height`. Both hashes must be 64-character hex and the `tip_*` pair must
-match the live BNG checkpoint.
+`tip_height - back_to_height`. Both context-size assertions are required and must match the
+sizes reconstructed from pending transitions and the journal. Both hashes must be 64-character
+hex and the `tip_*` pair must match the live BNG checkpoint.
 
 ### Response
 
@@ -304,20 +417,45 @@ match the live BNG checkpoint.
   "num_of_commits": 3,
   "overlay_entries": 4211,
   "ctx_seed": 1670,
+  "context_size": 27,
   "rewind_depth": 16
 }
 ```
 
 `overlay_entries` is the size of the collapsed historical diff. `rewind_depth` is unchanged by
-the call. Other branches, the trunk, and the retained journal are also unchanged.
+the call. `context_size` is derived from the validated journal and becomes the branch's logical
+size. Other branches, the trunk, and the retained journal are also unchanged.
+
+### Mixed-size rewind example
+
+Suppose checkpoint 103 used context size 27, CTAM resized to 28, and checkpoint 104 consumed that
+resize. The live trunk is size 28, but the request asserts the sizes of both named checkpoints:
+
+```bash
+curl -X POST http://127.0.0.1:8080/branches/12/rewind \
+  -H "Content-Type: application/json" \
+  -d '{
+    "tip_height": 104,
+    "tip_block_hash": "0000000000000000000000000000000000000000000000000000000000000104",
+    "tip_context_size": 28,
+    "back_to_height": 103,
+    "back_to_block_hash": "0000000000000000000000000000000000000000000000000000000000000103",
+    "back_to_context_size": 27
+  }'
+```
+
+The returned branch has `context_size: 27`. Subsequent branch CXOR, CTA-SHA256, or mining calls
+must therefore send `context_size_difficulty: 27` (or `context_size: 27` for branch CXOR), even
+while the live trunk remains size 28. An untouched commit of that branch promotes the size-27
+parent checkpoint and consumes the selected journal suffix.
 
 ### Validation and errors
 
 | Status | Scenario |
 | ------ | -------- |
 | 404 | Branch does not exist, or retained history is unavailable/too shallow |
-| 409 | Branch is orphaned or non-empty; live tip/retained lineage/context size conflicts |
-| 422 | Invalid height, hash, or `num_of_commits` |
+| 409 | Branch is orphaned or non-empty; live tip/retained lineage/context-size assertion conflicts |
+| 422 | Missing/invalid height, hash, context-size field, or `num_of_commits` |
 
 The target branch must be live and empty (`states` empty and `cxor_count == 0`). The retained
 segment is checked by `(height, block_hash)`, not `trunk_key`, before the overlay is allocated.
@@ -326,11 +464,17 @@ No mining interlock is needed because this call does not mutate the trunk.
 ### Committing a rewound branch
 
 Rewind provenance is stored on the branch and survives clone and persistence. A later
-`POST /branches/{key}/commit` automatically uses pop mode: it applies the overlay, pops exactly
-`num_of_commits` journal entries, and restores `trunk_key` plus checkpoint metadata from the
-oldest popped entry. The commit request cannot opt an ordinary branch into pop mode, and any
-checkpoint body is ignored for a pop-mode commit. Pop-mode commit is rejected with `409` while
-a mining job is running.
+`POST /branches/{key}/commit` distinguishes two well-defined cases:
+
+- An untouched rewind branch committed without metadata is a pure pop: it applies the historical
+  overlay, pops exactly `num_of_commits` entries, and restores the rewind base checkpoint.
+- A rewind branch that has been hashed/CXORed is a reorg. Its request must supply
+  `bng_height` and `bng_block_hash` for the replacement tip. CTAM pops the replaced suffix,
+  composes that suffix with the dirty overlay, and appends a replacement operand relative to
+  the rewind base. The replacement can therefore itself be rewound later.
+
+A dirty rewind commit without replacement metadata is atomically rejected with `409
+reorg-metadata-required`. Both rewind-aware commit modes are rejected while mining is running.
 
 The former `POST /admin/trunk/rewind` route has been retired. To move the live trunk, create an
 empty branch, rewind it, then commit it.
@@ -405,5 +549,5 @@ curl -s http://127.0.0.1:8080/branches | jq '.branches | sort_by(.key)'
 - [Branch Operations](05-branch-operations.md) — CXOR and commit operations
 - [Crypto](06-crypto.md) — CTA-SHA256 with branch management
 - [Data Models](08-data-models.md) — Complete DTO schemas
-- [State algebra](../state-algebra.md) — Rewind algebra, lineage, and pop-mode semantics
+- [State algebra](../state-algebra.md) — Rewind algebra, lineage, and rewind-aware commit semantics
 - [OUC-001](../orchestration/OUC-001-branch-rewinding/README.md) — The orchestration that uses branch rewind

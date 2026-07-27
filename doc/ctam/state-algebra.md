@@ -5,8 +5,9 @@ Why the operations BNG orchestrates are sound, and what they cost. This page is 
 reconciliation, disconnect, or reorg handling — every one of those leans on a property stated
 here, and each is easy to get backwards from the endpoint names alone.
 
-Everything below is a property of the CTAM 0.4.0 daemon, condensed from its design notes
-(`doc/CXOR.md`, `doc/SLIDING_CTX.md`, `doc/REWIND_BRANCH.md` in the CTAM tree). The daemon is
+Everything below is a property of the CTAM 0.5.0 daemon, condensed from its code and design notes
+(`doc/CXOR.md`, `doc/SLIDING_CTX.md`, `doc/REWIND_BRANCH.md`, and CTAM-0005 in the CTAM tree).
+The daemon is
 authoritative; this page exists so a BNG developer does not have to re-derive it.
 
 ## 1. CXOR: what one calculation actually does
@@ -72,7 +73,8 @@ To present the state at `N-K` while the live trunk stays at `N`:
 D_K = e(B_N) XOR e(B_(N-1)) XOR ... XOR e(B_(N-K+1))
 ```
 
-`D_K` is the **symmetric difference** of the K most recent operand key sets, *not* their union.
+Within one logical context size, `D_K` is the **symmetric difference** of the K most recent
+operand key sets, *not* their union.
 An address written by two blocks was flipped twice, so undoing both means flipping it zero times;
 a union leaves exactly those addresses inverted and corrupts the view silently. This trap is
 worth knowing even though the daemon does the fold, because it is the first thing to suspect if a
@@ -86,6 +88,11 @@ Cloning a journal entry therefore yields a branch that is **inert**: an exact vi
 trunk, not the historical one. The undo record is only usable with each value **negated**
 (`T_(j-1)[k] = NOT T_j[k]`). Anything on the BNG side that tries to reconstruct history by
 cloning is wrong in a way that produces plausible output.
+
+Across a context-size transition CTAM also reverses the journaled resize operations, in newest-
+to-oldest order, restoring retained backing before changing the logical size. The request's
+`tip_context_size` and `back_to_context_size` are fail-closed assertions against that derived
+history; the caller does not choose the resulting size.
 
 **The seed comes from the oldest folded entry.** The rewound branch's `last_ctx_seed` is set to
 the `prev_ctx_seed` recorded by the oldest entry in the folded segment — the seed as it stood at
@@ -110,25 +117,31 @@ entries. At production context sizes with megabyte payloads, `\|D_K\|` can reach
 entries, and each costs ~60 bytes in the daemon's current representation. A deep rewind is not
 free; `overlay_entries` is the number to watch.
 
-## 5. Rewind + commit == the retired trunk rewind
+## 5. Rewind-aware commit
 
 ```text
-trunk_rewind(K)  ==  branch_rewind(K) + pop-mode commit
+trunk_rewind(K)  ==  branch_rewind(K) + untouched pure-pop commit
 ```
 
 The bits work out because commit flips the trunk at exactly `keys(R) = D_K`, giving
 `T_N XOR D_K = T_(N-K)`. The seed works out because `R.last_ctx_seed` is already the target
 checkpoint's seed and commit propagates it unchanged.
 
-**Pop mode is selected by provenance, never by the caller.** A branch produced by rewind carries
-that provenance (it survives clone and persistence, and is revalidated against the live journal
-immediately before commit). Its commit pops the K journal entries instead of pushing one, and
-restores `trunk_key` and the checkpoint from the oldest popped entry rather than from the request
-body — any checkpoint fields sent with a pop-mode commit are ignored. The gate matters: a
-pop-mode commit of an *ordinary* branch would discard K real operands unrecoverably.
+**Pure pop is selected by provenance plus an untouched branch.** A branch produced by rewind
+carries provenance that survives clone and persistence and is revalidated against the live
+journal immediately before commit. When it is still untouched and the commit has no checkpoint
+metadata, CTAM pops the K journal entries and restores the target checkpoint, logical size, seed,
+and trunk key.
+
+**A dirty rewind branch is a replacement reorg.** If hashing or CXOR mutates the branch, the
+commit must supply the replacement tip's `bng_height` and `bng_block_hash`. CTAM removes the old
+suffix, composes its folded operand with the dirty branch overlay, and appends a new operand
+relative to the rewind base. The replacement tip therefore remains rewindable. Omitting metadata
+is atomically rejected as `409 reorg-metadata-required`; dirty work is never silently committed
+as a pure pop.
 
 **The mining interlock moved, it did not disappear.** Trunk rewind refused while a mining job
-ran. Branch rewind needs no interlock; the **pop-mode commit** carries it instead, and returns
+ran. Branch rewind needs no interlock; the **rewind-aware commit** carries it instead, and returns
 `409` while a job is running. Orchestrations that used to check for a running job before rewinding
 must now check before committing.
 
@@ -151,15 +164,20 @@ The journal retains at most `rewind_history_depth` operands (default 16), and:
 - **only commits carrying `bng_height` + `bng_block_hash` are retained.** A commit without
   checkpoint metadata **clears the whole stack**, because the trunk moved with no replayable undo
   record. BNG must never use the metadata-free commit form.
-- **every folded entry must carry the same `context_size` as the live trunk**, or the rewind is
-  rejected with `409`. A resize therefore truncates the recovery runway at the epoch boundary —
-  loudly, not silently. See [OUC-005](orchestration/OUC-005-context-resize-and-stale-work/README.md).
+- **context-size changes are part of the retained transition.** Resize creates persisted pending
+  transition data, the next checkpointed commit consumes it, and rewind restores the historical
+  logical size and any overwritten backing. A resize does not normally shorten the runway.
+- **backing retention is bounded.** If history would pin backing more than
+  `max_backing_drift_bits` above the live logical size, CTAM explicitly evicts the entries that
+  need it. `/status.rewind_usable_depth` is therefore the planning value; raw `rewind_depth`
+  alone is not a promise that every entry is traversable.
 - one commit consumes one slot regardless of how many blocks it represents; a fast-forward run
   that commits once can only be rewound to *before* the run.
 
-Past the runway, the only recovery is `POST /admin/reset` plus ordered replay
+Past the usable runway, the only recovery is `POST /admin/reset` plus ordered replay
 ([OUC-003](orchestration/OUC-003-restart-reconciliation/README.md)). Read `rewind_depth` from
-`GET /admin/state` before planning a jump.
+`GET /admin/state` for the persisted count, but plan a live jump with
+`GET /status.rewind_usable_depth` and its oldest checkpoint fields.
 
 ## 8. A rewound branch cannot outlive its trunk generation
 
@@ -173,6 +191,6 @@ destroyed by an unrelated commit exactly like any other branch
 
 - [`ctam-branches-vs-trunk.md`](ctam-branches-vs-trunk.md) — the two-layer lookup model
 - [`api/04-branches.md`](api/04-branches.md) — `POST /branches/{key}/rewind` reference
-- [`api/05-branch-operations.md`](api/05-branch-operations.md) — commit and pop-mode commit
+- [`api/05-branch-operations.md`](api/05-branch-operations.md) — ordinary and rewind-aware commit
 - [`orchestration/OUC-001-branch-rewinding/README.md`](orchestration/OUC-001-branch-rewinding/README.md)
   — the orchestration built on this

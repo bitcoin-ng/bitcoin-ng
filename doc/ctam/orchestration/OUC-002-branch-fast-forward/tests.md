@@ -13,8 +13,8 @@ treated as coverage.
 
 ## Not yet covered anywhere
 
-- [ ] A run that crosses an epoch boundary (context-size change) on a single branch — the
-      question raised in [`README.md`](README.md) § ii. Until this exists, segmenting-vs-not is
-      undecidable from tests.
+- [ ] A run reaches an epoch boundary, commits the constant-size segment, applies the resize,
+      and resumes on a new branch at the new size. Also assert that trying to continue the old
+      branch with the new difficulty fails `422`.
 - [ ] Interrupted fast-forward: kill the node mid-run and assert the trunk is unmoved rather than
       partially advanced (§ iii).

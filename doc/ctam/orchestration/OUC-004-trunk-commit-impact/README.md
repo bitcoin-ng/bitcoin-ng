@@ -9,17 +9,17 @@ This use case exists to state how far that blast radius reaches, because it is e
 underestimate from the caller's side: the syntax is a single `POST /branches/{key}/commit` on one
 branch key, and it looks local.
 
-## Two commits, one blast radius
+## Three commit outcomes, one blast radius
 
-CTAM 0.4.0 has a second commit shape — **pop mode**, taken automatically by a branch produced by
-`POST /branches/{key}/rewind` — which moves the trunk *backwards* and pops K journal operands
-instead of pushing one. Everything on this page applies to it unchanged: it clears the whole
-registry the same way, for the same reason. Rewinding is safe; committing a rewind is a trunk
-move like any other.
+CTAM 0.5.0 has two rewind-aware commit shapes in addition to ordinary forward commit:
 
-The one difference worth knowing: a pop-mode commit is **rejected with `409` while a mining job
-is running**, where an ordinary commit is not. The interlock that used to sit on
-`POST /admin/trunk/rewind` moved here when that route was retired.
+- an untouched rewind branch committed without metadata performs a pure pop;
+- a mutated rewind branch committed with replacement height/hash removes the old suffix and
+  appends a rewindable replacement operand.
+
+Everything on this page applies to all three outcomes: each changes the trunk and clears the
+registry. Both rewind-aware forms are rejected with `409 mining-job-running`; ordinary commit is
+not.
 
 ## What commit does
 
@@ -66,11 +66,14 @@ managing garbage.
 | [OUC-001](../OUC-001-branch-rewinding/README.md) — rewinding | Any validation branch in flight is destroyed and the work must be redone against the new generation. A rewind branch at `[p-k]` goes with it, and `k` shifts by one. Validation racing a commit is the normal case, not an edge case — which is why the rewind request asserts `tip_*` and gets a clean `409` instead of a silently wrong depth. |
 | [OUC-002](../OUC-002-branch-fast-forward/README.md) — fast-forward | Step 5 is exactly what forces today's branch→commit→branch loop: after each commit there is no branch left to keep hashing on. Step 4 also means each intermediate commit spends one of the 16 rewind-operand slots. |
 | OUC-003 — restart reconciliation | Commits are what *create* the rewind operands recovery depends on. A commit without `bng_height` + `bng_block_hash` clears the rewind stack outright, downgrading the next restart from a bounded rewind to `AdminReset` + full replay. |
-| OUC-005 — resize and stale work | Two independent invalidation axes that look alike from the caller's side: commit invalidates by *generation*, resize invalidates by *context size*. Both take the machine write lock, so neither overlaps anything else. |
+| OUC-005 — resize and mixed-size history | Commit invalidates by generation. Resize no longer invalidates an existing branch: CTAM 0.5.0 preserves its branch-owned logical size and effective view. Both still take the machine write lock. |
 
 ## What remains genuinely open
 
-Accepting that the branch should die does not settle **how its owner finds out**.
+Accepting that the branch should die does not fully settle **how its owner finds out**. CTAM
+0.5.0 adds paired `expect_height` / `expect_block_hash` preconditions to branch creation and
+hashing paths and stable problem `code` fields, so races are fail-closed when clients use them.
+The BNG client does not send these fields yet.
 
 i.   **Mining is the case that hurts.** `POST /mining` starts an asynchronous job and CTAM owns
      the candidate branch for its lifetime. An ordinary block-connect commit on another code path
@@ -86,7 +89,7 @@ i.   **Mining is the case that hurts.** `POST /mining` starts an asynchronous jo
 ii.  **Whether anything should ever be protected from a commit.** The rewind branch of
      [OUC-001](../OUC-001-branch-rewinding/README.md) is the only candidate worth arguing about,
      since it is created deliberately detached. The argument against is the same as above, and
-     CTAM 0.4.0's implementation makes it concrete: a rewound branch's overlay is a set of literal
+     CTAM 0.5.0's implementation makes it concrete: a rewound branch's overlay is a set of literal
      *negations of the live trunk's bits*, so it is meaningless against any other generation —
      more tightly coupled to the trunk it was built from than an ordinary branch, not less.
      Recorded here as considered and rejected, so it does not get re-proposed.
@@ -95,10 +98,10 @@ ii.  **Whether anything should ever be protected from a commit.** The rewind bra
      three calls and no CXOR, and the journal was never consumed, so the operand is still there
      to fold again.
 
-iii. **Whether callers can ever avoid the race.** Every use case has to answer "what if a commit
-     lands while I am mid-sequence", and today the answer is always "start over". Whether that is
-     acceptable at mainnet rates, or whether BNG needs to serialise commits against in-flight
-     work at the orchestration layer, is unmeasured.
+iii. **Whether preconditions are sufficient.** They catch a stale tip at each participating
+     request boundary but do not make a multi-call sequence atomic. Every use case still has to
+     answer "what if a commit lands after this call", normally by releasing/rebuilding work.
+     Whether BNG also serializes longer sequences is unmeasured.
 
 ## See also
 

@@ -28,7 +28,7 @@ Comprehensive machine status.
 
 ```json
 {
-  "ctam_version": "0.4.0",
+  "ctam_version": "0.5.0",
   "status": "running",
   "context_size": 27,
   "trunk_key": 0,
@@ -47,7 +47,7 @@ Comprehensive machine status.
 
 | Field                      | Type    | Description                                      |
 | -------------------------- | ------- | ------------------------------------------------ |
-| ctam_version               | string  | CTAM version (e.g., "0.4.0")                     |
+| ctam_version               | string  | CTAM version (e.g., "0.5.0")                     |
 | status                     | string  | Machine status; always "running"                 |
 | context_size               | integer | Current context size exponent                    |
 | trunk_key                  | integer | Unique identifier for the trunk                  |
@@ -116,8 +116,10 @@ Request body for `POST /branches/{key}/rewind`.
 {
   "tip_height": 103,
   "tip_block_hash": "0000...0103",
+  "tip_context_size": 28,
   "back_to_height": 100,
   "back_to_block_hash": "0000...0100",
+  "back_to_context_size": 27,
   "num_of_commits": 3
 }
 ```
@@ -126,9 +128,16 @@ Request body for `POST /branches/{key}/rewind`.
 | ------------------ | ------------ | -------------------------------------------------------------------- |
 | tip_height         | integer      | Caller's view of the live tip; must equal the live checkpoint         |
 | tip_block_hash     | string       | Caller's view of the live tip hash; 64-char hex                       |
+| tip_context_size   | integer      | Logical size of the checkpoint named by the tip fields                |
 | back_to_height     | integer      | Target height; must be `< tip_height`                                 |
 | back_to_block_hash | string       | Target hash; 64-char hex                                              |
+| back_to_context_size | integer    | Required journal-derived logical size of the target                   |
 | num_of_commits     | integer\|null | Optional cross-check; when set must equal `tip_height - back_to_height` |
+
+Both context-size fields are required. They are fail-closed caller assertions: CTAM derives the
+tip and target sizes from pending resize transitions plus the retained journal, compares them
+with the request, and returns `409 rewind-history-mismatch` without changing the branch if either
+assertion differs.
 
 ---
 
@@ -145,6 +154,7 @@ Request body for `POST /branches/{key}/rewind`.
   "num_of_commits": 3,
   "overlay_entries": 4211,
   "ctx_seed": 1670,
+  "context_size": 27,
   "rewind_depth": 5
 }
 ```
@@ -160,7 +170,12 @@ Request body for `POST /branches/{key}/rewind`.
 | num_of_commits     | integer | Folded journal depth (`tip_height - back_to_height`)           |
 | overlay_entries    | integer | Entries in the collapsed symmetric-difference overlay         |
 | ctx_seed           | integer | Sliding-window seed at the historical checkpoint              |
+| context_size       | integer | Journal-derived logical size at the historical checkpoint     |
 | rewind_depth       | integer | Operands retained; unchanged by branch rewind                 |
+
+The returned `context_size` is authoritative for subsequent branch-backed hashing and mining.
+It may differ from `/status.context_size` when the branch represents a checkpoint across a resize
+boundary.
 
 ---
 
@@ -173,7 +188,7 @@ bitspace body is never decoded.
 {
   "present": true,
   "state_path": "/var/lib/ctam/state.bin",
-  "format_version": 4,
+  "format_version": 5,
   "generation": 12,
   "context_size": 27,
   "trunk_key": 8123456789,
@@ -192,7 +207,7 @@ bitspace body is never decoded.
 | --------------------- | ------------ | ------------------------------------------------------- |
 | present               | boolean      | `false` on first boot; detail fields are then `null`     |
 | state_path            | string       | Configured `--state-path`                                |
-| format_version        | integer|null | On-disk format; 4 current, 0–3 legacy (still load)       |
+| format_version        | integer|null | On-disk format; 5 current, 0–4 legacy (still load)       |
 | generation            | integer|null | Monotonic counter shared by all three state files        |
 | context_size          | integer|null | Persisted context size exponent                          |
 | trunk_key             | integer|null | Persisted trunk generation key                           |
@@ -312,7 +327,9 @@ Response after context resize operation.
 ```json
 {
   "old": 27,
-  "new": 28
+  "new": 28,
+  "old_backing_context_size": 27,
+  "new_backing_context_size": 28
 }
 ```
 
@@ -320,6 +337,8 @@ Response after context resize operation.
 | ----- | ------- | -------------------------------- |
 | old   | integer | Previous context size exponent   |
 | new   | integer | New context size exponent        |
+| old_backing_context_size | integer | Previous retained backing exponent |
+| new_backing_context_size | integer | New retained backing exponent |
 
 ---
 
@@ -335,17 +354,23 @@ Information about a single branch.
   "name": "experiment-1",
   "parent_key": 0,
   "orphan": false,
-  "cxor_count": 5
+  "cxor_count": 5,
+  "overlay_entries": 4211,
+  "last_ctx_seed": 1670,
+  "rewind": null
 }
 ```
 
-| Field       | Type    | Description                                            |
-| ----------- | ------- | ------------------------------------------------------ |
-| key         | integer | Unique branch identifier                               |
-| name        | string  | Optional human-readable name (null if not set)         |
-| parent_key  | integer | Parent branch key (typically 0 for trunk children)     |
-| orphan      | boolean | Whether branch is orphaned (parent != current trunk)   |
-| cxor_count  | integer | Number of CXOR operations performed on this branch     |
+| Field           | Type         | Description                                             |
+| --------------- | ------------ | ------------------------------------------------------- |
+| key             | integer      | Unique branch identifier                                |
+| name            | string       | Optional human-readable name (null if not set)          |
+| parent_key      | integer      | Parent trunk generation key                             |
+| orphan          | boolean      | Explicit persisted orphan lifecycle state               |
+| cxor_count      | integer      | Number of CXOR operations performed on this branch      |
+| overlay_entries | integer      | Number of sparse trunk-diff entries                     |
+| last_ctx_seed   | integer|null | Sliding-window seed for the next operation              |
+| rewind          | object|null  | Persisted rewind provenance, or null                    |
 
 ---
 
@@ -481,9 +506,10 @@ Optional request body for `POST /branches/{key}/commit`.
 rejected with `422`. The whole body may be omitted, which commits without checkpoint metadata —
 and that **clears the retained rewind history**.
 
-For a branch carrying rewind provenance, commit automatically uses pop mode instead: checkpoint
-fields in this body are ignored, the selected journal entries are popped, and the checkpoint is
-restored from the oldest popped entry. Callers cannot select pop mode explicitly.
+For an untouched branch carrying rewind provenance, omitting the body selects a pure pop. For a
+mutated rewind branch, these fields are required and describe the replacement tip. The replaced
+suffix is popped and a replacement operand relative to the rewind base is appended. Omitting
+metadata for that reorg is `409 reorg-metadata-required`.
 
 ---
 
@@ -525,7 +551,7 @@ Request for CTA-SHA256 hashing with optional context injection.
 | ---------------------------------- | ------- | ------------------------------------------------ |
 | payload_hex                        | string  | Hex-encoded unpadded payload bytes; required     |
 | initial_state_hex                  | string  | Custom 32-byte initial state (64 hex chars); optional |
-| context_size_difficulty             | integer | Expected live CTAM context size; required        |
+| context_size_difficulty             | integer | Expected selected-branch context size; required  |
 | injection_rounds_difficulty         | integer | Injection rounds count (0-64); default 4         |
 | clone_from                         | integer | Clone source branch key; optional                |
 | keep_branch                        | boolean | Keep branch after hashing; default false         |
@@ -534,7 +560,8 @@ Request for CTA-SHA256 hashing with optional context injection.
 **Validation:**
 - `payload_hex` must be valid hex; CTAM pads and splits it internally
 - `initial_state_hex` must be valid hex, exactly 32 bytes (if provided)
-- `context_size_difficulty` must equal the live machine context size
+- `context_size_difficulty` must equal `clone_from`'s branch size, or the live machine size when
+  `clone_from` is absent
 - `injection_rounds_difficulty` integer between 0 and 64
 - `clone_from` must be a valid branch key (if provided)
 
@@ -594,7 +621,7 @@ Request body for `POST /mining` and the legacy `POST /crypto/mine_csha256`.
 | nonce_end                          | integer | Last nonce in the inclusive search range         |
 | initial_state_hex                  | string  | Optional 32-byte initial SHA-256 state           |
 | energy_difficulty             | integer | Bitcoin compact target for digest comparison |
-| context_size_difficulty            | integer | Expected live CTAM context size; required        |
+| context_size_difficulty            | integer | Expected selected-branch context size; required  |
 | injection_rounds_difficulty        | integer | Effective CTA-SHA256 injection rounds; optional  |
 | clone_from                         | integer | Clone source branch key; optional                |
 | keep_branch                        | boolean | Keep winning branch when a nonce is found        |
@@ -605,7 +632,8 @@ Request body for `POST /mining` and the legacy `POST /crypto/mine_csha256`.
 - `nonce_offset` must allow 4 bytes to be written inside `payload_hex`
 - `nonce_start` must be less than or equal to `nonce_end`
 - `energy_difficulty` must encode a valid positive 256-bit target
-- `context_size_difficulty` must equal the live machine context size
+- `context_size_difficulty` must equal `clone_from`'s branch size, or the live machine size when
+  `clone_from` is absent
 
 ---
 
@@ -801,7 +829,7 @@ RFC 7807 problem details error response.
   - Can be any UTF-8 string
   - Null if not set
 
-- **Version**: Semantic version (e.g., "0.4.0")
+- **Version**: Semantic version (e.g., "0.5.0")
 
 ### Boolean Types
 

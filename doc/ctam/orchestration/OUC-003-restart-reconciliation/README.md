@@ -30,8 +30,9 @@ c. If that path is not available — the gap exceeds retained rewind history, or
    ancestor is genesis — fall through to `POST /admin/reset` plus a full header replay from
    genesis.
 
-As of CTAM 0.4.0, "rewind to it" is three calls rather than one: create an empty branch, rewind
-that branch to the target checkpoint, commit it (pop mode is automatic). The trunk result is
+Since CTAM 0.4.0, "rewind to it" is three calls rather than one: create an empty branch, rewind
+that branch to the target checkpoint, commit it untouched without metadata (pure pop is
+automatic). The trunk result is
 identical to the retired `POST /admin/trunk/rewind`, seed included. Two things change for this use
 case. The failure is now **diagnosable before it is destructive** — the rewind either produces a
 branch or refuses, and nothing has moved either way, so an over-deep jump can be detected without
@@ -81,13 +82,18 @@ Three things follow, all already decided:
   brand-new node bootstrapping straight from a snapshot, with no prior CTAM state, hits the
   reset+replay fallback — a one-time bootstrap cost, not a recurring one.
 
-## Status: largely built
+## Status: orchestration built, REST rewind port still required
 
-Unlike the other use cases here, this one is implemented.
+Unlike the other use cases here, the high-level reconciler is implemented.
 [`EnsureCtamAlignedTo()`](../../../../src/node/ctam_sync.cpp) does the whole diagnose-and-act
 sequence — `LastCommonAncestor`, bounded rewind, `ReplayAndCommitRun`, with reset+replay as the
 catch — and [`init.cpp:2006`](../../../../src/init.cpp) calls it at startup, out of `cs_main`,
 after the block index loads and before mining or inbound blocks are accepted.
+
+Its rewind call is not yet usable against CTAM 0.5.0: `CtamRestClient::Rewind()` still targets
+the retired `/admin/trunk/rewind` route and has neither the branch-rewind sequence nor the
+required tip/target context-size assertions. Until that client port lands, the reset+replay
+fallback is the only working recovery path when CTAM is ahead or divergent.
 
 The pruned-node hazard the design record warned about (test-side sync reading via `ReadBlock`) is
 also resolved: `TestChain100Setup::SyncCtamToActiveChain` now delegates to the same function.
@@ -107,15 +113,12 @@ iii. **Pre-baked CTAM state alongside a UTXO snapshot.** `POST /admin/state/save
      make the unlucky bootstrap case cheap — ship a CTAM state dir with the snapshot instead of
      replaying headers from genesis. Future work, not needed for correctness.
 
-iv.  **Rewind across a context-size change — answered, and the answer costs runway.** CTAM 0.4.0
-     validates that *every* folded journal entry carries the same `context_size` as the live
-     trunk, and refuses the whole rewind with `409` otherwise. So operands do **not** survive an
-     epoch boundary: crossing one truncates the recovery runway to the blocks since the resize,
-     and reconciliation past it degrades to reset + replay. That is at least loud rather than
-     silent, but it means the effective rewind depth is `min(rewind_depth, blocks since the last
-     resize)` — worth reading that way whenever a long rewind is being planned. The remaining
-     question is scheduling, not semantics: see
-     [OUC-005](../OUC-005-context-resize-and-stale-work/README.md).
+iv.  **Mixed-size rewind is resolved by CTAM 0.5.0.** Resize transitions are persisted, consumed
+     by the next checkpointed commit, and reversed while folding a rewind. Reconciliation can
+     cross grow, shrink, and alternating size changes as one continuous runway. Plan against
+     `/status.rewind_usable_depth` and assert the expected context size at both named
+     checkpoints. The runway can still shorten when bounded backing retention evicts old entries;
+     that is ordinary history exhaustion and falls back to reset + replay.
 
 ## See also
 

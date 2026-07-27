@@ -18,21 +18,21 @@ flow: "" {
   bng: BNG { class: bng }
   ctam: CTAM { class: ctam }
 
-  bng -> ctam: "GET /admin/state"
-  ctam -> bng: "{ rewind_depth, ... }"
+  bng -> ctam: "GET /status"
+  ctam -> bng: "{ labelled tip, rewind_usable_depth, ... }"
   bng."is the gap k within the runway?\nif not, this becomes reset + replay" { class: data }
 
   bng -> ctam: "POST /branches"
   ctam -> bng: "-> branch R (empty)"
 
-  bng -> ctam: "POST /branches/R/rewind\ntip_* = what BNG believes is live\nback_to_* = the header's parent"
+  bng -> ctam: "POST /branches/R/rewind\ntip_* = BNG-derived height/hash/context size\nback_to_* = parent height/hash/context size"
   ctam -> bng: "{ overlay_entries, ... }"
   ctam."the fold lands in R's overlay:\ntrunk untouched, journal not consumed" { class: data }
 
   bng -> ctam: "POST /crypto/cta_sha256\nclone_from: R, keep_branch: false"
   ctam -> bng: "{ digest_hex }"
 
-  bng."discard R — or leave it;\nthe next commit clears it anyway" { class: data }
+  bng -> ctam: "DELETE /branches/R"
 }
 
-n: "Same shape as Flow 1, one prefix. This is where the trunk being in the wrong place stops being fatal.\nToday: not implemented — the daemon primitives exist as of CTAM 0.4.0, but no BNG caller uses them (OUC-001)." { class: note }
+n: "Same shape as Flow 1, one prefix. This is where the trunk being in the wrong place stops being fatal.\nToday: not implemented — the daemon primitives are complete in CTAM 0.5.0, but no BNG caller uses them (OUC-001)." { class: note }

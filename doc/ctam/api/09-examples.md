@@ -42,7 +42,7 @@ curl http://127.0.0.1:8080/status | jq .
 Output:
 ```json
 {
-  "ctam_version": "0.4.0",
+  "ctam_version": "0.5.0",
   "status": "running",
   "context_size": 27,
   "trunk_key": 0,
@@ -461,8 +461,9 @@ for H in 1:$HASH_1 2:$HASH_2; do
     -d "{\"bng_height\": $HEIGHT, \"bng_block_hash\": \"$HASH\"}" | jq -r .status
 done
 
-# How far back can we go?
-curl -s http://127.0.0.1:8080/admin/state | jq '{checkpoint_height, rewind_depth}'
+# How far back can the live machine go?
+curl -s http://127.0.0.1:8080/status |
+  jq '{bng_height, rewind_depth, rewind_usable_depth, rewind_oldest_height}'
 
 # Materialise height 1 without touching the live trunk.
 REWIND_BRANCH=$(curl -s -X POST http://127.0.0.1:8080/branches | jq .new_branch_key)
@@ -471,25 +472,27 @@ curl -s -X POST http://127.0.0.1:8080/branches/$REWIND_BRANCH/rewind \
   -d "{
     \"tip_height\": 2,
     \"tip_block_hash\": \"$HASH_2\",
+    \"tip_context_size\": $CTX,
     \"back_to_height\": 1,
     \"back_to_block_hash\": \"$HASH_1\",
+    \"back_to_context_size\": $CTX,
     \"num_of_commits\": 1
   }" | jq '{status, back_to_height, overlay_entries, rewind_depth}'
 
-# Move the live trunk to height 1. Provenance automatically selects pop mode.
+# Move the live trunk to height 1 with an untouched rewind branch (pure pop).
 curl -s -X POST http://127.0.0.1:8080/branches/$REWIND_BRANCH/commit | jq .status
 ```
 
 ### 3. Choose Rewind vs. Reset Before Paying for Either
 
-`GET /admin/state` is header-only and cheap enough to poll. Compare the gap you intend to undo
-against `rewind_depth` — a deeper jump is rejected, so reset + replay is the right call without
-attempting a speculative rewind.
+Use live `GET /status` to plan a rewind. Compare the gap against `rewind_usable_depth`; raw
+`rewind_depth` and `GET /admin/state` describe retained in-memory and persisted counts,
+respectively, but are not the accepted live runway.
 
 ```bash
-STATE=$(curl -s http://127.0.0.1:8080/admin/state)
-CTAM_HEIGHT=$(echo "$STATE" | jq .checkpoint_height)
-DEPTH=$(echo "$STATE" | jq .rewind_depth)
+STATE=$(curl -s http://127.0.0.1:8080/status)
+CTAM_HEIGHT=$(echo "$STATE" | jq .bng_height)
+DEPTH=$(echo "$STATE" | jq .rewind_usable_depth)
 BNG_TIP=812340   # from your chain client
 
 if [ "$CTAM_HEIGHT" -eq "$BNG_TIP" ]; then

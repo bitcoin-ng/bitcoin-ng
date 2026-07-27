@@ -32,11 +32,11 @@ e409: "409 — somebody else moved while you were working" {
   s3: "on rewind, tip mismatch\nthe caller's tip_* is stale" { class: sym }
   m3: "re-read /status,\nrecompute k, retry" { class: move }
 
-  s4: "on rewind, context size\nan epoch boundary sits inside\nthe folded segment" { class: sym }
-  m4: "reset + replay —\nthe runway ends at the resize" { class: heavy }
+  s4: "rewind-history-mismatch\ncheckpoint identity or size assertion\ndisagrees with retained history" { class: sym }
+  m4: "recompute from BNG ancestry;\nreset + replay if history differs" { class: heavy }
 
-  s5: "on pop-mode commit\na mining job is running" { class: sym }
-  m5: "stop the job, then commit.\nThe branch survives." { class: move }
+  s5: "mining-job-running\non rewind-aware commit or resize" { class: sym }
+  m5: "stop the job, wait for terminal state,\nthen retry." { class: move }
 
   s1 -> m1: { class: free }
   s2 -> m1: { class: free }

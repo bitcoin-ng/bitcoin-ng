@@ -34,7 +34,7 @@ disconnect: "Disconnect the tip" {
   d0: "trunk sits at the block to undo" { class: trunk }
   d1: "POST /branches   ->  R" { class: step }
   d2: "POST /branches/R/rewind\nnum_of_commits: 1" { class: step }
-  d3: "POST /branches/R/commit\n(pop mode — inferred, not a flag)" { class: step }
+  d3: "POST /branches/R/commit\n(untouched + no metadata = pure pop)" { class: step }
   d4: "trunk moves BACK one block\none operand popped" { class: trunk }
 
   d0 -> d1: { class: free }
@@ -47,4 +47,4 @@ floor: "At height 1 there is nothing to pop.\nThe height-zero boundary is POST /
 
 disconnect.d4 -> floor: { class: free }
 
-n: "Commit exactly one checkpointed branch per adopted block, so that one disconnect corresponds to one rewind operand.\nToday: implemented — but the disconnect path still calls the retired POST /admin/trunk/rewind, and 404s against a 0.4.0 daemon." { class: note }
+n: "Commit exactly one checkpointed branch per adopted block, so that one disconnect corresponds to one rewind operand.\nToday: implemented — but the disconnect path still calls the retired POST /admin/trunk/rewind, and 404s against a 0.5.0 daemon." { class: note }

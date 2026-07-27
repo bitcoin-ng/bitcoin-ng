@@ -38,7 +38,8 @@ The mechanism is implemented, so unlike the other use cases these are mostly abo
       ([`broken_tests.md`](../../../../broken_tests.md)), so this may already be broken rather
       than merely untested.
 
-## Not covered anywhere
+## Mixed-size history
 
-- [ ] Rewind spanning a context-size change (open question iv). Until this exists, a long rewind
-      across an epoch boundary is trusted without evidence.
+- [ ] Rewind spanning grow, shrink, and alternating context-size changes through the BNG client.
+      CTAM 0.5.0 covers the daemon state machine; this remains integration coverage for the
+      required size assertions and replay fallback when the advertised usable runway is too short.

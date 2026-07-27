@@ -10,7 +10,7 @@ b. Advance that branch through the N block headers, oldest-first, computing one 
    header. The branch carries `last_ctx_seed` forward, so the sequence chains exactly as the
    blocks do — this is the whole point: N hashes, one branch, no trunk involvement.
 
-c. Pop-commit once, at the end, with the checkpoint metadata of block N.
+c. Commit once, at the end, with the checkpoint metadata of block N.
 
 ## What we do today instead
 
@@ -36,19 +36,16 @@ i.   **Rewind operands.** Only commits carrying `bng_height` + `bng_block_hash` 
      genesis-up catch-up that is fine. For a mid-chain fast-forward it is a real loss — possibly
      segment the run so a commit lands every so often.
 
-ii.  **Context size.** GIP-0003 moves `nMajorWorkCtxSize` at epoch boundaries, and the daemon
-     requires the request's context size to equal the live one. `POST /admin/context-size` says
-     it "affects all branches and the trunk"; whether a branch's accumulated state stays
-     meaningful across a mid-run resize is not documented either way. If it does not, the run has
-     to be segmented at epoch boundaries — one branch + one commit per constant context size.
-     Still O(epochs) commits rather than O(blocks). See also
+ii.  **Context size.** CTAM 0.5.0 specifies that a branch owns and preserves its logical size
+     across live trunk resize. That makes the segmentation rule explicit: end and commit the run
+     before an epoch transition, resize the live/prepared trunk, then create a new branch at the
+     new size. A single existing branch cannot adopt the live trunk's new size. This is one
+     branch + one commit per constant-size segment — still O(epochs) rather than O(blocks). See
+     also
      [OUC-005](../OUC-005-context-resize-and-stale-work/README.md).
 
-     Two things there now bear on this directly. A shrink prunes a surviving branch's overlay
-     without telling anyone, so a run that spans a shrink is corrupt rather than merely
-     invalidated — segmenting is the safe reading until proven otherwise. And resize is
-     **path-dependent across a shrink**, so the run must apply each epoch's size in order and
-     must not jump to the tip's.
+     Resize history remains path-dependent across an intermediate shrink, so the run must apply
+     each epoch's size in order and must not jump directly to the tip's size.
 
 iii. **Crash mid-run.** Branch state is ephemeral, so an interrupted fast-forward leaves the
      trunk exactly where it started rather than half-advanced. That is arguably the better

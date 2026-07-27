@@ -126,8 +126,8 @@ If the job is still running, the immediate response may still show `"status": "r
 - **energy_difficulty** (integer, required) — Original Bitcoin compact target
   - Used to derive the energy-lane target for digest comparison
 
-- **context_size_difficulty** (integer, required) — Requested CTAM difficulty as the expected `context_size` exponent
-  - Must match the current CTAM machine `context_size`
+- **context_size_difficulty** (integer, required) — Requested CTAM difficulty as the selected branch's `context_size` exponent
+  - Must match `clone_from`'s branch size when supplied; otherwise the current machine size
   - If it does not match, the request is rejected as a bad argument
   - This value represents the CTA address-space exponent, not a byte count
 
@@ -135,6 +135,13 @@ If the job is still running, the immediate response may still show `"status": "r
   - Capped at 64 (the number of SHA-256 rounds)
 
 - **initial_state_hex** (string, optional) — Custom 32-byte initial state (H0..H7)
+
+- **expect_height** / **expect_block_hash** (optional, both or neither) — assert the trunk
+  generation this job is for
+  - `context_size_difficulty` checks the selected branch's size; this rejects a job invalidated
+    by a *commit*
+  - `409` when the live trunk has moved. See
+    [Tip preconditions](02-auth-errors.md#tip-preconditions)
 
 - **clone_from** (integer, optional) — Clone source branch key
 
@@ -163,10 +170,12 @@ For `completed`, inspect `found` to distinguish a winning nonce from an exhauste
   5 seconds, whichever comes first
 - **Lock behavior:** The worker holds only a *read* lock while hashing a chunk, so status polls
   stay responsive. It briefly takes the write lock between chunks
-- **Trunk mutation is blocked:** A running job rejects pop-mode commit of a rewound branch and
-  `POST /admin/state/load` with `409`; creating the rewound branch remains safe
+- **Interlocked mutation is blocked:** A running job rejects either rewind-aware commit,
+  `POST /admin/context-size`, and `POST /admin/state/load` with `409`; creating the rewound
+  branch remains safe
 - **Energy target:** Each digest is compared against the compact target derived from `energy_difficulty`
-- **Major CTAM difficulty:** `context_size_difficulty` is required and must equal the live machine `context_size`
+- **Major CTAM difficulty:** `context_size_difficulty` is required and must equal the selected
+  source branch size, or the live machine size when no source branch is selected
 - **Minor CTAM difficulty:** The search uses `injection_rounds_difficulty` as the injection cadence
 - **Branch stability:** Each nonce attempt starts from the same base CTAM branch state so the search does not depend on attempt ordering
 - **Winning branch retention:** Only the winning branch may be retained, and only if `keep_branch` is true
@@ -178,11 +187,12 @@ For `completed`, inspect `found` to distinguish a winning nonce from an exhauste
 | ------ | -------- |
 | 404 | `GET /mining/{job_id}` or stop request references an unknown job |
 | 409 | `POST /mining` while another job is running |
+| 409 | `expect_height` / `expect_block_hash` do not match the live trunk |
 | 422 | `payload_hex` is not valid hex |
 | 422 | `nonce_offset` does not fit 4 bytes inside the supplied payload bytes |
 | 422 | `nonce_start > nonce_end` |
 | 422 | `energy_difficulty` encodes an invalid compact target |
-| 422 | `context_size_difficulty` does not match the current CTAM `context_size` |
+| 422 | `context_size_difficulty` does not match the selected branch size |
 | 404 | `clone_from` branch does not exist |
 
 ## Legacy POST /crypto/mine_csha256

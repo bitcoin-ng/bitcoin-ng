@@ -22,30 +22,34 @@ c. This results in additional orchestration steps, as the hash is stateful and p
    ii.  Rewind the CTA branch state to `[p-k]` height.
    iii. Compute the `cta_sha256` hash, aka `GetCtaHash()`, on CTA branch `[p-k]` by sending the
         block header as argument.
-   iv.  If the hash is correct and we accept the block, then pop-commit the branch to the trunk.
-        Otherwise, reject the block and discard the branch.
+   iv.  Discard validation-only work either way. If BNG later adopts the block, use a separate
+        trunk transition: pure-pop then replay, or commit a mutated rewind branch as a
+        replacement tip.
 
-**CTAM 0.4.0 implements exactly this.** The API that step (ii) needed now exists as
-`POST /branches/{key}/rewind`, and step (iv)'s pop-commit is the ordinary commit route taking pop
-mode from the branch's rewind provenance. The blocker recorded here previously — bug B2 in
-[`broken_tests.md`](../../../../broken_tests.md) — is a daemon-side blocker no longer.
+**CTAM 0.5.0 implements the daemon primitives for this.** Branch rewind materialises the
+historical state, including its context size, without moving trunk. A later untouched commit is a
+pure pop; a mutated rewind branch committed with replacement height/hash performs a rewindable
+replacement reorg. The blocker recorded here previously — bug B2 in
+[`broken_tests.md`](../../../../broken_tests.md) — is now entirely in BNG orchestration.
 
 ## The call sequence
 
 ```text
-GET  /status                       -> tip_height, tip_block_hash, context_size
-GET  /admin/state                  -> rewind_depth      (is the jump within the runway?)
+GET  /status                       -> live labelled tip, pending state, rewind_usable_depth
+BNG ancestry                       -> tip and target checkpoint context sizes
 POST /branches                     -> { "new_branch_key": R }
-POST /branches/R/rewind            -> { tip_*, back_to_*, num_of_commits: k }
+                                      include expect_height + expect_block_hash
+POST /branches/R/rewind            -> { tip height/hash/context_size,
+                                        target height/hash/context_size,
+                                        num_of_commits: k }
 POST /crypto/cta_sha256            -> clone_from: R, keep_branch: false
                                       compare digest_hex against the header's claimed CTA hash
-   reject  -> nothing to undo; the branch mutated no shared state
-   accept  -> POST /branches/R/commit      (pop mode; trunk moves back to [p-k])
+DELETE /branches/R                 -> release the historical working branch
 ```
 
-Step (iv) is only reached when BNG has *decided*. Validation alone never commits — that is the
-general rule in [`../../README.md`](../../README.md), and rewind does not weaken it: a rewound
-branch that is never committed leaves the machine bit-for-bit as it was.
+Validation alone never commits — that is the general rule in [`../../README.md`](../../README.md),
+and rewind does not weaken it. `DELETE` is cleanup, not rollback: the rewind and validation work
+never touched shared state.
 
 ## What the rewind actually costs
 
@@ -83,11 +87,16 @@ The branch carries `last_ctx_seed` and its overlay forward across those calls, s
 chains exactly as the blocks do. Nothing is committed, so the machine is unchanged whichever way
 the comparison goes — which is the right shape, because at this point BNG has not chosen yet.
 
-Only after BNG selects does anything commit, and then adoption is the same two moves in the same
-order: pop-commit back to the common ancestor, then commit the selected headers oldest-first. That
-is why reorg adoption is not its own use case ([`../README.md`](../README.md), *Considered and
-rejected*) — it is OUC-001 followed by OUC-002, with BNG's chain selection as the ordering
-constraint.
+Only after BNG selects does anything commit. CTAM 0.5.0 offers two adoption shapes:
+
+1. commit the untouched rewind branch without metadata, then replay and checkpoint the selected
+   headers oldest-first; or
+2. carry selected work on a clone of the rewind branch and commit it with replacement-tip
+   metadata, atomically removing the old suffix and adding a rewindable replacement operand.
+
+The first keeps the existing one-commit-per-block model. The second avoids exposing the common
+ancestor as an intermediate trunk, but a multi-block replacement committed once becomes one
+rewind operand. BNG must preserve whatever per-block disconnect granularity it requires.
 
 ## Where it can still refuse
 
@@ -95,12 +104,13 @@ The rewind is validated before anything is allocated. A caller must be ready for
 
 | Status | Cause | BNG's move |
 |---|---|---|
-| 404 | `rewind_depth < k` — the jump is past the retained runway | Fall back to reset + replay ([OUC-003](../OUC-003-restart-reconciliation/README.md)) |
+| 404 | `rewind_usable_depth < k` — the jump is past retained usable history | Fall back to reset + replay ([OUC-003](../OUC-003-restart-reconciliation/README.md)) |
 | 409 | live tip ≠ the `tip_*` the caller asserted | Re-read `/status`; a commit landed underneath. Recompute `k` and retry |
 | 409 | the retained journal does not chain to the target | The journal was cleared or is from another lineage; reset + replay |
-| 409 | a folded entry's `context_size` ≠ the live one | An epoch boundary is inside the segment ([OUC-005](../OUC-005-context-resize-and-stale-work/README.md)) |
+| 409 | tip or target context-size assertion disagrees with reconstructed history | Recompute from BNG difficulty ancestry; do not accept CTAM's state under the wrong size |
 | 409 | target branch is orphaned or non-empty | Caller bug: rewind wants a *fresh* branch |
-| 409 (on commit) | a mining job is running | Stop the job, then commit; the rewound branch survives |
+| 409 `reorg-metadata-required` | dirty rewind commit omitted replacement identity | Supply the adopted replacement tip, or discard and rebuild a pure-pop flow |
+| 409 `mining-job-running` (on commit) | a mining job is running | Stop the job, wait for terminal state, then commit |
 
 The second row is the normal case, not an edge case: a commit elsewhere destroys the branch and
 shifts `k` by one ([OUC-004](../OUC-004-trunk-commit-impact/README.md)). Asserting `tip_*` is what
@@ -110,11 +120,11 @@ turns that race into a clean `409` instead of a silently wrong-depth answer.
 
 The daemon is ready; the C++ client is not. `CtamRestClient::Rewind()` still posts to the retired
 `admin/trunk/rewind` ([`ctam_client.cpp:686`](../../../../src/crypto/ctam_client.cpp)), called
-from [`ctam_sync.cpp:108`](../../../../src/node/ctam_sync.cpp) and `:206`. Against a 0.4.0 daemon
-those calls 404. Porting them is the prerequisite for everything above, and it is a mechanical
-change with one design consequence worth noting: the client gains a *validation* capability it did
-not have, because rewinding to `[p-k]` without moving the trunk is exactly the stateful verifier
-that [`../../integration.md`](../../integration.md) records as missing.
+from [`ctam_sync.cpp:108`](../../../../src/node/ctam_sync.cpp) and `:206`. Against a 0.5.0 daemon
+those calls 404. The port must also send `tip_context_size` and `back_to_context_size`, parse the
+returned historical size, plan against `/status.rewind_usable_depth`, and use stable problem
+`code` values. It gives the client the non-mutating stateful verifier that
+[`../../integration.md`](../../integration.md) records as missing.
 
 ## See also
 

@@ -1,9 +1,10 @@
 # CTAM REST API Documentation
 
-**Version: CTAM 0.4.0.** This directory is a client-reference snapshot copied verbatim from the
-CTAM 0.4.0 source tree. Start with the BNG integration and state-transition model in
+**Version: CTAM 0.5.0.** This directory is a client-reference snapshot copied from the CTAM
+0.5.0 source tree. Start with the BNG integration and state-transition model in
 [`../README.md`](../README.md), then use these pages for route and DTO details. See
-[`SYNC.md`](SYNC.md) for the upstream path, the local adaptations, and how to refresh the snapshot.
+[`SYNC.md`](SYNC.md) for the upstream path, local cross-reference adaptations, and refresh
+procedure.
 
 This directory contains comprehensive documentation for the CTAM REST API.
 
@@ -12,7 +13,7 @@ This directory contains comprehensive documentation for the CTAM REST API.
 - **[Overview](01-overview.md)** — High-level introduction to the API, base URLs, and general concepts
 - **[Authentication & Errors](02-auth-errors.md)** — Error handling, status codes, and error responses
 - **[Admin Endpoints](03-admin.md)** — Status, health, context size, reset, persisted state
-- **[Branch Endpoints](04-branches.md)** — Branch lifecycle management (create, list, query, rewind)
+- **[Branch Endpoints](04-branches.md)** — Branch lifecycle management (create, list, query, rewind, release)
 - **[Branch Operations](05-branch-operations.md)** — CXOR transformations and branch commits
 - **[Crypto Endpoints](06-crypto.md)** — CTA-SHA256 hashing with context injection
 - **[Mining Endpoints](07-mining.md)** — Job-oriented nonce search and worker control

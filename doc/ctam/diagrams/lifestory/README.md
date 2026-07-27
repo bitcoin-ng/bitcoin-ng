@@ -136,12 +136,14 @@ consensus-critical memory.
 
 ## 4a — Flow 2: the header's parent is behind the trunk tip
 
-Same shape as Flow 1, one prefix. Check the gap is within `rewind_depth`, fork an empty branch
-`R`, rewind it back to the header's parent, and hash with `clone_from: R`. The fold lands in
+Same shape as Flow 1, one prefix. Check the gap is within `rewind_usable_depth`, derive the two
+checkpoint sizes from BNG ancestry, fork an empty branch `R`, assert those sizes, rewind it back
+to the header's parent,
+and hash with `clone_from: R`. The fold lands in
 `R`'s overlay: the trunk is untouched and the rewind journal is not consumed. This is where
 the trunk being in the wrong place stops being fatal.
 
-**Today:** not implemented. The daemon primitives exist as of CTAM 0.4.0; no BNG caller uses
+**Today:** not implemented. The daemon primitives are complete in CTAM 0.5.0; no BNG caller uses
 them. See [OUC-001](../../orchestration/OUC-001-branch-rewinding/README.md).
 
 ![Validating off the tip](04-off-tip-validation_1.png)
@@ -198,39 +200,39 @@ node its recovery runway, and the only way back is a reset and a full replay.
 ## 7 — Flow 4: connect and disconnect are mirror images
 
 Connecting hashes onto a retained branch and commits it. Disconnecting forks a branch, rewinds
-it one commit, and commits *that* — pop mode, which the daemon infers rather than taking as a
-flag. Commit exactly one checkpointed branch per adopted block, so that one disconnect
+it one commit, and commits *that* untouched without metadata — pure pop, which the daemon infers
+rather than taking as a flag. Commit exactly one checkpointed branch per adopted block, so that one disconnect
 corresponds to one rewind operand. At height 1 there is nothing to pop: the height-zero
 boundary is `POST /admin/reset`, not a rewind.
 
 **Today:** implemented, but the disconnect path calls the retired `POST /admin/trunk/rewind`
-and 404s against a 0.4.0 daemon. See [`integration.md`](../../integration.md).
+and 404s against a 0.5.0 daemon. See [`integration.md`](../../integration.md).
 
 ![Connect and disconnect](07-connect-disconnect.png)
 
 <sub>[`07-connect-disconnect.d2`](07-connect-disconnect.d2) · [SVG](07-connect-disconnect.svg)</sub>
 
-## 8 — A reorg is those two, composed, in this order and no other
+## 8 — Staged reorg: pure-pop, then connect
 
-Pop-commit back to the common ancestor, *then* connect the selected chain oldest-first, one
-commit per block. Never interleaved, never reversed. BNG chooses first; CTAM never decides a
-tip.
+Pure-pop back to the common ancestor, *then* connect the selected chain oldest-first, one commit
+per block. CTAM 0.5.0 can alternatively commit a mutated rewind branch as an atomic replacement
+tip; BNG must preserve the per-block rewind granularity it needs. BNG chooses first; CTAM never
+decides a tip.
 
 ![A reorg, worked through](08-reorg.png)
 
 <sub>[`08-reorg.d2`](08-reorg.d2) · [SVG](08-reorg.svg)</sub>
 
-## 9 — Flow 5: the two things that invalidate everything
+## 9 — Flow 5: commit and resize are different global events
 
-Both are machine-wide, both take the write lock, and neither can be prevented by a caller
-mid-sequence. The asymmetry in the third row is the whole point: a trunk commit clears every
-branch and the caller finds out immediately, while a context resize lets branches **survive,
-silently pruned** to the new address space — and the caller does not find out at all. A
-surviving-but-pruned branch is worse than a cleared one: the call succeeds and the answer is
-wrong.
+Both take the machine write lock, but CTAM 0.5.0 separates their effects. A trunk commit clears
+every branch from the old generation. A context resize changes the live/prepared logical size
+while preserving every existing branch's own size, effective view, overlay, and seed. Wrong-size
+work against a selected branch fails with `422`; paired tip preconditions catch stale trunk
+identity when clients send them.
 
 That is why [OUC-005](../../orchestration/OUC-005-context-resize-and-stale-work/README.md)
-exists. A resize is the quieter of the two hazards, and the harder to detect.
+records the remaining client scheduling and ownership questions.
 
 ![The two invalidations](09-invalidation-hazards.png)
 
@@ -249,9 +251,9 @@ is computed against the wrong address space, with nothing in the response to say
 ## 10b — Replaying across several epochs: apply each size in order
 
 When replaying across several epochs, apply each epoch's size **in order**. Growth is
-path-independent but shrink is not, so jumping straight to the tip's size diverges. The same
-rule governs the rewind journal: an epoch boundary inside a folded segment makes those
-operands unusable, and the runway ends at the resize.
+path-independent but shrink is not, so jumping straight to the tip's size diverges. CTAM 0.5.0
+journals those ordered resize transitions, so rewind can traverse the same epoch boundaries and
+restore the historical branch size.
 
 ![Ordered replay across epochs](10-epoch-resize_2.png)
 

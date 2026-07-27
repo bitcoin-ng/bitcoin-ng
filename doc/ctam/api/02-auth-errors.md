@@ -39,13 +39,15 @@ The framework itself can also produce responses that are **not** RFC 7807 proble
 
 ## Error Response Format
 
-All errors are returned in **RFC 7807 Problem Details** format:
+All application errors are returned in **RFC 7807 Problem Details** format with a stable
+machine-readable `code`:
 
 ```json
 {
   "type": "about:blank",
   "title": "Not Found",
   "status": 404,
+  "code": "branch-not-found",
   "detail": "Branch not found"
 }
 ```
@@ -55,7 +57,13 @@ All errors are returned in **RFC 7807 Problem Details** format:
 - **type** — Problem type URI (currently `about:blank`)
 - **title** — Human-readable title (e.g., "Not Found")
 - **status** — HTTP status code (numeric)
+- **code** — Stable kebab-case discriminator. Branch on this; `detail` is prose.
 - **detail** — Detailed error message
+
+Important orchestration codes include `branch-not-found`, `branch-orphaned`,
+`reorg-metadata-required`, `rewind-provenance-invalid`, `rewind-history-unavailable`,
+`rewind-history-mismatch`, `tip-mismatch`, `context-size-mismatch`, and
+`mining-job-running`.
 
 ### Content-Type
 
@@ -80,6 +88,7 @@ curl http://127.0.0.1:8080/branches/999
   "type": "about:blank",
   "title": "Not Found",
   "status": 404,
+  "code": "branch-not-found",
   "detail": "Branch not found"
 }
 ```
@@ -108,6 +117,7 @@ curl -X POST http://127.0.0.1:8080/branches/1/cxor \
   "type": "about:blank",
   "title": "Unprocessable Entity",
   "status": 422,
+  "code": "context-size-mismatch",
   "detail": "context_size mismatch: got 99, expected 16"
 }
 ```
@@ -131,12 +141,13 @@ curl -X POST http://127.0.0.1:8080/branches/2/commit
   "type": "about:blank",
   "title": "Conflict",
   "status": 409,
+  "code": "branch-orphaned",
   "detail": "Branch is orphaned; cannot commit"
 }
 ```
 
-**Cause:** The branch is orphaned (its parent is no longer the trunk), or it does not exist. The
-commit endpoint reports a missing branch as `409`, not `404`.
+**Cause:** The branch carries explicit orphan lifecycle state, or it does not exist. The commit
+endpoint reports a missing branch as `409`, not `404`; use `code` to distinguish them.
 
 **Fix:** Verify the branch exists and is not orphaned; see
 [Branch Operations](05-branch-operations.md#post-brancheskeycommit).
@@ -213,16 +224,77 @@ curl -X POST http://127.0.0.1:8080/crypto/cta_sha256 \
   "type": "about:blank",
   "title": "Unprocessable Entity",
   "status": 422,
-  "detail": "context_size_difficulty is required and must match the live CTAM context_size"
+  "code": "context-size-mismatch",
+  "detail": "context_size_difficulty is required and must match the selected branch context_size"
 }
 ```
 
-**Cause:** The crypto and mining endpoints require callers to state the context size they
-believe is live, so stale work is rejected explicitly rather than silently producing digests
-against a resized bitspace. A mismatched value yields
-`context_size_difficulty=N does not match current CTAM context_size=M`.
+**Cause:** The crypto and mining endpoints require callers to state the context size of the
+selected work branch. With `clone_from`, that is the source branch's own size; without it, that
+is the live machine size. A mismatched value yields
+`context_size_difficulty=N does not match selected branch context_size=M`.
 
-**Fix:** Read `context_size` from `GET /status` and send it as `context_size_difficulty`.
+**Fix:** Send the selected branch's `context_size` (or `/status.context_size` when creating from
+trunk) as `context_size_difficulty`.
+
+---
+
+## Tip preconditions
+
+`context_size_difficulty` proves the caller selected the intended branch size. It does not prove
+the live trunk generation is still the one BNG observed — a header verified while a block
+connected could otherwise be checked against the wrong trunk and report success. Commit and
+rewind already fail closed on a stale tip; these two optional fields extend the same check to
+the endpoints that only *read* the trunk:
+
+| Endpoint | |
+| --- | --- |
+| `POST /branches` | fork from a known generation |
+| `POST /branches/{key}/cxor` | stream against a known generation |
+| `POST /crypto/cta_sha256` | verify a header against a known generation |
+| `POST /crypto/mine_csha256` | |
+| `POST /mining` | |
+
+```jsonc
+{
+  "expect_height": 812345,
+  "expect_block_hash": "00000000000000000000abc...",  // 64 hex chars, case-insensitive
+  // ... the endpoint's own fields
+}
+```
+
+Semantics:
+
+- **Both or neither.** Sending only one is `422`
+  (`expect_height and expect_block_hash must be provided together`).
+- **Omitting both** preserves the behaviour of every release before `0.5.0`, so existing
+  callers are unaffected. New callers should send them.
+- **A mismatch is `409`**, with the live tip in `detail`:
+  `expected trunk tip 1 (00…aa), but the live trunk is at 2 (00…bb)`. Re-read `GET /status`,
+  rebuild the work, and retry.
+- **An unlabelled trunk is `409` too.** A machine that has never taken a checkpoint cannot
+  satisfy an assertion about one:
+  `expected trunk tip 1 (00…aa), but the live trunk has no BNG checkpoint metadata`.
+
+### 409: Orphaned branch on CXOR
+
+A branch marked `orphan: true` is a diff against a trunk generation that no longer exists; CXOR
+through it would read today's trunk under yesterday's overlay. The state is explicit and
+persisted rather than inferred solely from numeric `parent_key` equality:
+
+```json
+{
+  "type": "about:blank",
+  "title": "Conflict",
+  "status": 409,
+  "code": "branch-orphaned",
+  "detail": "branch 1 is explicitly orphaned; cxor is refused"
+}
+```
+
+The reachable case is a mining job's base branch, which its worker owns for the job's duration
+and re-inserts afterwards — possibly after an unrelated commit has cleared the map. A refused
+CXOR leaves the branch in place; release it with `DELETE /branches/{key}`.
 
 ---
 
