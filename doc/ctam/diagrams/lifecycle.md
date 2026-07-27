@@ -13,6 +13,34 @@ For the same story told as a deck of diagrams — one idea per picture, in the s
 [`lifestory/README.md`](lifestory/README.md). This page is the long version; that one is the
 short version.
 
+## Two layers, and two things called a branch
+
+Before any of the flows: *branch* names two different things here, one in each layer, and every
+sequence below depends on the difference.
+
+| | **BNG branch** — a side chain | **CTAM branch** |
+|---|---|---|
+| What it is | a competing sequence of block headers | a sparse overlay of the context bits that differ from the trunk, plus an ordered calculation cursor |
+| Where it lives | on disk, in the block index | in memory, keyed by `branch_key` |
+| How it ends | in its own **block tip** | discarded, or folded into the trunk by a commit |
+| Who resolves it | consensus, by accumulated work | nobody — a CTAM branch never picks a tip |
+
+The BNG layer is a tree of blocks, each path through it ending in a tip. The CTAM layer is one
+**trunk** — a dense `2^context_size` bit table parked on exactly one block of the active chain,
+identified by the `bng_height` / `bng_block_hash` checkpoint — plus however many overlays are
+alive at that moment.
+
+The layers nest rather than mirror each other. One block in the BNG tree can unfold a whole tree
+of CTAM branches to evaluate it: a verify branch, a mining branch and its clones, or a rewound
+branch carrying a replay lineage. At most one of them is ever committed, and only after BNG has
+already adopted that block — evaluating a side chain makes no CTAM branch canonical. The full
+statement of the rule is
+[`ctam-branches-vs-trunk.md` §12](../ctam-branches-vs-trunk.md#12-ctam-branches-are-not-blockchain-branches);
+the picture is
+[slide 1a](lifestory/README.md#1a--two-layers-and-two-different-things-called-a-branch).
+
+From here on, *branch* means the CTAM sense unless the text says *side chain* or *block tip*.
+
 ## The one-sentence version
 
 BNG decides; CTAM computes and remembers. Every interesting sequence is the same three moves in

@@ -1,0 +1,80 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+# elk, not the default dagre: this is the one diagram whose point is that the two
+# layers are stacked, and dagre lays the containers out diagonally.
+vars: { d2-config: { layout-engine: elk } }
+
+direction: down
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 30; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  block: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a" } }
+  tip: { style: { fill: "#bfdbfe"; stroke: "#1d4ed8"; stroke-width: 4; bold: true; font-color: "#12224a" } }
+  ghost: { style: { fill: "#eff6ff"; stroke: "#1d4ed8"; stroke-width: 2; stroke-dash: 3; font-color: "#12224a" } }
+  trunk: { shape: cylinder; style: { fill: "#dcfce7"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  branch: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; stroke-dash: 3; font-color: "#422006" } }
+  data: { shape: page; style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  chain: { style: { stroke: "#1d4ed8"; stroke-width: 2 } }
+  fork: { style: { stroke: "#a16207"; stroke-width: 2 } }
+  free: { style: { stroke: "#64748b"; stroke-dash: 4 } }
+}
+
+t: "1a — Two layers, and two different things called a branch" { class: title }
+
+bng: "BNG layer — blocks, on disk in the block index. The only layer consensus can see." {
+  style: { fill: "#eff6ff"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a"; bold: true }
+
+  vocab: "Here, branch means side chain:\nreal blocks, ending in their own block tip.\nDurable, and consensus picks one of them\nas the active chain, by accumulated work." { class: data }
+
+  g: "genesis ... block A" { class: block }
+  b: "block B" { class: block }
+  c: "block C\nactive tip" { class: tip }
+  d: "block D?\nthe candidate being mined" { class: ghost }
+  s: "block S\nside-chain tip" { class: tip }
+
+  g -> b: { class: chain }
+  b -> c: { class: chain }
+  c -> d: { class: chain }
+  b -> s: "a BNG branch — a competing\nsequence of block headers" { class: chain }
+}
+
+ctam: "CTAM layer — context bits, in memory. Not consensus state; nothing here picks a tip." {
+  label.near: bottom-left
+  style: { fill: "#f5f3ff"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065"; bold: true }
+
+  vocab: "Here, branch means overlay: a sparse map of the bits\nthat differ from the trunk, plus an ordered cursor.\nKeyed by branch_key, cheap to fork, free to discard.\nNo block tip, no height of its own, no vote." { class: data }
+
+  trunk: "trunk — the one committed context\na dense 2^context_size bit table,\nparked on exactly one block: block C\n(bng_height / bng_block_hash)" { class: trunk }
+
+  workd: "the tree that unfolds for block D" {
+    style: { fill: "#fefce8"; stroke: "#a16207"; stroke-width: 2; font-color: "#422006" }
+
+    v: "V — verify the header\nkeep_branch: false" { class: branch }
+    w: "W — a mining search\nkeep_branch: true" { class: branch }
+    w2: "W' — a clone of W,\nanother nonce range" { class: branch }
+
+    w -> w2: "clone" { class: fork }
+  }
+
+  works: "the tree that unfolds for block S" {
+    style: { fill: "#fefce8"; stroke: "#a16207"; stroke-width: 2; font-color: "#422006" }
+
+    r: "R — fork, then rewind\nback to block B" { class: branch }
+    r1: "B1 — replay S on R\nclone_from: R" { class: branch }
+
+    r -> r1: { class: fork }
+  }
+
+  trunk -> workd.v: { class: fork }
+  trunk -> workd.w: "fork:\nparent_key = trunk_key" { class: fork }
+  trunk -> works.r: "fork, then rewind" { class: fork }
+}
+
+bng.c -> ctam.trunk: "the checkpoint —\nthe trunk is parked here,\nand only a commit moves it" { class: free }
+bng.d -> ctam.workd: "one block,\none lineage" { class: free }
+bng.s -> ctam.works: "one side chain,\nanother lineage" { class: free }
+
+n: "One block can require many CTAM branches; at most one of them ever commits, and only after BNG has already adopted that block. Evaluating a side chain\nmakes no CTAM branch canonical. From here on, branch means the CTAM sense unless the slide says side chain or block tip." { class: note }

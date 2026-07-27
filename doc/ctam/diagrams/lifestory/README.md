@@ -4,30 +4,85 @@ This is the short version of [`lifecycle.md`](../lifecycle.md) — the same stor
 deck. One idea per diagram, read top to bottom. The prose doc remains the long version; when
 the two disagree, the prose doc wins.
 
-The arc: who owns what (1), the shape every sequence shares (2), then the six flows in
-order (3–11), then how to read a failure (12) and a one-canvas recap (13).
+The arc: the two layers and the two things called a branch (1a), who owns what (1b), the shape
+every sequence shares (2), then the six flows in order (3–11), then how to read a failure (12)
+and a one-canvas recap (13).
+
+Slides 1a–8 and 11 are the plot — what actually happens to a block. Slides 9, 10 and 12 are the
+side story: what invalidates work, what an epoch boundary demands, and how to read a failure.
+That is detail you want when writing a caller, not when following the arc; skip them on a first
+read.
 
 Like the source doc, this is **descriptive, not normative**. Where a flow is not implemented
 yet, the diagram says so and names the use case that owns it.
 
+## The word "branch", twice
+
+Read slide 1a before anything else. The deck uses one word for two different things, and every
+later slide assumes the distinction:
+
+| | **BNG branch** — a side chain | **CTAM branch** |
+|---|---|---|
+| What it is | a competing sequence of block headers | a sparse overlay of the context bits that differ from the trunk, plus an ordered calculation cursor |
+| Where it lives | on disk, in the block index | in memory, keyed by `branch_key` |
+| How it ends | in its own **block tip** | in nothing — it is discarded, or folded into the trunk by a commit |
+| Who resolves it | consensus, by accumulated work | nobody: a CTAM branch never picks a tip and never votes |
+| How many | one active chain, plus whatever side chains a node has seen | many at once, and one BNG block can unfold a whole tree of them |
+
+So the two layers nest rather than mirror each other: **one block in the BNG tree can require a
+whole tree of CTAM branches to evaluate**, of which at most one is ever committed — and only
+after BNG has already adopted that block. The full statement of this rule is
+[`ctam-branches-vs-trunk.md` §12](../../ctam-branches-vs-trunk.md#12-ctam-branches-are-not-blockchain-branches).
+
+From slide 2 onwards, **branch means the CTAM sense** unless a slide says *side chain* or
+*block tip*.
+
 ## Colour semantics
 
 The same vocabulary runs through every diagram, so a shape means the same thing on slide 13
-as it did on slide 1:
+as it did on slide 1a:
 
 | | Meaning |
 |---|---|
 | blue | BNG — the controller: it decides, and it issues every call |
+| **solid blue box** | a block in the BNG block tree; a thick border marks a tip, a dashed border a candidate that does not exist yet |
 | purple | CTAM — the state server, and the calls made against it |
 | **green cylinder** | the trunk: committed context, checkpointed, with its rewind journal |
-| dashed yellow | a branch overlay — ephemeral, forkable, free to throw away |
+| dashed yellow | a CTAM branch overlay — ephemeral, forkable, free to throw away |
 | red | a mutation, a hazard, or a failure path |
 | grey dashed edge | a read, or a step that changes nothing shared |
 | **thick red edge** | the commit — the only arrow that mutates anything shared |
 
 ---
 
-## 1 — Who owns what: BNG controls, CTAM holds the PoW state
+## 1a — Two layers, and two different things called a branch
+
+Two layers, stacked, not two halves of one thing. The **BNG layer** is blocks: genesis, block A,
+block B, and then a fork — block C on the active chain, block S on a side chain, each ending in
+its own **block tip**. That layer is durable, it lives in the block index, and it is the only
+layer consensus can see. The **CTAM layer** is context bits: one **trunk**, a dense
+`2^context_size` table parked on exactly one block of the active chain, and around it however
+many **branch overlays** the node currently needs. That layer is in memory, and nothing in it
+picks a tip.
+
+The link between them is the checkpoint. The trunk carries one `bng_height` / `bng_block_hash`
+pair, so it is parked on exactly one block, and only a commit moves it.
+
+Under each block, the CTAM layer unfolds a tree. To evaluate candidate block D the node forks
+straight off the trunk — `V` to verify a header, `W` to search a nonce range, `W'` a clone of
+`W` on another range. To evaluate side-chain block S, whose parent is behind the trunk, it forks
+`R` and rewinds it back to block B, then replays S onto it as `B1`. That is five overlays for
+two blocks, none of them consensus state, and at most one of them ever commits.
+
+That is the asymmetry to hold on to: a BNG branch is *resolved* — consensus picks one by work. A
+CTAM branch is *evaluated and then thrown away*, unless BNG has already adopted the block it
+stands for.
+
+![Two layers, and two different things called a branch](01-two-layers_1.png)
+
+<sub>[`01-two-layers_1.d2`](01-two-layers_1.d2) · [SVG](01-two-layers_1.svg)</sub>
+
+## 1b — Who owns what: BNG controls, CTAM holds the PoW state
 
 BNG is the controller. It owns the block index and the chainstate, it decides whether a header
 is valid and which block is the tip, and it issues every call in the order it chooses. CTAM is
@@ -45,9 +100,9 @@ That leaves two stores — BNG's block index and CTAM's trunk — with no transa
 both. They stay aligned only because BNG commits and then re-reads `GET /status`, which is what
 most of the rest of this story is about.
 
-![Ownership: BNG controls, CTAM holds the PoW state](01-ownership.png)
+![Ownership: BNG controls, CTAM holds the PoW state](01-two-layers_2.png)
 
-<sub>[`01-ownership.d2`](01-ownership.d2) · [SVG](01-ownership.svg)</sub>
+<sub>[`01-two-layers_2.d2`](01-two-layers_2.d2) · [SVG](01-two-layers_2.svg)</sub>
 
 ## 2 — Get to the right state, calculate, and only then commit
 
@@ -293,11 +348,20 @@ Two conventions worth keeping:
 
 To insert a new idea in the middle, renumber the tail — do not use decimals or letters. A
 single idea that is naturally two beats may be split into `NN-slug_1.d2` / `NN-slug_2.d2`
-rather than crowded onto one canvas, which is what slides 4, 6, 10 and 12 do.
+rather than crowded onto one canvas, which is what slides 1, 4, 6, 10 and 12 do.
 
-One D2 gotcha, learned the hard way here: `direction` is only honoured at the **root** of a
-file. Setting it inside a container is silently ignored, and the container inherits the root's
-direction instead.
+Two D2 gotchas, both learned the hard way here:
+
+- `direction` is only honoured at the **root** of a file. Setting it inside a container is
+  silently ignored, and the container inherits the root's direction instead.
+- The default engine, dagre, lays two containers joined by cross edges out *diagonally*. Where
+  the point of a diagram is that the containers are stacked — slide 1a — the file asks for ELK
+  itself:
+  ```
+  vars: { d2-config: { layout-engine: elk } }
+  ```
+  That is per-file and needs no build-script flag. Everything else in the deck is dagre, which
+  packs a single flow more tightly.
 
 ## Related documentation
 
