@@ -203,7 +203,13 @@ void CtamNodeSync::CommitConnectedBlock(const CBlockIndex* pindex) noexcept
         }
         const CBlockHeader header{pindex->GetBlockHeader()};
         const CTAMDifficultyTriple difficulty{BuildCtamDifficulty(header)};
-        const auto status{m_client->EnsureContextSize(difficulty.major_ctam_difficulty_context_size)};
+        auto status{m_client->Status()};
+        if (status.context_size != difficulty.major_ctam_difficulty_context_size) {
+            if (status.pending_context_resizes != 0) {
+                throw std::runtime_error("CTAM connect commit cannot replace an unattached context-size transition");
+            }
+            status = m_client->EnsureContextSize(difficulty.major_ctam_difficulty_context_size);
+        }
         if (CtamTrunkMatchesBlock(status, pindex->nHeight, pindex->GetBlockHash(), difficulty.major_ctam_difficulty_context_size)) {
             // Already committed -- e.g. a self-mined block that
             // CtamMiningBackend::SolveHeader already committed as the
@@ -302,6 +308,7 @@ void CtamNodeSync::CommitReorgPivot(const std::vector<const CBlockIndex*>& disco
 
         const uint64_t distance{static_cast<uint64_t>(old_tip->nHeight - fork->nHeight)};
         if (fork->nHeight == 0 || distance > status.rewind_usable_depth ||
+            status.pending_context_resizes != 0 ||
             first_connected->nMajorWorkCtxSize != fork->nMajorWorkCtxSize) {
             // Genesis-boundary, history exhaustion, and a pivot that itself
             // consumes a context resize use the general ordered reconciler.
@@ -397,12 +404,30 @@ void CtamNodeSync::RepairActiveTip() noexcept
     }
 }
 
-void CtamNodeSync::EnsureProducerReady()
+void CtamNodeSync::EnsureProducerReady(uint32_t required_context_size)
 {
     AssertLockNotHeld(::cs_main);
     RepairActiveTip();
     if (m_dirty) {
         throw std::runtime_error("CTAM producer barrier could not align the trunk to the active BNG tip");
+    }
+
+    LOCK(GetCtamTrunkMutex());
+    auto status{m_client->Status()};
+    if (status.pending_context_resizes > 1) {
+        throw std::runtime_error("CTAM producer barrier found multiple unattached context-size transitions");
+    }
+    if (status.context_size != required_context_size) {
+        if (status.pending_context_resizes != 0) {
+            throw std::runtime_error("CTAM producer barrier cannot replace an unattached context-size transition");
+        }
+        status = m_client->EnsureContextSize(required_context_size);
+        if (status.pending_context_resizes != 1) {
+            throw std::runtime_error("CTAM context resize did not prepare exactly one child transition");
+        }
+    }
+    if (status.context_size != required_context_size) {
+        throw std::runtime_error("CTAM producer barrier did not reach the required child context size");
     }
 }
 

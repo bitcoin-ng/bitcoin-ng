@@ -35,6 +35,7 @@ constexpr int DEFAULT_CTAM_TIMEOUT_MS{5000};
 //! off exponentially towards CTAM_MINING_POLL_INTERVAL for longer jobs.
 constexpr auto CTAM_MINING_INITIAL_POLL_INTERVAL{std::chrono::milliseconds{1}};
 constexpr auto CTAM_MINING_POLL_INTERVAL{std::chrono::milliseconds{50}};
+constexpr auto CTAM_MINING_CANCELLATION_TIMEOUT{std::chrono::seconds{30}};
 
 std::array<unsigned char, CtamRestClient::OUTPUT_SIZE> CompactTargetFromBits(unsigned int bits)
 {
@@ -159,7 +160,7 @@ void NotifyCtamTipChanged()
 bool WaitForCtamMiningCancellation()
 {
     std::unique_lock lock{g_active_mining_mutex};
-    return g_active_mining_cv.wait_for(lock, std::chrono::seconds{30}, [] { return !g_active_mining; });
+    return g_active_mining_cv.wait_for(lock, CTAM_MINING_CANCELLATION_TIMEOUT, [] { return !g_active_mining; });
 }
 
 void InvalidateCtamVerificationBranches(std::string_view endpoint)
@@ -272,7 +273,12 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
     while (!job.IsTerminal()) {
         if (interrupt || g_ctam_tip_generation.load(std::memory_order_acquire) != tip_generation) {
             job = client.StopMiningJob(job.job_id);
+            const auto cancellation_deadline{
+                std::chrono::steady_clock::now() + CTAM_MINING_CANCELLATION_TIMEOUT};
             while (!job.IsTerminal()) {
+                if (std::chrono::steady_clock::now() >= cancellation_deadline) {
+                    throw std::runtime_error("CTAM mining job did not stop before the cancellation deadline");
+                }
                 std::this_thread::sleep_for(CTAM_MINING_POLL_INTERVAL);
                 job = client.GetMiningJob(job.job_id);
             }
@@ -357,8 +363,12 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
     if (commit.status != "committed") {
         throw std::runtime_error("CTAM winning branch commit failed with status: " + commit.status);
     }
-    if (!client.Status().state_in_sync) {
+    const auto committed_status{client.Status()};
+    if (!committed_status.state_in_sync) {
         throw std::runtime_error("CTAM winning branch committed live state but persistence is out of sync");
+    }
+    if (committed_status.pending_context_resizes != 0) {
+        throw std::runtime_error("CTAM winning branch commit did not consume the prepared context-size transition");
     }
     InvalidateCtamVerificationBranches(m_endpoint);
     header.nNonce = solved_header.nNonce;
@@ -379,15 +389,10 @@ bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& h
         expected_trunk_height = tip->nHeight;
         expected_trunk_hash = tip->GetBlockHash();
     }
-    {
-        // The validation-interface applier is intentionally asynchronous.
-        // Block production is the explicit barrier: converge any lag or dirty
-        // mined-winner state before checking the template's parent.
-        LOCK(GetCtamTrunkMutex());
-        EnsureCtamAlignedTo(chainman, tip, *m_client);
-        const auto status{m_client->EnsureContextSize(header.nMajorWorkCtxSize)};
-        RequireCtamTrunkState(status, tip->nHeight, tip->GetBlockHash(), header.nMajorWorkCtxSize);
-    }
+    // The RPC/template producer barrier owns alignment and resize. Mining
+    // never changes the live context implicitly; a stale template is simply
+    // abandoned and rebuilt against the new tip.
+    if (header.hashPrevBlock != expected_trunk_hash) return false;
     return SolveHeader(chainman.m_interrupt, header, max_tries, expected_trunk_height, expected_trunk_hash);
 }
 

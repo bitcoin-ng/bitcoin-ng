@@ -79,10 +79,11 @@ public:
     void RepairActiveTip() noexcept LOCKS_EXCLUDED(cs_main);
 
     //! Blocking producer barrier. Reconcile the CTAM trunk to the current BNG
-    //! active tip and fail loudly if the derived state cannot be repaired.
-    //! The caller must first drain validation-interface callbacks that were
-    //! queued by earlier tip movement.
-    void EnsureProducerReady() LOCKS_EXCLUDED(cs_main);
+    //! active tip, then prepare the context size required by that tip's next
+    //! child. A size change remains pending against the parent checkpoint
+    //! until the child is committed. The caller must first drain
+    //! validation-interface callbacks queued by earlier tip movement.
+    void EnsureProducerReady(uint32_t required_context_size) LOCKS_EXCLUDED(cs_main);
 
     bool IsDirty() const { return m_dirty.load(); }
     bool TrunkIncludes(const CBlockIndex* pindex) noexcept LOCKS_EXCLUDED(cs_main);

@@ -317,39 +317,38 @@ the rest oldest-first with one checkpointed commit per block.
     asynchronous trunk writer; the producer barrier is the sole coupling and guarantees a
     template never intentionally crosses that gap.
 
-## Phase E — epoch boundaries and context resize (OUC-005)
+## Phase E — epoch boundaries and context resize (OUC-005) — complete
 
-20. **Never bulk-resize before a multi-epoch replay.** Growth is path-independent, shrink is not, so
-    jumping straight to the tip's `nMajorWorkCtxSize` diverges from a node that stepped through each
-    epoch whenever a shrink falls in the skipped range. `ReplayAndCommitRun`'s per-step resize is
-    **load-bearing**, not an inefficiency to optimise away. Add a shrink-then-regrow test that pins
-    it.
+20. **Never bulk-resize before a multi-epoch replay — done.** `ReplayAndCommitRun()` segments at
+    every context-size change and applies each resize immediately before that segment's first
+    checkpoint. After every segment it verifies the exact height/hash, historical size,
+    persistence state and zero pending transitions. Unit coverage pins `27 → 28 → 27 → 28`
+    request and checkpoint order; functional reset/replay crosses the same forward shrink/regrow
+    history.
 
-21. **Implement cancel-on-tip-change (D2).** One path handles every tip movement, epoch crossing
-    or not: stop the running job (`POST /mining/{job_id}/stop`, then poll `GET /mining/{job_id}`
-    to terminal — the stop is cooperative, honored at a 1024-nonce chunk boundary), set the new
-    tip's difficulty, resize if `nMajorWorkCtxSize` changed, start a fresh job. The resize belongs
-    to that path; the mining call never resizes implicitly
-    (`impl-branch-managed-mining.md` § Step 6). A `409 mining-job-running` reaching a resize means
-    the cancel was skipped or lost — a bug to fix, not a state to retry around. The one place that
-    can produce a 409 with no tip change and nothing to cancel is `VerifyHeader`'s
-    `EnsureContextSize`, which should not be resizing at all; item 10 removes it.
+21. **Cancel on every tip change (D2) — done.** Synchronous `ActiveTipChange` increments the
+    mining generation without doing REST I/O. The active worker observes that generation,
+    submits `POST /mining/{job_id}/stop`, polls to a terminal state when necessary, and releases
+    its guard before the tip applier or producer barrier continues. A focused concurrent mock
+    test proves the stop call occurs and no stale winner is committed. Resize does not retry
+    `mining-job-running`; reaching that response remains a loud orchestration failure.
 
-22. **Implement the retarget→resize→checkpoint sequence, shrink included.** D1 decided it, so this
-    is wiring: where `GetNextCtamMajor()` differs from the live `/status.context_size`, call
-    `POST /admin/context-size` before the epoch's first block is hashed — up or down, one path.
-    The trunk still names the parent while `pending_context_resizes` is 1; the epoch's first block
-    is hashed on a branch at the new size; its checkpointed commit consumes the transition. Two
-    things to get right: the transition must attach to exactly the intended child (a misattached
-    one corrupts the journal's size reconstruction, and therefore rewind), and verification must
-    never consume one — no commit inside `ContextualCheckBlockHeader` (item 11). Nothing here
-    waits on reclamation. Unblocks reorg test 3.
+22. **Retarget → resize → checkpoint, shrink included — done.** The producer barrier computes
+    `GetNextCtamMajor()` from a stable active tip, drains its queued tip movement, reconciles CTAM,
+    and calls `POST /admin/context-size` before building the child template. It accepts at most
+    one already-prepared transition for the same required size and refuses to stack or replace
+    unattached transitions. `SolveHeader` no longer aligns or resizes: it checks the template
+    parent and prepared trunk, mines on the new-size branch, then requires the winning checkpoint
+    to consume `pending_context_resizes`. Shrink only checks the logical size; retained backing is
+    deliberately allowed to remain larger.
 
-23. **Use mixed-size rewind across epoch boundaries.** Supply the tip and target context-size
-    assertions derived from BNG ancestry, parse the returned historical branch size, and test
-    grow, shrink, alternating transitions, and a restart with pending resize data. A resize no
-    longer truncates the runway. Fall back only when `/status.rewind_usable_depth` or a typed
-    history error says retained history is unavailable.
+23. **Mixed-size rewind across epoch boundaries — done.** Rewind supplies BNG-derived tip and
+    target context assertions and validates the returned historical size and identity metadata.
+    The advertised `rewind_usable_depth`, not a resize boundary, decides whether rewind is
+    possible; unavailable history falls back to durable reset plus ordered replay. Functional
+    coverage now crosses grow, forward shrink, regrow, repeated invalidate/reconsider, deep
+    reset/replay, and a bitcoind restart while a persisted resize remains pending against its
+    parent checkpoint.
 
 ## Phase F — fast-forward (OUC-002)
 

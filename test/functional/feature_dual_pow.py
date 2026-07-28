@@ -20,7 +20,7 @@ larger ``nMajorWorkCtxSize``, the production barrier resizes the daemon via
 follows the chain. Header verification itself remains branch-local and never
 resizes or commits the trunk.
 
-Five phases, choreographed with ``setmocktime`` (no wall-clock waiting):
+Six phases, choreographed with ``setmocktime`` (no wall-clock waiting):
 
   A. Energy week, rising hashrate: blocks 150s apart inside week 0. Every
      4-block boundary tightens ``nBits``; ``major_work_ctx_size`` stays 27.
@@ -34,7 +34,9 @@ Five phases, choreographed with ``setmocktime`` (no wall-clock waiting):
      resize orchestration.
   D. Reject a template-derived header with a non-consensus context size, and
      separately reject one below the absolute context-size floor.
-  E. Invalidate/reconsider across a resize twice, then rewind beyond CTAM's
+  E. Force a forward 29 -> 28 shrink and 28 -> 29 regrow, proving ordered
+     transitions, prepared-transition consumption, and soft backing release.
+  F. Invalidate/reconsider across a resize twice, then rewind beyond CTAM's
      retained runway and require reset plus ordered replay to reconverge.
 """
 
@@ -183,7 +185,68 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
         below_floor.nMajorWorkCtxSize = CTX_SIZE_DEFAULT - 1
         assert_equal(node.submitblock(below_floor.serialize().hex()), "bad-major-work-ctx-size")
 
-    def phase_e_reorg_across_resize_and_history_runway(self, ctam, memory_headers):
+    def phase_e_shrink_then_regrow(self, ctam):
+        node = self.nodes[0]
+        self.log.info("Phase E - shrink then regrow applies context transitions in chain order")
+
+        tip = node.getblockheader(node.getbestblockhash())
+        assert_equal(tip["height"] + 2, 6 * RETARGET_INTERVAL)
+        assert_equal(tip["major_work_ctx_size"], 29)
+
+        # Height 24 retargets from blocks 20..23. Place block 23 exactly at
+        # twice the target timespan from block 20 so block 24 shrinks by one.
+        period_first = node.getblockheader(node.getblockhash(5 * RETARGET_INTERVAL))
+        shrink_parent_time = period_first["time"] + 2 * RETARGET_INTERVAL * TARGET_SPACING
+        self.mine_block(shrink_parent_time)
+        boundary_time = shrink_parent_time + FAST_SPACING
+
+        # Prepare, but do not mine, the shrink block. The resize is persisted
+        # against the height-23 parent and must survive a bitcoind restart
+        # without being duplicated, discarded, or attached to another block.
+        node.setmocktime(boundary_time)
+        template = node.getblocktemplate({"rules": ["segwit"]})
+        assert_equal(template["height"], 6 * RETARGET_INTERVAL)
+        assert_equal(template["major_work_ctx_size"], 28)
+        prepared_parent = node.getbestblockhash()
+        status = ctam.status()
+        assert_equal(status["context_size"], 28)
+        assert_equal(status["pending_context_resizes"], 1)
+        assert_equal(status["bng_block_hash"], prepared_parent)
+        assert_equal(status["state_in_sync"], True)
+
+        self.restart_node(0, extra_args=self.extra_args[0])
+        node = self.nodes[0]
+        status = ctam.status()
+        assert_equal(status["context_size"], 28)
+        assert_equal(status["pending_context_resizes"], 1)
+        assert_equal(status["bng_block_hash"], prepared_parent)
+
+        shrink = self.mine_block(boundary_time)
+        assert_equal(shrink["height"], 6 * RETARGET_INTERVAL)
+        assert_equal(shrink["major_work_ctx_size"], 28)
+
+        status = ctam.status()
+        assert_equal(status["context_size"], 28)
+        assert_greater_than_or_equal(status["backing_context_size"], 29)
+        assert_equal(status["pending_context_resizes"], 0)
+        assert_equal(status["bng_block_hash"], shrink["hash"])
+
+        # Four fast blocks put the next boundary at height 28. Its observed
+        # period is inside the <= target/2 threshold, so memory regrows to 29.
+        regrow_headers = []
+        for i in range(1, RETARGET_INTERVAL + 1):
+            regrow_headers.append(self.mine_block(shrink["time"] + i * FAST_SPACING))
+        regrow = regrow_headers[-1]
+        assert_equal(regrow["height"], 7 * RETARGET_INTERVAL)
+        assert_equal(regrow["major_work_ctx_size"], 29)
+
+        status = ctam.status()
+        assert_equal(status["context_size"], 29)
+        assert_equal(status["pending_context_resizes"], 0)
+        assert_equal(status["bng_block_hash"], regrow["hash"])
+        self.log.info("  context shrank 29 -> 28 and regrew 28 -> 29 with every transition checkpointed")
+
+    def phase_f_reorg_across_resize_and_history_runway(self, ctam, memory_headers):
         node = self.nodes[0]
         full_tip = node.getbestblockhash()
         full_height = node.getblockcount()
@@ -196,7 +259,7 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
         rewind_tip = transition["previousblockhash"]
         rewind_header = node.getblockheader(rewind_tip)
 
-        self.log.info("Phase E - invalidate/reconsider across a CTAM resize boundary")
+        self.log.info("Phase F - invalidate/reconsider across a CTAM resize boundary")
         for attempt in range(2):
             node.invalidateblock(transition["hash"])
             assert_equal(node.getbestblockhash(), rewind_tip)
@@ -254,7 +317,8 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
             timestamp = self.phase_b_cross_into_memory_week()
             memory_headers = self.phase_c_memory_week_raises_ctx_size(ctam, timestamp)
             self.phase_d_reject_invalid_ctx_size()
-            self.phase_e_reorg_across_resize_and_history_runway(ctam, memory_headers)
+            self.phase_e_shrink_then_regrow(ctam)
+            self.phase_f_reorg_across_resize_and_history_runway(ctam, memory_headers)
 
             self.stop_node(0)
             # Leave the (possibly shared) daemon at the default context so

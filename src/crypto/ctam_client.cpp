@@ -991,6 +991,10 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
         }
 
         if (segment_context != live_context_size) {
+            if (status.pending_context_resizes != 0) {
+                throw std::runtime_error(
+                    "CTAM replay cannot stack a context resize onto an unattached transition");
+            }
             const auto resize = AdminResizeContext(segment_context);
             live_context_size = resize.new_context_size;
         }
@@ -1015,6 +1019,21 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
                 throw std::runtime_error(strprintf("CTAM commit for BNG height %u failed with status: %s",
                                                    checkpoint.bng_height, commit.status));
             }
+
+            // A resize is prepared against the segment's parent and must be
+            // consumed by this exact checkpoint, never by a later segment.
+            status = Status();
+            if (!status.bng_height || *status.bng_height != checkpoint.bng_height ||
+                !status.bng_block_hash || *status.bng_block_hash != checkpoint.bng_block_hash ||
+                status.context_size != segment_context ||
+                status.pending_context_resizes != 0) {
+                throw std::runtime_error(strprintf(
+                    "CTAM replay commit for BNG height %u did not consume its context transition at the intended checkpoint",
+                    checkpoint.bng_height));
+            }
+            if (!status.state_in_sync) {
+                throw std::runtime_error("CTAM replay committed live state but persistence is out of sync");
+            }
         } catch (...) {
             if (branch_key != 0) {
                 try { DeleteBranch(branch_key); } catch (...) {}
@@ -1024,11 +1043,7 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
         begin = end;
     }
 
-    StatusResult final_status{Status()};
-    if (!final_status.state_in_sync) {
-        throw std::runtime_error("CTAM replay committed live state but persistence is out of sync");
-    }
-    return final_status;
+    return status;
 }
 
 CtamRestClient::StatusResult CtamRestClient::EnsureReadyForMining(const CTAMDifficultyTriple& difficulty) const

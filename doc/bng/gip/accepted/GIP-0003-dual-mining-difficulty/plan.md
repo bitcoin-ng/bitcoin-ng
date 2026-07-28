@@ -112,8 +112,8 @@ Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Cor
 | `src/validation.cpp` | In `ContextualCheckBlockHeader`, next to `bad-diffbits`: reject `bad-ctam-major` when `block.nMajorWorkCtxSize != GetNextCtamMajor(...)`. Keep the existing floor check. **Without this the memory retarget is unenforceable** (today any value ≥ 27 passes). |
 | `src/crypto/ctam_client.{h,cpp}` | Implement the CTAM 0.5 branch lifecycle and three-call rewind; full live/backing/runway status; reset/state/save/load persistence; `clone_from`; full-width identifiers; typed problem codes; idempotent transport retry; and the shared-client surface. |
 | `src/node/context.h`, `src/validation.{h,cpp}` | Own one CTAM backend/client per node and route consensus validation through it. Preserve typed invalid-header, branch-state, trunk-moved and backend-unavailable outcomes. |
-| `src/node/ctam_miner.{h,cpp}` | Verify exclusively on branches; retain ordered header lineages; send paired trunk-generation preconditions; rebuild once after a typed tip mismatch; cancel stale mining jobs; align and resize before production; require persisted commits. |
-| `src/node/ctam_sync.{h,cpp}` | Reuse the node-owned client; follow committed tip movement, atomically pivot reorgs, fall back to reset plus ordered replay beyond the live runway, and lazily repair dirty state. |
+| `src/node/ctam_miner.{h,cpp}` | Verify exclusively on branches; retain ordered header lineages; send paired trunk-generation preconditions; rebuild once after a typed tip mismatch; cancel stale mining jobs; require a prepared trunk and persisted, transition-consuming winner commits. |
+| `src/node/ctam_sync.{h,cpp}` | Reuse the node-owned client; follow committed tip movement, prepare the next child context at the producer barrier, atomically pivot reorgs, fall back to reset plus ordered replay beyond the live runway, and lazily repair dirty state. |
 | CTAM resize orchestration | When a retarget moves `nMajorWorkCtxSize` **either way**, BNG calls `POST /admin/context-size` before the first block of the new period is mined — grow reseeds from `minrndseed.blob` (README §4, GIP-0004 `protocol-extension.md`); shrink lowers the logical limit and leaves reclamation to CTAM (§5.4). Verification never resizes. |
 | RPC | Declare the complete BNG `getblocktemplate` result schema, including CTAM header layout metadata; drain queued tip movement and reconcile CTAM before `getblocktemplate` / `generate*` build a template. |
 
@@ -127,9 +127,11 @@ Coverage is split deliberately:
   three-call rewind, stable error codes and validation taxonomy, branch-only verification,
   off-tip parent rewind, ordered retained-header lineages, fail-closed rewind response metadata,
   paired trunk-generation preconditions, bounded tip-mismatch rebuild, genesis zero-state
-  mapping, forbidden-mutation invariants, job/commit behaviour and persistence lag.
+  mapping, forbidden-mutation invariants, tip-change job cancellation, ordered shrink/regrow
+  replay, transition consumption, job/commit behaviour and persistence lag.
 - `test/functional/feature_dual_pow.py` crosses both alternating weeks, rejects invalid energy and
-  memory values, crosses repeated resize boundaries, and exercises deep reset/replay.
+  memory values, grows, shrinks and regrows the live context, restarts with a prepared resize,
+  crosses repeated mixed-size rewind boundaries, and exercises deep reset/replay.
 - `test/functional/ctam_node_isolation.py` runs three independent daemons through fresh header
   sync, retained branch lineages, producer-barrier repair of an unsubmitted mined winner, a
   competing-fork replacement pivot and sequential mining.
@@ -314,7 +316,8 @@ The tip-movement hook therefore stays on the validation interface, `!cs_main`, a
 inline `ConnectTip`/`DisconnectTip` shape is withdrawn — it holds the node's global lock across a
 REST round-trip once per connected block and makes a daemon hiccup a candidate reason to fail block
 connection, which a derived cache must never be. The trunk's lag behind the tip is legal everywhere
-it is not explicitly closed; only block *production* (`SolveHeader`'s `RequireCtamTrunkState`) needs
-`trunk == tip`, and it waits at an explicit barrier of its own. Note that mining is the case that
-commits *early*, before full body validation — but it is not the only writer: a node that never
-mines still advances its trunk on every connected block.
+it is not explicitly closed; only block *production* needs `trunk == tip`. The producer RPC barrier
+drains queued movement, reconciles the trunk and prepares the next context size before template
+construction; `SolveHeader` only checks that prepared state and never resizes implicitly. Note
+that mining is the case that commits *early*, before full body validation — but it is not the only
+writer: a node that never mines still advances its trunk on every connected block.

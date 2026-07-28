@@ -25,6 +25,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -244,6 +245,13 @@ std::string JobJson(std::string status, bool found, uint64_t branch_key, bool br
         EASY_ENERGY_DIFFICULTY,
         CTAM_CONTEXT_SIZE,
         CTAM_MINOR_ROUNDS);
+}
+
+std::string CtaJson(uint64_t branch_key)
+{
+    return strprintf(
+        R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":%u,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})",
+        branch_key);
 }
 
 CBlockHeader Header()
@@ -518,6 +526,64 @@ BOOST_AUTO_TEST_CASE(client_0_5_admin_persistence_reset_and_resize_surfaces)
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
+BOOST_AUTO_TEST_CASE(replay_applies_shrink_then_regrow_in_checkpoint_order)
+{
+    const std::string hash{uint256::ONE.ToString()};
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status", StatusJson(0, hash, 27)},
+        {EVHTTP_REQ_POST, "/admin/context-size", R"({"old":27,"new":28,"old_backing_context_size":27,"new_backing_context_size":28})"},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", CtaJson(41)},
+        {EVHTTP_REQ_POST, "/branches/41/commit", R"({"status":"committed"})"},
+        {EVHTTP_REQ_GET, "/status", StatusJson(1, hash, 28)},
+        {EVHTTP_REQ_POST, "/admin/context-size", R"({"old":28,"new":27,"old_backing_context_size":28,"new_backing_context_size":28})"},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", CtaJson(42)},
+        {EVHTTP_REQ_POST, "/branches/42/commit", R"({"status":"committed"})"},
+        {EVHTTP_REQ_GET, "/status", StatusJson(2, hash, 27)},
+        {EVHTTP_REQ_POST, "/admin/context-size", R"({"old":27,"new":28,"old_backing_context_size":28,"new_backing_context_size":28})"},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", CtaJson(43)},
+        {EVHTTP_REQ_POST, "/branches/43/commit", R"({"status":"committed"})"},
+        {EVHTTP_REQ_GET, "/status", StatusJson(3, hash, 28)},
+    }};
+    CtamRestClient client{CTAMClientOptions{.base_url = server.Url(), .timeout_ms = 5000}};
+
+    const std::array<unsigned char, 1> work_1{1};
+    const std::array<unsigned char, 1> work_2{2};
+    const std::array<unsigned char, 1> work_3{3};
+    const auto difficulty = [](uint32_t context_size) {
+        return CTAMDifficultyTriple{
+            .energy_difficulty = EASY_ENERGY_DIFFICULTY,
+            .major_ctam_difficulty_context_size = context_size,
+            .minor_ctam_difficulty_rounds = CTAM_MINOR_ROUNDS,
+        };
+    };
+    const std::array<CtamRestClient::CtamReplayStep, 3> run{{
+        {.work_bytes = work_1, .difficulty = difficulty(28), .bng_height = 1, .bng_block_hash = hash},
+        {.work_bytes = work_2, .difficulty = difficulty(27), .bng_height = 2, .bng_block_hash = hash},
+        {.work_bytes = work_3, .difficulty = difficulty(28), .bng_height = 3, .bng_block_hash = hash},
+    }};
+
+    const auto status{client.ReplayAndCommitRun(run)};
+    BOOST_REQUIRE(status.bng_height);
+    BOOST_CHECK_EQUAL(*status.bng_height, 3U);
+    BOOST_CHECK_EQUAL(status.context_size, 28U);
+    BOOST_CHECK_EQUAL(status.pending_context_resizes, 0U);
+
+    const auto requests{server.Requests()};
+    BOOST_REQUIRE_EQUAL(requests.size(), 13U);
+    for (const auto [request_index, expected_size] :
+         std::array<std::pair<size_t, uint32_t>, 3>{{{1, 28}, {5, 27}, {9, 28}}}) {
+        BOOST_CHECK_EQUAL(requests[request_index].path, "/admin/context-size");
+        BOOST_CHECK_EQUAL(ParseBody(requests[request_index].body)["context_size"].getInt<uint32_t>(), expected_size);
+    }
+    for (const auto [request_index, expected_height] :
+         std::array<std::pair<size_t, uint64_t>, 3>{{{3, 1}, {7, 2}, {11, 3}}}) {
+        const UniValue body{ParseBody(requests[request_index].body)};
+        BOOST_CHECK_EQUAL(body["bng_height"].getInt<uint64_t>(), expected_height);
+        BOOST_CHECK_EQUAL(body["bng_block_hash"].get_str(), hash);
+    }
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
 BOOST_AUTO_TEST_CASE(solve_header_commits_winning_branch)
 {
     MockCtamServer server{{
@@ -721,6 +787,50 @@ BOOST_AUTO_TEST_CASE(stopped_and_exhausted_jobs_do_not_commit)
         BOOST_CHECK(!HasBranchCommitRequest(server.Requests()));
         BOOST_CHECK(!server.SawUnexpectedRequest());
     }
+}
+
+BOOST_AUTO_TEST_CASE(tip_change_stops_active_mining_job)
+{
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
+        {EVHTTP_REQ_POST, "/mining", JobJson("running", false, 42, false, "null", 0)},
+        {EVHTTP_REQ_GET, "/mining/1", JobJson("running", false, 42, false, "null", 1), HTTP_OK, std::chrono::milliseconds{50}},
+        {EVHTTP_REQ_POST, "/mining/1/stop", JobJson("stopped", false, 42, false, "null", 0)},
+    }};
+    CBlockHeader header = Header();
+    uint64_t max_tries{100};
+    ArgsManager args;
+    ConfigureArgs(args, server);
+    node::CtamMiningBackend backend{args};
+
+    bool solved{true};
+    std::exception_ptr failure;
+    std::thread miner{[&] {
+        try {
+            solved = backend.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE);
+        } catch (...) {
+            failure = std::current_exception();
+        }
+    }};
+
+    bool job_polled{false};
+    for (int attempt = 0; attempt < 1000; ++attempt) {
+        if (HasRequestPath(server.Requests(), "/mining/1")) {
+            job_polled = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    node::NotifyCtamTipChanged();
+    miner.join();
+
+    BOOST_REQUIRE(job_polled);
+    if (failure) std::rethrow_exception(failure);
+    BOOST_CHECK(!solved);
+    BOOST_CHECK_EQUAL(header.nNonce, 0U);
+    BOOST_CHECK(HasRequestPath(server.Requests(), "/mining/1/stop"));
+    BOOST_CHECK(!HasBranchCommitRequest(server.Requests()));
+    BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
 BOOST_AUTO_TEST_CASE(malformed_winning_job_is_rejected)

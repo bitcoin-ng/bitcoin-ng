@@ -171,15 +171,37 @@ static bool GenerateBlock(ChainstateManager& chainman, CtamMiningBackend& backen
     return true;
 }
 
-static void EnsureCtamProducerReady(NodeContext& node)
+static void EnsureCtamProducerReady(NodeContext& node, ChainstateManager& chainman)
 {
     AssertLockNotHeld(cs_main);
     try {
-        // CTAM tip movement is applied on the validation-interface worker.
-        // Drain every transition queued before this producer request, then
-        // reconcile once more to close dirty and unsubmitted-winner gaps.
-        Assert(node.validation_signals)->SyncWithValidationInterfaceQueue();
-        Assert(node.ctam_sync)->EnsureProducerReady();
+        for (;;) {
+            uint256 expected_tip;
+            uint16_t required_context_size;
+            {
+                LOCK(cs_main);
+                const CBlockIndex* tip{Assert(chainman.ActiveChain().Tip())};
+                expected_tip = tip->GetBlockHash();
+                required_context_size = GetNextCtamMajor(tip, chainman.GetParams().GetConsensus());
+            }
+
+            // CTAM tip movement is applied on the validation-interface
+            // worker. Drain every transition queued before this producer
+            // request, repair dirty/unsubmitted-winner gaps, and prepare the
+            // next child's context size before constructing its template.
+            Assert(node.validation_signals)->SyncWithValidationInterfaceQueue();
+            if (!WITH_LOCK(cs_main, return chainman.ActiveChain().Tip()->GetBlockHash() == expected_tip)) {
+                continue;
+            }
+            Assert(node.ctam_sync)->EnsureProducerReady(required_context_size);
+
+            // A tip change while the off-lock barrier ran may imply a
+            // different next context size. Retry rather than stacking an
+            // unattached resize onto the wrong parent.
+            if (WITH_LOCK(cs_main, return chainman.ActiveChain().Tip()->GetBlockHash() == expected_tip)) {
+                return;
+            }
+        }
     } catch (const std::exception& e) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, strprintf("CTAM producer barrier failed: %s", e.what()));
     }
@@ -189,7 +211,7 @@ static UniValue generateBlocks(NodeContext& node, ChainstateManager& chainman, M
 {
     UniValue blockHashes(UniValue::VARR);
     while (nGenerate > 0 && !chainman.m_interrupt) {
-        EnsureCtamProducerReady(node);
+        EnsureCtamProducerReady(node, chainman);
         std::unique_ptr<BlockTemplate> block_template(miner.createNewBlock({ .coinbase_output_script = coinbase_output_script }));
         CHECK_NONFATAL(block_template);
 
@@ -398,7 +420,7 @@ static RPCHelpMan generateblock()
     CBlock block;
 
     ChainstateManager& chainman = EnsureChainman(node);
-    EnsureCtamProducerReady(node);
+    EnsureCtamProducerReady(node, chainman);
     {
         LOCK(chainman.GetMutex());
         {
@@ -888,7 +910,7 @@ static RPCHelpMan getblocktemplate()
 
     {
         REVERSE_LOCK(cs_main_lock, cs_main);
-        EnsureCtamProducerReady(node);
+        EnsureCtamProducerReady(node, chainman);
     }
     tip = CHECK_NONFATAL(miner.getTip()).value().hash;
 
