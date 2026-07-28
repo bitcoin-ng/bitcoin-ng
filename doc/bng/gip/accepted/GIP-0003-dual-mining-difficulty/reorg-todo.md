@@ -123,6 +123,36 @@ All resolved. Nothing in this list is gated on a pending decision.
 
 ---
 
+## Phase 0 — a decided consensus rule that the code does not implement
+
+36. **Narrow `GetNextCtamMajor` to `{-1, 0, +1}`.** D7 / [`plan.md` §5.3](plan.md) decided the KISS
+    step range on 2026-07-28, and [`plan.md` §2](plan.md) documents it as
+    `delta = clamp(trunc(-log2 r), -1, +1)` — but
+    [`pow.cpp:129-132`](../../../../../src/pow.cpp) still carries the original four-branch
+    staircase with `delta = 2` and `delta = -2` live:
+
+    ```cpp
+    if      (actual_timespan <= params.nPowTargetTimespan / 4) delta = 2;
+    else if (actual_timespan <= params.nPowTargetTimespan / 2) delta = 1;
+    else if (actual_timespan >= params.nPowTargetTimespan * 4) delta = -2;
+    else if (actual_timespan >= params.nPowTargetTimespan * 2) delta = -1;
+    ```
+
+    So `bad-ctam-major` ([`validation.cpp:4232`](../../../../../src/validation.cpp)) currently
+    enforces a rule the spec no longer states, and a ≥4× timespan quadruples every node's context
+    in one step — the 4× memory transition §5.3 deliberately removed.
+    *Done when:* the outer `±2` branches are gone (the `/4` and `*4` cases produce `±1`), the floor
+    still wins, and retarget test 2 asserts that a timespan extreme enough for the old `±2` yields
+    `±1`. Two places move with it:
+    [`feature_dual_pow.py:30`](../../../../../test/functional/feature_dual_pow.py) (docstring says
+    `27 -> 29 -> 31`; becomes `27 -> 28 -> 29`) and `:139` (comment says `+1/+2`). The
+    `final_ctx >= 29` assertion at `:151` holds either way — two boundaries at `+1` land exactly on
+    29 — so the suite will not fail loudly when the rule changes under it. Tighten it to equality
+    while you are there. Consensus-affecting, independent of every CTAM item, and cheap — do it
+    first.
+
+---
+
 ## Phase A — port the client to CTAM 0.5.0 (blocks everything)
 
 1. **Replace `CtamRestClient::Rewind()` with the three-call branch rewind.**
@@ -155,7 +185,14 @@ All resolved. Nothing in this list is gated on a pending decision.
    diagnosis; do not use its on-disk raw depth as the live planning value. Every rewind caller
    keeps a reset+ordered-replay fallback for genuine history exhaustion.
 
-5. **Add `POST /admin/state/save` (and decide on `/load`).** Needed for item 27 and for explicit
+5. **Add `POST /admin/state/save` and `POST /admin/state/load`.** Both shipped in 0.5.0
+   ([`03-admin.md`](../../../../ctam/api/03-admin.md)); nothing to decide, and `/load` is what
+   item 27 needs. `/load` swaps a persisted checkpoint into the **running** daemon without a
+   restart, fails closed (fully decoded and validated before any live field is touched), takes
+   optional `expect_height` / `expect_block_hash` preconditions, and adopts the *stored* context
+   size — `context_size_changed: true` invalidates in-flight mining work. A non-default `path` is
+   honored only under the `--state-load-root` launch flag, which is unset by default (`403`
+   otherwise). Needed also for explicit
    operational durability. The old silent `let _ = self.save_state()` bug was fixed before
    0.4.0: commit remains applied, but `/status.state_in_sync` and
    `/admin/state.last_save_error` report a failed best-effort checkpoint. Parse and act on those
@@ -239,15 +276,28 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
     a reorg but before the VI queue drains fails that precondition. Add an explicit barrier — drain
     the queue, or reconcile on demand — at template build and at `getblocktemplate` / `generate*`.
 
-14. **Choose and verify the reorg transition shape.** `ActivateBestChainStep` disconnects to the fork
-    point and then connects forward, but it can return early and be re-entered
-    ([`:3321`–`:3397`](../../../../../src/validation.cpp)), so CTAM sees the sequence in slices.
-    The staged shape pure-pops to the common ancestor and then commits forward one block at a
-    time. CTAM 0.5.0 also permits a mutated rewind branch to atomically replace the suffix. Decide
-    whether to use that capability; if so, never collapse multiple adopted blocks into one
-    operand where later one-block disconnect is required. In either shape, confirm a
-    partially-applied reorg leaves the trunk on a real block of some chain and the next slice
-    repairs rather than compounds.
+14. **Reorg transition shape — use CTAM 0.5.0's replacement commit. Decided 2026-07-28.**
+    `ActivateBestChainStep` disconnects to the fork point and then connects forward, but it can
+    return early and be re-entered ([`:3321`–`:3397`](../../../../../src/validation.cpp)), so CTAM
+    sees the sequence in slices. The staged shape — pure-pop to the common ancestor, then commit
+    forward one block at a time — leaves the trunk parked on the fork point between two
+    independent calls, which is the state a partially-applied reorg gets stuck in.
+
+    A mutated rewind branch supplied with `bng_height` + `bng_block_hash` collapses that pair into
+    one atomic operation. Use it, with this operand discipline:
+
+    > **One replacement commit consumes the disconnect run plus the first adopted block. Every
+    > subsequent adopted block is an ordinary one-block commit.**
+
+    That keeps item 15's invariant intact above the fork — one operand per block, so a later
+    single-block disconnect is still a single-operand rewind — while making the actual pivot
+    atomic. Do **not** collapse an N-block suffix into one operand; the atomicity worth having is
+    at the fork point, not across the whole adopted run. Each re-entered slice that begins with a
+    disconnect starts a new replacement commit.
+
+    Missing metadata on a dirty rewind branch is `409 reorg-metadata-required` — a caller bug, not
+    a fallback path. Confirm a partially-applied reorg leaves the trunk on a real block of some
+    chain and the next slice repairs rather than compounds.
 
 15. **`DisconnectTip`: exactly one rewind operand per disconnected block.** Depends on item 1.
     Height 1 is a reset, not a rewind — the height-zero boundary is the daemon's null-metadata state
@@ -319,10 +369,17 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
 
 24. **Segmented fast-forward instead of branch/commit per block.** One branch, many replays, one
     commit — but segment at (a) every epoch boundary, because CTAM 0.5.0 branches preserve their
-    own logical size and do not change size when the live trunk resizes, and (b) every N blocks,
-    since one commit is one rewind operand and an unsegmented run leaves you able to rewind to
-    *before* it and nowhere inside. Apply all epoch transitions in order. Cold-start catch-up is
-    the clear win; mid-chain is a judgement call.
+    own logical size and do not change size when the live trunk resizes, and (b) **every 16
+    blocks**, since one commit is one rewind operand and an unsegmented run leaves you able to
+    rewind to *before* it and nowhere inside. Apply all epoch transitions in order.
+
+    16 matches the rewind runway, so a full set of retained operands spans 256 fast-forwarded
+    blocks. The cost is granularity: inside a segment there is no rewind target, so a disconnect
+    landing mid-segment rewinds the whole 16 and replays the prefix. That is acceptable precisely
+    because fast-forward is catch-up work far from the tip, where reorgs do not reach — and it is
+    the reason fast-forward must **stop short of the tip and hand over to per-block connect**
+    (item 12) rather than segmenting all the way up. Cold-start catch-up is the clear win;
+    mid-chain is a judgement call.
 
 ## Phase G — reconciliation and persistence (OUC-003)
 
@@ -334,10 +391,23 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
 26. **Confirm chain selection never consults CTAM.** `FindMostWorkChain` stays `nBits`-only —
     decided, D6 above. Assert it in a test rather than leaving it as an absence.
 
-27. **assumeutxo / background chainstate.** `BlockConnected` skips `ChainstateRole::BACKGROUND`
-    ([`ctam_sync.cpp:221`](../../../../../src/node/ctam_sync.cpp)); a snapshot jump still has no
-    cheap path to a matching trunk. Item 5's `state/save` + `load` is the plausible answer — ship a
-    warmed state dir alongside the snapshot. Future work; record the gap now.
+27. **assumeutxo / background chainstate — the mechanism shipped; wire it.** `BlockConnected`
+    skips `ChainstateRole::BACKGROUND`
+    ([`ctam_sync.cpp:221`](../../../../../src/node/ctam_sync.cpp)), and a snapshot jump used to
+    have no cheap path to a matching trunk. It does now: `POST /admin/state/load` exists in 0.5.0
+    and names this use case outright — *"backs a hot state-directory swap and assumeutxo-style
+    'jump to a pre-baked trunk'"* ([`03-admin.md`](../../../../ctam/api/03-admin.md)). No longer
+    future work.
+    *Shape:* ship a warmed state dir alongside the snapshot; on load, pass the snapshot's height
+    and hash as `expect_height` / `expect_block_hash` so a mismatched pair of artifacts fails
+    closed rather than producing a plausible-looking wrong trunk; launch the daemon with
+    `--state-load-root` pointing at the snapshot staging directory. The load adopts the stored
+    context size, which is the correct behaviour here — the baked trunk's size is the snapshot
+    height's `nMajorWorkCtxSize`, not the live one — and it is written through to `--state-path`,
+    so a later restart reproduces it.
+    *Still open:* the background chainstate itself. `/load` gives the snapshot chainstate a trunk;
+    it does not give the BACKGROUND re-validation one, which has no second daemon to run against.
+    Keep the skip and state the limitation.
 
 ## Phase H — tests
 
@@ -362,8 +432,9 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
     reclaimed `backing_context_size`, and drop the planned `xfail`s), 4 tip flapping (needs 3's
     helpers), 5 multinode (needs 30), 6
     cross-branch header rejection with chainwork staying `nBits`-only (needs 26), 7 partial-period
-    fork. If item 14 adopts replacement commits, add a positive matrix for untouched pure pop vs.
-    dirty replacement commit, including a later rewind of the replacement operand.
+    fork. Item 14 adopted replacement commits, so add the positive matrix: untouched pure pop vs.
+    dirty replacement commit, a later rewind of the replacement operand, and — per 14's operand
+    discipline — that a reorg adopting N blocks leaves N operands, not one.
 
 32. **Add the negative tests the invariants imply:** a commit without checkpoint fields clears the
     journal; a rewound branch reused across a commit; an ambiguous `POST` must reconcile rather than
@@ -414,3 +485,6 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
 
 **1 → 2 → 4 → (10, 15) → 16 → 12/13 → 31.** Everything else parallelises, but no reorg scenario can
 pass until the client stops calling a route that no longer exists.
+
+Item **36** sits outside that chain entirely — a consensus rule that already diverges from its
+decision, fixable in four lines, with nothing gating it. Do it first regardless.

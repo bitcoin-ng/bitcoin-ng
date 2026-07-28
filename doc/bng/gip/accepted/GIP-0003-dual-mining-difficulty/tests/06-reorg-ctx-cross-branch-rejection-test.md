@@ -70,12 +70,9 @@ the call count is flat is cheap insurance against that ordering regressing silen
 
 ## Part B — chain selection stays nBits-only (and why that's safe)
 
-[`plan.md`](../plan.md) §5 open item 3 leaves this explicitly undecided: *"Chainwork weighting —
-chainwork derives from `nBits` today; should a larger `nMajorWorkCtxSize` also weight
-`GetBlockProof`? ... decide before any mainnet activation."* This part of the test doesn't resolve
-that question — it pins *today's* behavior (`GetBlockProof`, [`src/chain.cpp:126-139`](../../../../../../src/chain.cpp#L126-L139),
-reads only `nBits`) so a change to that behavior is a deliberate, visible decision rather than a
-silent drift.
+The rule and its reasoning are [`plan.md` §5.2](../plan.md). This part asserts it: `GetBlockProof`
+([`src/chain.cpp:126-139`](../../../../../../src/chain.cpp#L126-L139)) reads only `nBits`, and
+`FindMostWorkChain` never consults CTAM.
 
 This is safe precisely *because* of Part A: every header's ctx is pinned to one correct value per
 branch by validity, not a free/gameable parameter, so there's no way to "buy" extra chain
@@ -92,7 +89,7 @@ differs:
   hard no-op for `nBits` — [`src/pow.cpp:72-74`](../../../../../../src/pow.cpp#L72-L74) returns
   `pindexLast->nBits` unconditionally regardless of that period's timespan).
 - Give the two branches **different memory-week timestamp recipes**: branch A stays on-schedule at
-  its memory-week boundaries (delta 0, ctx unchanged), branch B runs fast (delta +2 per boundary,
+  its memory-week boundaries (delta 0, ctx unchanged), branch B runs fast (delta +1 per boundary,
   ctx climbs). An energy-week boundary is symmetrically a hard no-op for ctx
   ([`src/pow.cpp:111,115`](../../../../../../src/pow.cpp#L111-L115)), so this doesn't perturb `nBits`.
 
@@ -123,9 +120,8 @@ differs:
   within a small tolerance, or assert the comparison function itself never reads
   `nMajorWorkCtxSize` by code inspection + a coarser behavioral check) is an acceptable fallback —
   don't let exact-equality engineering block landing the test.
-- Part B pins current, *not necessarily final*, behavior. If plan.md open item 3 is resolved by
-  making ctx weight chainwork, this test must change with it — link back to this doc from that
-  future change so it isn't a silent regression.
+- Part B pins a decided rule ([`plan.md` §5.2](../plan.md)), not a provisional one. It is meant to
+  fail if anyone makes `nMajorWorkCtxSize` weight chainwork.
 
 ## Success criteria
 

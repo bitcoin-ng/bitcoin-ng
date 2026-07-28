@@ -84,7 +84,7 @@ fixes.
 | Document | What is stale | Item |
 |---|---|---|
 | [`reorg-n-ctam-orchestration.md`](reorg-n-ctam-orchestration.md) | `Status: not implemented` header; §"Wiring" proposes inline `ConnectTip`/`DisconnectTip` (withdrawn by §2 above); §"On VerifyAndCommit" predates branch rewind | `W10`, `reorg-todo` 33 |
-| [`plan.md`](plan.md) | Needs §5.7 recording D3; §6 open item 1 still lists "where the resize sits relative to `cs_main` and the tip-movement hook (D3)" as open | `W10` |
+| [`plan.md`](plan.md) | §5.7 records D3 — **done 2026-07-28** | `W10` |
 | [`reorg-todo.md`](reorg-todo.md) | D3 row moves to *Resolved*; items 8, 12–16 restate against the rule; the "Decisions needed" table is now empty | `W10` |
 | [`ContextualCheckBlockHeader.md`](ContextualCheckBlockHeader.md) | §"CTAM proof validation is a separate check" and §"Current code status" must state: branch-only, never commits, never resizes, no trunk-position precondition | `W10` |
 | [`HasValidProofOfWork-vs-ContextualCheckBlockHeader.md`](HasValidProofOfWork-vs-ContextualCheckBlockHeader.md) | §"Recommended API ownership" and §"P2P batch verification" predate branch rewind and the node-scoped client; batch verification is now one lineage with `clone_from` (`reorg-todo` item 11) | `W10` |

@@ -20,7 +20,7 @@ the precise gap.
 | # | Scenario | Doc | Implementation |
 |---|---|---|---|
 | 1 | Energy week: `nBits` obeys the 4× clamp | [01-retarget-energy-adjustment-test.md](01-retarget-energy-adjustment-test.md) | Partial — [`feature_dual_pow.py:80-111`](../../../../../../test/functional/feature_dual_pow.py#L80-L111) (up-direction only, direction-only assertion, no on-target/down/exact-clamp cases) |
-| 2 | Memory week: `nMajorWorkCtxSize` obeys ±2 exponent steps | [02-retarget-memory-adjustment-test.md](02-retarget-memory-adjustment-test.md) | Partial — [`feature_dual_pow.py:130-163`](../../../../../../test/functional/feature_dual_pow.py#L130-L163) (up-direction only, no on-target/down/floor cases) |
+| 2 | Memory week: `nMajorWorkCtxSize` obeys `{-1, 0, +1}` exponent steps | [02-retarget-memory-adjustment-test.md](02-retarget-memory-adjustment-test.md) | Partial — [`feature_dual_pow.py:130-163`](../../../../../../test/functional/feature_dual_pow.py#L130-L163) (up-direction only, no on-target/down/floor cases) |
 | 3 | Memory value enforcement (`bad-ctam-major`) | [03-retarget-memory-value-enforcement-test.md](03-retarget-memory-value-enforcement-test.md) | Not implemented — no hand-built wrong-ctx `submitblock` test exists yet |
 | 4 | Carry-forward: frozen dial is byte-identical to parent's | [04-retarget-carry-forward-test.md](04-retarget-carry-forward-test.md) | Partial, inline only — [`feature_dual_pow.py:92-93`](../../../../../../test/functional/feature_dual_pow.py#L92-L93) (energy week) and [`:146`](../../../../../../test/functional/feature_dual_pow.py#L146) (memory week); no standalone reusable helper |
 | 5 | Cadence: adjustments fire only at their own week's boundaries | [05-retarget-cadence-boundary-test.md](05-retarget-cadence-boundary-test.md) | Partial — [`feature_dual_pow.py:113-128`](../../../../../../test/functional/feature_dual_pow.py#L113-L128) (crosses one boundary; no full block-by-block trace, no far-future-`nTime` edge case) |
@@ -57,7 +57,7 @@ These exist in the tree and exercise the CTAM mining/verification path more broa
 
 ## Related planning docs
 
-- [`../plan.md`](../plan.md) — implementation plan and open items.
+- [`../plan.md`](../plan.md) — implementation plan and the decision record (§5).
 - [`../ContextualCheckBlockHeader.md`](../ContextualCheckBlockHeader.md) — consensus ownership and
   validation order for the two dials; source of the "each header validated against its own parent"
   rule that motivates the reorg scenarios.

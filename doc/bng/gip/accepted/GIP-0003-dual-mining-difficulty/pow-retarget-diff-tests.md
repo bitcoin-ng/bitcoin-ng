@@ -167,9 +167,11 @@ candidate's own timestamp cannot pick its week).
   freeze returns the parent's `nBits` *before* the min-difficulty branch is reachable,
   so frozen-bits assertions can't be polluted.
 - **Phase C — memory week, rising hashrate.** Fast cadence again; boundaries now route
-  into `GetNextCtamMajor`: span ≤ timespan/4 → `+2` exponent steps → ctx 27→29 (→31
+  into `GetNextCtamMajor`: span ≤ timespan/4 → `+1` exponent step → ctx 27→28 (→29
   for a second boundary — bounded, no OOM concern). Assert: `major_work_ctx_size`
   climbs, `bits` frozen at Phase A's final value.
+  *Note:* the code still emits `+2` here until [`reorg-todo.md`](reorg-todo.md) item 36 lands;
+  the test's expected values change with it.
 
 **Landed 2026-07-19**: `test/functional/feature_dual_pow.py` was rewritten to this
 three-act structure. It subclasses `CtamMiningFlowsTest` for the daemon lifecycle

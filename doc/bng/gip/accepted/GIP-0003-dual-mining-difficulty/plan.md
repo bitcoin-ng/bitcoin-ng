@@ -91,7 +91,8 @@ Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Cor
   The middle row has no counterpart in Bitcoin Core: `nBits` at `r = 1.5` loosens by exactly
   1.5×, while memory has a **factor-4 dead zone** in which it does not move at all. The outer
   Bitcoin clamp still bounds the input, but the KISS cap deliberately halves the largest memory
-  transition from 4× to 2×. Open item 2 is about what follows from the dead zone.
+  transition from 4× to 2×. The dead zone is the point, not a side effect: the memory dial reacts
+  to gross moves and ignores drift.
 
 ## 3. Code changes
 
@@ -164,8 +165,7 @@ Why there is no per-block memory term:
   many were made — there is nothing in one block to approximate or correct against. Any per-block
   conversion would be an invented normalization constant between joules and bytes, and it would sit
   on the chain-selection path, where it is precisely the wrong place to be arguing about units.
-- Memory is priced **per epoch, in aggregate**, and needs no chainwork term to do it (what should
-  *trigger* a memory step is a separate question — open item 2). Raising
+- Memory is priced **per epoch, in aggregate**, and needs no chainwork term to do it. Raising
   the exponent by 1 step makes every attempt 2× more expensive, so the network's effective
   throughput falls by that factor. Blocks slow down, and the next energy retarget observes exactly
   that — averaged across the whole period, over every miner at once. The memory dial is

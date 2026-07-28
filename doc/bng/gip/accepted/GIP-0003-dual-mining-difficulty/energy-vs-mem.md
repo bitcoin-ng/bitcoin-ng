@@ -78,8 +78,10 @@ Both dials obey Bitcoin Core's jump limit: the observed timespan is clamped to
 The two dials just express that bound in their own units:
 
 - `nBits` is a compact target → the target shrinks/grows by at most 4× (Bitcoin's rule, verbatim).
-- `nMajorWorkCtxSize` is a base-2 exponent → 4× = `log2(4)` = **±2 exponent steps** per
-  adjustment, never below the floor of 27.
+- `nMajorWorkCtxSize` is a base-2 exponent → 4× would be `log2(4)` = ±2 exponent steps, but the
+  memory dial deliberately halves that: the step is capped to **`{-1, 0, +1}`**, so per-attempt
+  memory cost moves by at most 2× per adjustment, never below the floor of 27
+  ([`plan.md` §5.3](plan.md), D7).
 
 Same rule, two representations. A miner watching either dial gets the same nominal guarantee
 Bitcoin gives: no adjustment moves the goalposts more than 4× at once.
@@ -94,8 +96,8 @@ clamped at 4×, can undo. See [model/README.md](model/README.md).
 The bound is shared, but the *granularity* is not, and that difference is real. `nBits` is
 continuous — 1.5× too fast means 1.5× harder. The memory exponent only moves in whole steps, so it
 has a **dead zone**: anything inside 2× either way leaves it untouched. It reacts to gross moves,
-not to drift. Whether reacting to block timing at all is the right job for this dial is
-[plan.md](plan.md) open item 2.
+not to drift — which is the intent, not a shortcoming. Block timing is the signal for both dials
+([plan.md](plan.md) §2, §5.3).
 
 ## Status
 

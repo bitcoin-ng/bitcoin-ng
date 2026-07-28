@@ -86,5 +86,6 @@ class ReorgPartialPeriodTest(BiweeklyDifficultyTest):
 
 - Two branches sharing all but the last two blocks of a retarget window produce different,
   independently-correct retarget outcomes when their tails have different timing.
-- The clamp math on the differing tail matches the same 4×/±2-step rules as a full-window case,
+- The clamp math on the differing tail matches the same 4× energy / `{-1, 0, +1}` memory rules as
+  a full-window case,
   confirming the window read is not truncated or cached at the fork point.

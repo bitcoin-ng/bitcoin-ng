@@ -1,10 +1,13 @@
-# Retarget scenario 2 — memory week: `nMajorWorkCtxSize` obeys the same bound as ±2 exponent steps
+# Retarget scenario 2 — memory week: `nMajorWorkCtxSize` obeys `{-1, 0, +1}` exponent steps
 
 ## Purpose
 
-`nMajorWorkCtxSize` is a base-2 exponent, so the same 4× jump-limit clamp that bounds `nBits`
-maps to **±2 exponent steps** per period (`GetNextCtamMajor`,
-[`src/pow.cpp:107-137`](../../../../../../src/pow.cpp#L107-L137)). Before GIP-0003 the field was
+`nMajorWorkCtxSize` is a base-2 exponent. Bitcoin Core's 4× jump-limit clamp still bounds the
+*input* timespan, but the step it produces is capped to the KISS range **`{-1, 0, +1}`** —
+at most 2× per-attempt memory cost per period ([`plan.md` §2](../plan.md)). `GetNextCtamMajor`
+([`src/pow.cpp:107-137`](../../../../../../src/pow.cpp#L107-L137)) **still implements the older
+±2 rule** and must be narrowed before this scenario can assert the specified bound; see
+[`reorg-todo.md`](../reorg-todo.md) item 36. Before GIP-0003 the field was
 hardcoded to `27` in the template and only floor-checked in validation — this case is genuinely
 new coverage, not a guard on inherited behaviour.
 
@@ -59,5 +62,6 @@ and floor sub-cases are the parts most likely to need harness work, not just new
 
 ## Success criteria
 
-- Memory-week adjustments move `nMajorWorkCtxSize` at most ±2 steps per period, hit the clamp
-  exactly, respect the `27` floor, and keep `nMinorWorkRounds == 16`.
+- Memory-week adjustments move `nMajorWorkCtxSize` by at most one step in either direction per
+  period, hit the clamp exactly, respect the `27` floor, and keep `nMinorWorkRounds == 16`.
+- A timespan extreme enough to have produced `±2` under the old rule produces `±1`.
