@@ -188,6 +188,18 @@ std::string StatusJson(uint64_t bng_height = 0, std::string bng_block_hash = uin
                      context_size, context_size, context_size, bng_height, bng_block_hash, bng_height, bng_block_hash);
 }
 
+std::string StatusJsonWithRewind(uint64_t bng_height, const uint256& bng_block_hash,
+                                 uint32_t context_size, uint64_t rewind_usable_depth,
+                                 uint64_t rewind_oldest_height, const uint256& rewind_oldest_hash,
+                                 uint32_t rewind_oldest_context_size)
+{
+    return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":%u,"rewind_usable_depth":%u,"rewind_oldest_height":%u,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":%u,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
+                     context_size, context_size, context_size, bng_height, bng_block_hash.ToString(),
+                     rewind_usable_depth, rewind_usable_depth, rewind_oldest_height,
+                     rewind_oldest_hash.ToString(), rewind_oldest_context_size,
+                     bng_height, bng_block_hash.ToString());
+}
+
 std::string StatusJsonWithoutBngMetadata()
 {
     return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":null,"bng_block_hash":null,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
@@ -270,6 +282,15 @@ bool HasBranchCommitRequest(const std::vector<MockRequest>& requests)
         }
     }
     return false;
+}
+
+bool HasVerificationForbiddenMutation(const std::vector<MockRequest>& requests)
+{
+    return std::any_of(requests.begin(), requests.end(), [](const MockRequest& request) {
+        return request.path == "/admin/context-size" ||
+               request.path == "/admin/reset" ||
+               request.path.ends_with("/commit");
+    });
 }
 
 bool HasRequestPath(const std::vector<MockRequest>& requests, const std::string& path)
@@ -782,6 +803,119 @@ BOOST_AUTO_TEST_CASE(verify_header_uses_disposable_parent_branch_and_retains_lin
     BOOST_CHECK_EQUAL(verify_request["expect_block_hash"].get_str(), uint256::ONE.ToString());
     BOOST_REQUIRE(verify_request["keep_branch"].isBool());
     BOOST_CHECK(verify_request["keep_branch"].get_bool());
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
+BOOST_AUTO_TEST_CASE(verify_header_rewinds_to_off_tip_parent_without_mutating_trunk)
+{
+    const uint256 trunk_hash{uint256::ZERO};
+    const uint256 parent_hash{uint256::ONE};
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status",
+         StatusJsonWithRewind(/*bng_height=*/3, trunk_hash, /*context_size=*/28,
+                              /*rewind_usable_depth=*/2, /*rewind_oldest_height=*/1,
+                              parent_hash, /*rewind_oldest_context_size=*/CTAM_CONTEXT_SIZE)},
+        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":1})"},
+        {EVHTTP_REQ_POST, "/branches/1/rewind",
+         strprintf(R"({"status":"rewound","branch_key":1,"tip_height":3,"tip_block_hash":"%s","back_to_height":1,"back_to_block_hash":"%s","num_of_commits":2,"overlay_entries":42,"ctx_seed":7,"context_size":27,"rewind_depth":2})",
+                   trunk_hash.ToString(), parent_hash.ToString())},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":9,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
+        {EVHTTP_REQ_DELETE, "/branches/1", R"({"status":"deleted","branch_key":1})"},
+    }};
+
+    ArgsManager args;
+    ConfigureArgs(args, server);
+    const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+        Header(), /*expected_parent_height=*/1, parent_hash,
+        /*expected_parent_context_size=*/CTAM_CONTEXT_SIZE)};
+    BOOST_CHECK(result);
+
+    const auto requests{server.Requests()};
+    BOOST_REQUIRE_EQUAL(requests.size(), 5U);
+    const UniValue fork_request{ParseBody(requests[1].body)};
+    BOOST_CHECK_EQUAL(fork_request["expect_height"].getInt<uint64_t>(), 3U);
+    BOOST_CHECK_EQUAL(fork_request["expect_block_hash"].get_str(), trunk_hash.ToString());
+
+    const UniValue rewind_request{ParseBody(requests[2].body)};
+    BOOST_CHECK_EQUAL(rewind_request["tip_height"].getInt<uint64_t>(), 3U);
+    BOOST_CHECK_EQUAL(rewind_request["tip_block_hash"].get_str(), trunk_hash.ToString());
+    BOOST_CHECK_EQUAL(rewind_request["tip_context_size"].getInt<uint32_t>(), 28U);
+    BOOST_CHECK_EQUAL(rewind_request["back_to_height"].getInt<uint64_t>(), 1U);
+    BOOST_CHECK_EQUAL(rewind_request["back_to_block_hash"].get_str(), parent_hash.ToString());
+    BOOST_CHECK_EQUAL(rewind_request["back_to_context_size"].getInt<uint32_t>(), CTAM_CONTEXT_SIZE);
+    BOOST_CHECK_EQUAL(rewind_request["num_of_commits"].getInt<uint64_t>(), 2U);
+
+    const UniValue verify_request{ParseBody(requests[3].body)};
+    BOOST_CHECK_EQUAL(verify_request["clone_from"].getInt<uint64_t>(), 1U);
+    BOOST_CHECK_EQUAL(verify_request["context_size_difficulty"].getInt<uint32_t>(), CTAM_CONTEXT_SIZE);
+    BOOST_CHECK_EQUAL(verify_request["expect_height"].getInt<uint64_t>(), 3U);
+    BOOST_CHECK_EQUAL(verify_request["expect_block_hash"].get_str(), trunk_hash.ToString());
+    BOOST_CHECK(!HasVerificationForbiddenMutation(requests));
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
+BOOST_AUTO_TEST_CASE(verify_header_rejects_wrong_rewind_response_metadata)
+{
+    const uint256 trunk_hash{uint256::ZERO};
+    const uint256 parent_hash{uint256::ONE};
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status",
+         StatusJsonWithRewind(/*bng_height=*/3, trunk_hash, /*context_size=*/28,
+                              /*rewind_usable_depth=*/2, /*rewind_oldest_height=*/1,
+                              parent_hash, /*rewind_oldest_context_size=*/CTAM_CONTEXT_SIZE)},
+        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":1})"},
+        {EVHTTP_REQ_POST, "/branches/1/rewind",
+         strprintf(R"({"status":"rewound","branch_key":1,"tip_height":3,"tip_block_hash":"%s","back_to_height":2,"back_to_block_hash":"%s","num_of_commits":1,"overlay_entries":42,"ctx_seed":7,"context_size":27,"rewind_depth":2})",
+                   trunk_hash.ToString(), uint256::ZERO.ToString())},
+        {EVHTTP_REQ_DELETE, "/branches/1", R"({"status":"deleted","branch_key":1})"},
+    }};
+
+    ArgsManager args;
+    ConfigureArgs(args, server);
+    const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+        Header(), /*expected_parent_height=*/1, parent_hash,
+        /*expected_parent_context_size=*/CTAM_CONTEXT_SIZE)};
+    BOOST_CHECK(result.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH);
+    BOOST_CHECK(!HasRequestPath(server.Requests(), "/crypto/cta_sha256"));
+    BOOST_CHECK(!HasVerificationForbiddenMutation(server.Requests()));
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
+BOOST_AUTO_TEST_CASE(verify_ordered_headers_chain_one_retained_lineage)
+{
+    CBlockHeader first{Header()};
+    CBlockHeader second{Header()};
+    second.hashPrevBlock = first.GetHash();
+    second.nNonce = 1;
+
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
+        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":1})"},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":9,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
+        {EVHTTP_REQ_DELETE, "/branches/1", R"({"status":"deleted","branch_key":1})"},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
+        {EVHTTP_REQ_GET, "/branches/9", R"({"key":9,"name":null,"parent_key":0,"context_size":27,"orphan":false,"cxor_count":16,"overlay_entries":42,"last_ctx_seed":7,"rewind":null})"},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":10,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
+    }};
+
+    ArgsManager args;
+    ConfigureArgs(args, server);
+    node::CtamMiningBackend backend{args};
+    BOOST_CHECK(backend.VerifyHeader(first, /*expected_parent_height=*/0, uint256::ONE));
+    BOOST_CHECK(backend.VerifyHeader(second, /*expected_parent_height=*/1, first.GetHash(),
+                                     /*expected_parent_context_size=*/CTAM_CONTEXT_SIZE));
+
+    const auto requests{server.Requests()};
+    BOOST_REQUIRE_EQUAL(requests.size(), 7U);
+    BOOST_CHECK_EQUAL(CountRequestPath(requests, "/branches"), 1U);
+    BOOST_CHECK(!HasRequestPath(requests, "/branches/9/rewind"));
+    const UniValue second_verify_request{ParseBody(requests[6].body)};
+    BOOST_CHECK_EQUAL(second_verify_request["clone_from"].getInt<uint64_t>(), 9U);
+    BOOST_REQUIRE(second_verify_request["keep_branch"].isBool());
+    BOOST_CHECK(second_verify_request["keep_branch"].get_bool());
+    BOOST_CHECK_EQUAL(second_verify_request["expect_height"].getInt<uint64_t>(), 0U);
+    BOOST_CHECK_EQUAL(second_verify_request["expect_block_hash"].get_str(), uint256::ONE.ToString());
+    BOOST_CHECK(!HasVerificationForbiddenMutation(requests));
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 

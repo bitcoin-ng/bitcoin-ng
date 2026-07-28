@@ -478,7 +478,9 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
         if (parent_branch) {
             try {
                 const auto branch_info{client.GetBranch(parent_branch->branch_key)};
-                if (branch_info.context_size != parent_branch->context_size || branch_info.orphan) {
+                if (branch_info.key != parent_branch->branch_key ||
+                    branch_info.context_size != parent_branch->context_size ||
+                    branch_info.orphan) {
                     parent_branch.reset();
                 }
             } catch (const CtamRestError& e) {
@@ -567,8 +569,15 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
                     *status.bng_height, *status.bng_block_hash, status.context_size,
                     static_cast<uint64_t>(expected_parent_height), expected_parent_hash.ToString(),
                     expected_parent_context_size, distance)};
-                if (rewound.context_size != expected_parent_context_size) {
-                    throw VerificationStateError("CTAM rewound verification branch returned the wrong historical context size");
+                if (rewound.status != "rewound" ||
+                    rewound.branch_key != disposable_base ||
+                    rewound.tip_height != *status.bng_height ||
+                    rewound.tip_block_hash != *status.bng_block_hash ||
+                    rewound.back_to_height != static_cast<uint64_t>(expected_parent_height) ||
+                    rewound.back_to_block_hash != expected_parent_hash.ToString() ||
+                    rewound.num_of_commits != distance ||
+                    rewound.context_size != expected_parent_context_size) {
+                    throw VerificationStateError("CTAM rewound verification branch returned metadata for the wrong historical parent state");
                 }
             }
         }

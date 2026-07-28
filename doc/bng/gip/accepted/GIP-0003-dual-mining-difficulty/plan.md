@@ -125,8 +125,9 @@ Coverage is split deliberately:
   dead-zone boundary, the ±1 extremes and `nBits`-only chainwork.
 - `src/test/bng/ctam_miner_tests.cpp` pins the CTAM 0.5 client route/DTO contract, mixed-size
   three-call rewind, stable error codes and validation taxonomy, branch-only verification,
+  off-tip parent rewind, ordered retained-header lineages, fail-closed rewind response metadata,
   paired trunk-generation preconditions, bounded tip-mismatch rebuild, genesis zero-state
-  mapping, job/commit behaviour and persistence lag.
+  mapping, forbidden-mutation invariants, job/commit behaviour and persistence lag.
 - `test/functional/feature_dual_pow.py` crosses both alternating weeks, rejects invalid energy and
   memory values, crosses repeated resize boundaries, and exercises deep reset/replay.
 - `test/functional/ctam_node_isolation.py` runs three independent daemons through fresh header

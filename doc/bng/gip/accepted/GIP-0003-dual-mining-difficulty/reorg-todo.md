@@ -239,29 +239,21 @@ and stable problem-code propagation.
    `BLOCK_INVALID_HEADER`; daemon/state/race failures use `BlockValidationState::Error`, so a
    transient inability to evaluate a header is not cached as consensus invalidity.
 
-## Phase C — the stateful verifier (OUC-001), the missing half of validation
+## Phase C — the stateful verifier (OUC-001), the missing half of validation — complete
 
-10. **Implement verify-off-the-tip, and delete `VerifyHeader`'s `EnsureContextSize`.** Fork with
-    tip preconditions, rewind to the header's parent with both checkpoint-size assertions, hash
-    with `clone_from` at the returned historical branch size, release the branch, and never
-    commit. This is the first time "verify against `[p-k]`" is implementable — before 0.4.0 the
-    only way to reach an earlier state was to move the trunk, which validation is not entitled to
-    do. The live resize at [`ctam_miner.cpp:299`](../../../../../src/node/ctam_miner.cpp) is that
-    old workaround: **verification must never resize** ([`plan.md` §5.6](plan.md)). Branches carry
-    their own size, so there is nothing to set — BNG asserts sizes on the rewind and CTAM derives
-    them from the journal. `W1` in [`trunk-write-discipline.md`](trunk-write-discipline.md) strips
-    the trunk writes out first and can land ahead of this item; `W2` is this item.
-    *Covers:* parent behind the trunk, competing side chains, and headers-first batches more than
-    one block ahead — the rows currently marked **Missing** in
-    [`integration.md`](../../../../ctam/integration.md).
+10. **Verify off the tip without trunk writes — done.** `VerifyHeader` creates a branch with
+    paired tip preconditions, rewinds it to the requested parent with both tip/target context-size
+    assertions, validates every echoed rewind identity field, and hashes with `clone_from`.
+    Historical base work is explicitly released. The validation path has no resize, reset or
+    commit call and never requires the trunk itself to equal the candidate's parent.
 
-11. **Implement ordered-run verification on one lineage.** Replay oldest-first with
-    `keep_branch: true`, chaining each `branch_key` into the next `clone_from`, then release the
-    retained work.
-    `VerifyHeader` today forks a fresh one-shot branch per call and requires the trunk to *be* the
-    header's parent, so a header run becomes N unrelated one-shot branches, none carrying the cursor.
-    *Invariant to keep:* **no commit inside `ContextualCheckBlockHeader`.** Headers on branches that
-    never become active must not move shared state.
+11. **Ordered-run verification on one lineage — done.** Successful header work is retained under
+    the header identity; the next header validates that branch is live and non-orphaned, then
+    chains it through `clone_from` with `keep_branch: true`. Missing/stale retained work is rebuilt
+    oldest-first from known BNG ancestry when possible. Trunk generation changes invalidate the
+    ephemeral registry. Focused mock-daemon tests pin an off-tip mixed-size rewind, fail-closed
+    rewind response validation, a two-header retained lineage, explicit base release, and the
+    absence of every forbidden validation mutation.
 
 ## Phase D — tip movement and reorg (the ActivateBestChain path)
 
