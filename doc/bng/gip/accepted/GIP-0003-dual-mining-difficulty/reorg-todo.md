@@ -20,8 +20,9 @@ The BNG-side implementation is complete:
 - **Consensus (36):** memory retargets are exactly `{-1, 0, +1}`, including the `/4`, `/2`,
   `2×` and `4×` boundary cases; contextual validation enforces both dials.
 - **CTAM 0.5 client (1–7, 9, 35):** branch create/list/get/clone/delete/rewind, `clone_from`,
-  usable-runway and historical-size status, admin state/save/load, stable RFC 7807 problem codes,
-  paired trunk-generation preconditions and a process-local shared client are implemented.
+  the complete live status and backing-size DTOs, usable runway and historical sizes, admin
+  reset/state/save/load, stable RFC 7807 problem codes, full-width `u64` identifiers, paired
+  trunk-generation preconditions and a process-local shared client are implemented.
 - **Stateful validation (8, 10–11):** validation is branch-only and never resizes or commits.
   Retained lineages validate ordered header batches; stale lineages are detected and rebuilt from
   known ancestry. A generation mutex closes the verify/commit race.
@@ -181,55 +182,42 @@ All resolved. Nothing in this list is gated on a pending decision.
 
 ---
 
-## Phase A — port the client to CTAM 0.5.0 (blocks everything)
+## Phase A — CTAM 0.5.0 client port — complete
 
-1. **Replace `CtamRestClient::Rewind()` with the three-call branch rewind.**
-   [`ctam_client.cpp:686`](../../../../../src/crypto/ctam_client.cpp) still posts to the retired
-   `admin/trunk/rewind` and parses `applied_entries` / `remaining_rewind_depth`. The replacement is
-   `POST /branches` → `POST /branches/{key}/rewind` (asserting tip and target
-   height/hash/**context size**) → `POST /branches/{key}/commit` (untouched/no metadata means
-   pure pop).
-   *Done when:* both callers ([`ctam_sync.cpp:108`](../../../../../src/node/ctam_sync.cpp) and
-   `:206`) work against a 0.5.0 daemon, `overlay_entries` / `context_size` / `rewind_depth` are
-   parsed instead of the retired fields, and stable `code` values distinguish a stale tip,
-   history exhaustion, assertion mismatch, mining overlap, and caller error.
+1. **Three-call branch rewind — done.** `CtamRestClient::Rewind()` now performs
+   `POST /branches` → `POST /branches/{key}/rewind` with tip/target height, hash and context-size
+   assertions → metadata-free `POST /branches/{key}/commit`. It parses `overlay_entries`,
+   historical `context_size` and `rewind_depth`; the retired `admin/trunk/rewind` route and its
+   retired response fields are gone.
 
-2. **Add the missing branch surface to the client.** `POST /branches`,
-   `POST /branches/{key}/rewind`, `POST /branches/{key}/clone`, `GET /branches`,
-   `GET /branches/{key}`, `DELETE /branches/{key}`, and `DELETE /branches`. None exist today —
-   the client's whole route inventory is `health`,
-   `status`, `crypto/cta_sha256`, `branches/{k}/commit`, `admin/reset`, `admin/context-size`,
-   `admin/trunk/rewind`, `mining*`.
+2. **Complete branch lifecycle surface — done.** The client exposes create, list, get, clone,
+   single/all delete and rewind. Branch DTOs include the 0.5 logical size, orphan state, overlay
+   count, seed and rewind-presence fields.
 
-3. **Add `clone_from` to `PostCtaSha256Message`.** Zero occurrences of `clone_from` in
-   `ctam_client.cpp` today, so no caller can carry a branch lineage. This one missing parameter is
-   what sits behind the entire "ordered header batch" gap in
-   [`integration.md`](../../../../ctam/integration.md).
+3. **`clone_from` lineage — done.** `PostCtaSha256Message()` accepts and serializes
+   `clone_from`, alongside paired trunk-tip preconditions.
 
-4. **Expose the live rewind runway and historical sizes.** Extend the existing `/status` parser
-   with `rewind_usable_depth`, oldest usable height/hash/context size, raw depth, and
-   `pending_context_resizes`. Plan a jump against the usable depth and derive both requested
-   checkpoint sizes from BNG ancestry. Add `GET /admin/state` separately for persisted-state
-   diagnosis; do not use its on-disk raw depth as the live planning value. Every rewind caller
-   keeps a reset+ordered-replay fallback for genuine history exhaustion.
+4. **Live runway, backing and historical-size observability — done.** `/status` parses raw and
+   usable rewind depths, oldest usable height/hash/context size, pending resizes, logical,
+   backing and required-backing sizes, resize metadata, persisted checkpoint and
+   `state_in_sync`. `GET /admin/state` remains the separate persisted-state diagnostic. Rewind
+   planning uses the live usable depth and deep jumps retain reset+ordered-replay fallback.
 
-5. **Add `POST /admin/state/save` and `POST /admin/state/load`.** Both shipped in 0.5.0
-   ([`03-admin.md`](../../../../ctam/api/03-admin.md)); nothing to decide, and `/load` is what
-   item 27 needs. `/load` swaps a persisted checkpoint into the **running** daemon without a
-   restart, fails closed (fully decoded and validated before any live field is touched), takes
-   optional `expect_height` / `expect_block_hash` preconditions, and adopts the *stored* context
-   size — `context_size_changed: true` invalidates in-flight mining work. A non-default `path` is
-   honored only under the `--state-load-root` launch flag, which is unset by default (`403`
-   otherwise). Needed also for explicit
-   operational durability. The old silent `let _ = self.save_state()` bug was fixed before
-   0.4.0: commit remains applied, but `/status.state_in_sync` and
-   `/admin/state.last_save_error` report a failed best-effort checkpoint. Parse and act on those
-   fields rather than documenting the failure as invisible.
+5. **Persistence and reset administration — done.** The client implements
+   `GET /admin/state`, `POST /admin/state/save` and `POST /admin/state/load`, including checkpoint
+   preconditions, context-size changes and `last_save_error`. Reset now follows the 0.5 contract:
+   it always sends null BNG metadata, supports `persist`, and parses `persisted` plus
+   `state_in_sync`; reset-and-replay persists the empty base before replay starts.
 
-6. **Move the mining interlock from rewind to rewind-aware commit, and consume stable codes.**
-   Building a rewind branch is safe against a running job; pure-pop or replacement *commit* is
-   what returns `409 mining-job-running`. Resize now returns the same code while the worker is
-   active. Whatever guarded the old `admin/trunk/rewind` moves down one call.
+6. **Typed interlock/error handling — done.** HTTP failures retain status and stable RFC 7807
+   `code`; transport failures remain distinct. Rewind branch creation is non-destructive, while
+   the pure-pop/replacement commit and resize surfaces propagate typed
+   `mining-job-running` conflicts. Only idempotent GET requests may be retried after a failed
+   reused connection.
+
+Focused mock-daemon tests in `src/test/bng/ctam_miner_tests.cpp` pin the full route inventory and
+wire payloads, mixed-size rewind, persistence/reset/resize DTOs, full-width unsigned identifiers,
+and stable problem-code propagation.
 
 ## Phase B — one client per node, and a lock discipline that survives it
 

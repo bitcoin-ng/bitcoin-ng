@@ -108,7 +108,7 @@ Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Cor
 | `src/pow.{h,cpp}` | Add week-parity helper (`parent_mtp` → which difficulty adjusts). Add `GetNextCtamMajor(pindexPrev, params)` implementing the §2 memory rule. Gate `GetNextWorkRequired`'s recompute events to odd weeks (carry-forward otherwise). |
 | `src/node/miner.cpp` | Replace the hardcoded `nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT` with `GetNextCtamMajor(...)` (line 183). `nBits` wiring already correct. |
 | `src/validation.cpp` | In `ContextualCheckBlockHeader`, next to `bad-diffbits`: reject `bad-ctam-major` when `block.nMajorWorkCtxSize != GetNextCtamMajor(...)`. Keep the existing floor check. **Without this the memory retarget is unenforceable** (today any value ≥ 27 passes). |
-| `src/crypto/ctam_client.{h,cpp}` | Implement the CTAM 0.5 branch, rewind, state, persistence, problem-code and shared-client surfaces. |
+| `src/crypto/ctam_client.{h,cpp}` | Implement the CTAM 0.5 branch lifecycle and three-call rewind; full live/backing/runway status; reset/state/save/load persistence; `clone_from`; full-width identifiers; typed problem codes; idempotent transport retry; and the shared-client surface. |
 | `src/node/ctam_miner.{h,cpp}` | Verify exclusively on branches; retain ordered header lineages; cancel stale mining jobs; align and resize before production; require persisted commits. |
 | `src/node/ctam_sync.{h,cpp}` | Follow committed tip movement, atomically pivot reorgs, fall back to reset plus ordered replay beyond the live runway, and lazily repair dirty state. |
 | CTAM resize orchestration | When a retarget moves `nMajorWorkCtxSize` **either way**, BNG calls `POST /admin/context-size` before the first block of the new period is mined — grow reseeds from `minrndseed.blob` (README §4, GIP-0004 `protocol-extension.md`); shrink lowers the logical limit and leaves reclamation to CTAM (§5.4). Verification never resizes. |
@@ -120,7 +120,8 @@ Coverage is split deliberately:
 
 - `src/test/pow_tests.cpp` pins parent-MTP parity, inactive-dial carry-forward, every memory
   dead-zone boundary, the ±1 extremes and `nBits`-only chainwork.
-- `src/test/bng/ctam_miner_tests.cpp` pins branch-only verification, genesis zero-state mapping,
+- `src/test/bng/ctam_miner_tests.cpp` pins the CTAM 0.5 client route/DTO contract, mixed-size
+  three-call rewind, stable error codes, branch-only verification, genesis zero-state mapping,
   job/commit behaviour and persistence lag.
 - `test/functional/feature_dual_pow.py` crosses both alternating weeks, rejects invalid energy and
   memory values, crosses repeated resize boundaries, and exercises deep reset/replay.

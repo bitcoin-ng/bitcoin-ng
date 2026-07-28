@@ -219,11 +219,15 @@ uint32_t RequireJSONUInt32(const UniValue& response, std::string_view field, std
 
 uint64_t RequireJSONUInt64(const UniValue& response, std::string_view field, std::string_view endpoint)
 {
-    const int64_t value = RequireJSONInt(response, field, endpoint);
-    if (value < 0) {
-        throw std::runtime_error("CTAM " + std::string(endpoint) + " returned negative " + std::string(field));
+    const std::string field_name{field};
+    if (!response.exists(field_name) || !response[field_name].isNum()) {
+        throw std::runtime_error("CTAM " + std::string(endpoint) + " did not return numeric " + field_name);
     }
-    return static_cast<uint64_t>(value);
+    try {
+        return response[field_name].getInt<uint64_t>();
+    } catch (const std::runtime_error&) {
+        throw std::runtime_error("CTAM " + std::string(endpoint) + " returned out-of-range " + field_name);
+    }
 }
 
 bool RequireJSONBool(const UniValue& response, std::string_view field, std::string_view endpoint)
@@ -253,11 +257,11 @@ std::optional<uint64_t> ParseOptionalUInt64(const UniValue& response, std::strin
     if (!response[field_name].isNum()) {
         throw std::runtime_error("CTAM " + std::string(endpoint) + " returned non-numeric " + field_name);
     }
-    const int64_t value = response[field_name].getInt<int64_t>();
-    if (value < 0) {
-        throw std::runtime_error("CTAM " + std::string(endpoint) + " returned negative " + field_name);
+    try {
+        return response[field_name].getInt<uint64_t>();
+    } catch (const std::runtime_error&) {
+        throw std::runtime_error("CTAM " + std::string(endpoint) + " returned out-of-range " + field_name);
     }
-    return static_cast<uint64_t>(value);
 }
 
 std::optional<uint32_t> ParseOptionalUInt32(const UniValue& response, std::string_view field, std::string_view endpoint)
@@ -374,6 +378,10 @@ CtamRestClient::StatusResult ParseStatus(const UniValue& response, std::string_v
         .rewind_oldest_block_hash = ParseOptionalString(response, "rewind_oldest_block_hash", endpoint),
         .rewind_oldest_context_size = ParseOptionalUInt32(response, "rewind_oldest_context_size", endpoint),
         .pending_context_resizes = RequireJSONUInt64(response, "pending_context_resizes", endpoint),
+        .min_context_size = RequireJSONUInt32(response, "min_context_size", endpoint),
+        .resize_mode = RequireJSONString(response, "resize_mode", endpoint),
+        .resize_seed_blob_sha256 = RequireJSONString(response, "resize_seed_blob_sha256", endpoint),
+        .resize_seed_blob_size_bytes = RequireJSONUInt64(response, "resize_seed_blob_size_bytes", endpoint),
         .persisted_height = ParseOptionalUInt64(response, "persisted_height", endpoint),
         .persisted_block_hash = ParseOptionalString(response, "persisted_block_hash", endpoint),
         .state_in_sync = RequireJSONBool(response, "state_in_sync", endpoint),
@@ -788,27 +796,20 @@ CtamRestClient::CommitBranchResult CtamRestClient::CommitBranch(uint64_t branch_
     };
 }
 
-CtamRestClient::ResetResult CtamRestClient::AdminReset(uint32_t context_size, std::optional<uint64_t> bng_height, std::optional<std::string_view> bng_block_hash) const
+CtamRestClient::ResetResult CtamRestClient::AdminReset(uint32_t context_size, bool persist) const
 {
     if (context_size < CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) {
         throw std::runtime_error("CTAM reset context_size is below the BNG consensus minimum");
     }
-    if (bng_block_hash && bng_block_hash->size() != 64) {
-        throw std::runtime_error("CTAM reset requires a 64-character BNG block hash");
+    if (context_size > CTAMDifficultyTriple::MAX_MAJOR_CONTEXT_SIZE) {
+        throw std::runtime_error("CTAM reset context_size is above the daemon ceiling");
     }
 
     UniValue payload(UniValue::VOBJ);
     payload.pushKV("context_size", context_size);
-    if (bng_height) {
-        payload.pushKV("bng_height", *bng_height);
-    } else {
-        payload.pushKV("bng_height", UniValue{UniValue::VNULL});
-    }
-    if (bng_block_hash) {
-        payload.pushKV("bng_block_hash", std::string{*bng_block_hash});
-    } else {
-        payload.pushKV("bng_block_hash", UniValue{UniValue::VNULL});
-    }
+    payload.pushKV("bng_height", UniValue{UniValue::VNULL});
+    payload.pushKV("bng_block_hash", UniValue{UniValue::VNULL});
+    payload.pushKV("persist", persist);
 
     const UniValue response = RequestJSON(EVHTTP_REQ_POST, "admin/reset", payload.write());
     return {
@@ -818,6 +819,8 @@ CtamRestClient::ResetResult CtamRestClient::AdminReset(uint32_t context_size, st
         .bng_height = ParseOptionalUInt64(response, "bng_height", "/admin/reset"),
         .bng_block_hash = ParseOptionalString(response, "bng_block_hash", "/admin/reset"),
         .branch_count = RequireJSONUInt64(response, "branch_count", "/admin/reset"),
+        .persisted = RequireJSONBool(response, "persisted", "/admin/reset"),
+        .state_in_sync = RequireJSONBool(response, "state_in_sync", "/admin/reset"),
     };
 }
 
@@ -837,6 +840,8 @@ CtamRestClient::ResizeContextResult CtamRestClient::AdminResizeContext(uint32_t 
     const ResizeContextResult result{
         .old_context_size = RequireJSONUInt32(response, "old", "/admin/context-size"),
         .new_context_size = RequireJSONUInt32(response, "new", "/admin/context-size"),
+        .old_backing_context_size = RequireJSONUInt32(response, "old_backing_context_size", "/admin/context-size"),
+        .new_backing_context_size = RequireJSONUInt32(response, "new_backing_context_size", "/admin/context-size"),
     };
     if (result.new_context_size != context_size) {
         throw std::runtime_error(strprintf("CTAM /admin/context-size resized to %u instead of the requested %u", result.new_context_size, context_size));

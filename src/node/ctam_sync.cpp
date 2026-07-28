@@ -134,9 +134,11 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
         }
     }
 
-    const auto reset{client.AdminReset(CTAMDifficultyTriple::DEFAULT_MAJOR_CONTEXT_SIZE)};
-    if (reset.status != "reset") {
-        throw std::runtime_error("CTAM reset failed while aligning to target");
+    // Persist the empty base before replay so a crash part-way through repair
+    // cannot resurrect the discarded trunk.
+    const auto reset{client.AdminReset(CTAMDifficultyTriple::DEFAULT_MAJOR_CONTEXT_SIZE, /*persist=*/true)};
+    if (reset.status != "reset" || !reset.persisted || !reset.state_in_sync) {
+        throw std::runtime_error("CTAM durable reset failed while aligning to target");
     }
     // Walk to genesis directly rather than via chainman.ActiveChain().Genesis():
     // `target` may not be on the active chain (a branch under test, or a
@@ -247,7 +249,10 @@ void CtamNodeSync::RewindDisconnectedBlock(const CBlockIndex* pindex) noexcept
         if (pindex->nHeight == 1) {
             // Rewind's contract forbids targeting height 0 (the genesis
             // null-metadata boundary); reset is the only way back to it.
-            m_client->AdminReset(status.context_size);
+            const auto reset{m_client->AdminReset(status.context_size, /*persist=*/true)};
+            if (reset.status != "reset" || !reset.persisted || !reset.state_in_sync) {
+                throw std::runtime_error("CTAM durable reset failed at the genesis boundary");
+            }
             InvalidateCtamVerificationBranches(m_endpoint);
             return;
         }

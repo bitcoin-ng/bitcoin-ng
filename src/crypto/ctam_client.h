@@ -117,6 +117,10 @@ public:
         std::optional<std::string> rewind_oldest_block_hash;
         std::optional<uint32_t> rewind_oldest_context_size;
         uint64_t pending_context_resizes;
+        uint32_t min_context_size;
+        std::string resize_mode;
+        std::string resize_seed_blob_sha256;
+        uint64_t resize_seed_blob_size_bytes;
         std::optional<uint64_t> persisted_height;
         std::optional<std::string> persisted_block_hash;
         bool state_in_sync;
@@ -141,11 +145,15 @@ public:
         std::optional<uint64_t> bng_height;
         std::optional<std::string> bng_block_hash;
         uint64_t branch_count;
+        bool persisted;
+        bool state_in_sync;
     };
 
     struct ResizeContextResult {
         uint32_t old_context_size;
         uint32_t new_context_size;
+        uint32_t old_backing_context_size;
+        uint32_t new_backing_context_size;
     };
 
     struct RewindBranchResult {
@@ -262,7 +270,10 @@ public:
                                     std::optional<uint64_t> num_of_commits = std::nullopt) const;
     CommitBranchResult CommitBranch(uint64_t branch_key) const;
     CommitBranchResult CommitBranch(uint64_t branch_key, uint64_t bng_height, std::string_view bng_block_hash) const;
-    ResetResult AdminReset(uint32_t context_size, std::optional<uint64_t> bng_height = std::nullopt, std::optional<std::string_view> bng_block_hash = std::nullopt) const;
+    //! Reinitialize the daemon's trunk to an unlabelled zero state. CTAM 0.5
+    //! forbids attaching BNG checkpoint metadata to a freshly seeded trunk.
+    //! persist=true durably checkpoints the reset before a reset-and-replay.
+    ResetResult AdminReset(uint32_t context_size, bool persist = false) const;
     //! POST /admin/context-size: non-destructive synchronous-blocking resize of
     //! the live context (trunk key, BNG checkpoint and branches survive).
     ResizeContextResult AdminResizeContext(uint32_t context_size) const;
