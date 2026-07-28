@@ -203,6 +203,17 @@ def address_to_scriptpubkey(address):
 
 
 class TestFrameworkScript(unittest.TestCase):
+    def test_bng_regtest_bech32_hrp(self):
+        payload = bytes.fromhex('36e3e2a33f328de12e4b43c515a75fba2632ecc3')
+        address = program_to_witness(0, payload)
+        self.assertTrue(address.startswith(f"{REGTEST_BECH32_HRP}1"))
+        self.assertEqual(bech32_to_bytes(address), (0, bytearray(payload)))
+
+        self.assertTrue(ADDRESS_BCRT1_UNSPENDABLE.startswith(f"{REGTEST_BECH32_HRP}1"))
+        self.assertIn(f"addr({REGTEST_BECH32_HRP}1", ADDRESS_BCRT1_UNSPENDABLE_DESCRIPTOR)
+        self.assertTrue(ADDRESS_BCRT1_P2WSH_OP_TRUE.startswith(f"{REGTEST_BECH32_HRP}1"))
+        self.assertTrue(create_deterministic_address_bcrt1_p2tr_op_true()[0].startswith(f"{REGTEST_BECH32_HRP}1"))
+
     def test_base58encodedecode(self):
         def check_base58(data, version):
             self.assertEqual(base58_to_byte(byte_to_base58(data, version)), (data, version))

@@ -116,6 +116,7 @@ Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Cor
 | `src/node/ctam_sync.{h,cpp}` | Reuse the node-owned client; follow committed tip movement, prepare the next child context at the producer barrier, atomically pivot reorgs, fall back to reset plus ordered segmented replay beyond the live runway, and use the same branch-aware reconciler for startup and lazy runtime repair. |
 | CTAM resize orchestration | When a retarget moves `nMajorWorkCtxSize` **either way**, BNG calls `POST /admin/context-size` before the first block of the new period is mined — grow reseeds from `minrndseed.blob` (README §4, GIP-0004 `protocol-extension.md`); shrink lowers the logical limit and leaves reclamation to CTAM (§5.4). Verification never resizes. |
 | RPC | Declare the complete BNG `getblocktemplate` result schema, including CTAM header layout metadata; drain queued tip movement and reconcile CTAM before `getblocktemplate` / `generate*` build a template. |
+| Functional harness | Encode regtest fixtures with BNG's `bngr` HRP; allocate a deterministic CTAM port and persistent state directory per node; copy warmed CTAM state with the cached chain; preserve daemon URLs across node restarts. |
 
 ## 4. Tests
 
@@ -137,6 +138,11 @@ Coverage is split deliberately:
 - `test/functional/ctam_node_isolation.py` runs three independent daemons through fresh header
   sync, retained branch lineages, producer-barrier repair of an unsubmitted mined winner, a
   competing-fork replacement pivot and sequential mining.
+- `test/functional/feature_framework_unit_tests.py` pins the BNG regtest HRP and address fixtures.
+  Cached-chain generic tests cover cache construction, restart persistence and independent CTAM
+  provisioning for one- and two-node topologies.
+- `validation_block_tests` and `interfaces_tests` route their branch and active-chain setup through
+  production `EnsureCtamAlignedTo`; there is no test-owned replay/rewind implementation.
 
 ## 5. Decisions
 

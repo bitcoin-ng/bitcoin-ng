@@ -415,22 +415,29 @@ the rest oldest-first with one checkpointed commit per block.
     Client tests cover the full load response and reject either half of an unpaired checkpoint
     precondition before sending a request.
 
-## Phase H — tests
+## Phase H — tests — complete
 
-28. **Collapse the duplicated test orchestrators.** `SyncCtamToHeaderChain`
+28. **Collapse the duplicated test orchestrators — done.** `SyncCtamToHeaderChain`
     ([`validation_block_tests.cpp:104`](../../../../../src/test/validation_block_tests.cpp)) and
     `SyncCtamToActiveChain` ([`setup_common.cpp:455`](../../../../../src/test/util/setup_common.cpp))
-    onto the production orchestrator; delete `replay_dumped_headers_to_ctam`'s obsolete
-    commit-every-10-blocks model.
+    are thin callers of production `EnsureCtamAlignedTo`; neither carries its own rewind,
+    resize, or replay loop. The obsolete `replay_dumped_headers_to_ctam` commit-every-10-blocks
+    model is gone. `validation_block_tests` and `interfaces_tests` exercise both wrappers against
+    a real daemon.
 
-29. **Fix the regtest bech32 hrp mismatch** — [`fixes/functional.md`](fixes/functional.md), still
-    open: `address.py:50` hardcodes `bcrt1` while regtest's hrp is `bngr`, which breaks
-    `_initialize_chain()` for every test with `setup_clean_chain = False`. Blocks the generic
-    functional suite regardless of CTAM.
+29. **Fix the regtest bech32 hrp mismatch — done.** The functional address helpers encode BNG
+    regtest addresses with `bngr`, including the deterministic Taproot cache-mining address and
+    the shared unspendable/P2WSH constants. A framework unit regression pins the HRP, constant
+    prefixes and encode/decode round trip. Cached-chain construction and an ordinary
+    `setup_clean_chain = False` test now complete successfully.
 
-30. **Per-node CTAM port allocation** in the functional harness — blocks reorg test 5 (two real
-    nodes, two real daemons). One daemon per node is the supported model; `ctam_mining_flows.py` is
-    the deliberate shared-daemon exception.
+30. **Per-node CTAM port allocation in the functional harness — done.** `ctam_port(node_index)`
+    occupies its own deterministic port range. Auto-provisioning launches one daemon and state
+    directory per node, writes the URL into that node's `bitcoin.conf` so restarts retain it,
+    copies warmed CTAM state alongside the cached BNG datadir, and stops the temporary cache
+    daemon before node 0 reuses its port. `ctam_mining_flows.py` explicitly opts out as the
+    deliberate shared-daemon exception. Both `ctam_node_isolation.py` and a cached two-node
+    generic functional test cover distinct ports, processes, state directories and restarts.
 
 31. **Cover the seven reorg scenario classes — done across deterministic layers.** Parent-MTP
     parity, carry-forward, partial periods and `nBits`-only chainwork are pinned in
