@@ -22,6 +22,7 @@
 #include <limits>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -104,6 +105,8 @@ void RequireCtamTrunkState(const CtamRestClient::StatusResult& status, int expec
 struct RetainedVerificationBranch {
     uint64_t branch_key;
     uint64_t trunk_key;
+    std::optional<uint64_t> trunk_height;
+    std::optional<std::string> trunk_block_hash;
     uint32_t context_size;
 };
 
@@ -399,12 +402,13 @@ bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& h
 CtamVerificationResult CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_parent_height,
                                                        const uint256& expected_parent_hash,
                                                        uint32_t expected_parent_context_size,
-                                                       const CBlockIndex* expected_parent_index) const
+                                                       const CBlockIndex* expected_parent_index,
+                                                       const CBlockIndex* active_tip_index) const
 {
     for (int attempt{0}; attempt < 2; ++attempt) {
         CtamVerificationResult result{VerifyHeaderOnce(
             header, expected_parent_height, expected_parent_hash,
-            expected_parent_context_size, expected_parent_index)};
+            expected_parent_context_size, expected_parent_index, active_tip_index)};
         if (result.status != CtamVerificationStatus::TRUNK_MOVED || attempt != 0) {
             return result;
         }
@@ -424,7 +428,8 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
     const CBlockHeader& header, int expected_parent_height,
     const uint256& expected_parent_hash,
     uint32_t expected_parent_context_size,
-    const CBlockIndex* expected_parent_index) const
+    const CBlockIndex* expected_parent_index,
+    const CBlockIndex* active_tip_index) const
 {
     // Header verification owns only disposable branches. It never resizes or
     // commits the live trunk, so it is safe under cs_main and does not take
@@ -468,12 +473,14 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
             std::lock_guard lock{g_verification_branches_mutex};
             const auto it{g_verification_branches.find({m_endpoint, expected_parent_hash.ToString()})};
             if (it != g_verification_branches.end()) {
-                // A commit clears every daemon branch. The changed trunk key
-                // is the generation marker that makes a cached key stale.
-                // Before the async commit lands, however, retain the lineage:
-                // it closes the active-tip/CTAM-lag window for the next
-                // headers-first batch.
-                if (it->second.trunk_key == status.trunk_key) {
+                // Branch keys restart after every registry clear, and
+                // trunk_key is therefore not a chain identity. Match the
+                // complete observed checkpoint before trusting a retained
+                // lineage; this also keeps the active-tip/CTAM-lag window
+                // available to the next header in one ordered batch.
+                if (it->second.trunk_key == status.trunk_key &&
+                    it->second.trunk_height == status.bng_height &&
+                    it->second.trunk_block_hash == status.bng_block_hash) {
                     parent_branch = it->second;
                 } else {
                     g_verification_branches.erase(it);
@@ -519,17 +526,73 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
                 parent_is_zero_state ||
                 (*status.bng_height == static_cast<uint64_t>(expected_parent_height) &&
                  *status.bng_block_hash == expected_parent_hash.ToString())};
+
+            // Resolve the observed CTAM checkpoint against BNG's active-chain
+            // ancestry. This lets a side-chain parent rewind to the actual
+            // common ancestor and replay its own lineage instead of asking
+            // CTAM to rewind directly to a hash that is not in its journal.
+            const CBlockIndex* observed_trunk_index{nullptr};
+            if (!parent_is_zero_state && active_tip_index != nullptr &&
+                *status.bng_height <= static_cast<uint64_t>(active_tip_index->nHeight)) {
+                const CBlockIndex* candidate{
+                    active_tip_index->GetAncestor(static_cast<int>(*status.bng_height))};
+                if (candidate != nullptr &&
+                    candidate->GetBlockHash().ToString() == *status.bng_block_hash) {
+                    observed_trunk_index = candidate;
+                }
+            }
             const bool trunk_is_parent_ancestor{
                 !parent_is_zero_state && !parent_is_trunk && expected_parent_index != nullptr &&
                 *status.bng_height < static_cast<uint64_t>(expected_parent_height) &&
                 expected_parent_index->GetAncestor(static_cast<int>(*status.bng_height)) != nullptr &&
                 expected_parent_index->GetAncestor(static_cast<int>(*status.bng_height))->GetBlockHash().ToString() ==
                     *status.bng_block_hash};
+            const bool parent_is_trunk_ancestor{
+                !parent_is_zero_state && !parent_is_trunk &&
+                observed_trunk_index != nullptr && expected_parent_index != nullptr &&
+                expected_parent_height < observed_trunk_index->nHeight &&
+                observed_trunk_index->GetAncestor(expected_parent_height) == expected_parent_index};
+            const CBlockIndex* common_ancestor{
+                observed_trunk_index != nullptr && expected_parent_index != nullptr
+                    ? LastCommonAncestor(observed_trunk_index, expected_parent_index)
+                    : nullptr};
+            const bool parent_is_divergent{
+                common_ancestor != nullptr &&
+                common_ancestor != observed_trunk_index &&
+                common_ancestor != expected_parent_index};
 
             disposable_base = parent_is_zero_state
                 ? client.CreateBranch()
                 : client.CreateBranch(*status.bng_height, *status.bng_block_hash);
             clone_from = disposable_base;
+
+            uint32_t branch_context_size{status.context_size};
+            const auto replay_known_lineage =
+                [&](const CBlockIndex* base, const CBlockIndex* target) {
+                    std::vector<const CBlockIndex*> lineage;
+                    for (const CBlockIndex* walk{target}; walk != base; walk = walk->pprev) {
+                        if (walk == nullptr) {
+                            throw VerificationStateError("CTAM verification lineage does not descend from its selected base");
+                        }
+                        lineage.push_back(walk);
+                    }
+                    for (auto it{lineage.rbegin()}; it != lineage.rend(); ++it) {
+                        const CBlockHeader known_header{(*it)->GetBlockHeader()};
+                        if (known_header.nMajorWorkCtxSize != branch_context_size) {
+                            throw VerificationStateError("CTAM cannot rebuild a verification lineage across an uncommitted context-size transition");
+                        }
+                        const auto known_work{BuildCtamHeaderMiningWork(known_header)};
+                        const auto known_result{post_on_observed_generation(
+                            known_work.work_bytes, BuildCtamDifficulty(known_header), clone_from)};
+                        if (!known_result.branch_kept || known_result.branch_key == 0 ||
+                            !DigestMeetsTarget(known_result.digest, known_header.nBits)) {
+                            throw VerificationStateError("CTAM failed to rebuild a previously accepted verification lineage");
+                        }
+                        client.DeleteBranch(clone_from);
+                        clone_from = known_result.branch_key;
+                        disposable_base = clone_from;
+                    }
+                };
 
             if (trunk_is_parent_ancestor) {
                 // A commit between two headers messages clears CTAM's branch
@@ -538,51 +601,60 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
                 // Reconstruct that known ancestry oldest-first on a fresh
                 // branch. This is read-only: the rebuilt lineage is retained
                 // only as the candidate header's clone source.
-                std::vector<const CBlockIndex*> lineage;
-                for (const CBlockIndex* walk{expected_parent_index};
-                     walk->nHeight > static_cast<int>(*status.bng_height);
-                     walk = walk->pprev) {
-                    lineage.push_back(walk);
-                }
-                for (auto it{lineage.rbegin()}; it != lineage.rend(); ++it) {
-                    const CBlockHeader known_header{(*it)->GetBlockHeader()};
-                    if (known_header.nMajorWorkCtxSize != status.context_size) {
-                        throw VerificationStateError("CTAM cannot rebuild an ahead-of-trunk lineage across an uncommitted context-size transition");
-                    }
-                    const auto known_work{BuildCtamHeaderMiningWork(known_header)};
-                    const auto known_result{post_on_observed_generation(
-                        known_work.work_bytes, BuildCtamDifficulty(known_header), clone_from)};
-                    if (!known_result.branch_kept || known_result.branch_key == 0 ||
-                        !DigestMeetsTarget(known_result.digest, known_header.nBits)) {
-                        throw VerificationStateError("CTAM failed to rebuild a previously accepted verification lineage");
-                    }
-                    client.DeleteBranch(clone_from);
-                    clone_from = known_result.branch_key;
-                    disposable_base = clone_from;
-                }
+                replay_known_lineage(
+                    expected_parent_index->GetAncestor(static_cast<int>(*status.bng_height)),
+                    expected_parent_index);
             } else if (!parent_is_trunk) {
-                if (expected_parent_height <= 0 ||
-                    static_cast<uint64_t>(expected_parent_height) >= *status.bng_height) {
+                const CBlockIndex* rewind_target{
+                    parent_is_trunk_ancestor
+                        ? expected_parent_index
+                        : parent_is_divergent
+                            ? common_ancestor
+                            : nullptr};
+                const bool direct_historical_parent{
+                    expected_parent_index == nullptr &&
+                    expected_parent_height > 0 &&
+                    static_cast<uint64_t>(expected_parent_height) < *status.bng_height};
+                if (rewind_target == nullptr && !direct_historical_parent) {
                     throw VerificationStateError("CTAM has no retained verification lineage for the requested header parent");
                 }
-                const uint64_t distance{*status.bng_height - static_cast<uint64_t>(expected_parent_height)};
+                const int rewind_height{
+                    rewind_target != nullptr ? rewind_target->nHeight : expected_parent_height};
+                const std::string rewind_hash{
+                    rewind_target != nullptr
+                        ? rewind_target->GetBlockHash().ToString()
+                        : expected_parent_hash.ToString()};
+                const uint32_t rewind_context_size{
+                    rewind_target != nullptr
+                        ? rewind_target->nMajorWorkCtxSize
+                        : expected_parent_context_size};
+                if (rewind_height <= 0 ||
+                    rewind_height >= static_cast<int>(*status.bng_height)) {
+                    throw VerificationStateError("CTAM cannot rewind to the requested header parent");
+                }
+                const uint64_t distance{
+                    *status.bng_height - static_cast<uint64_t>(rewind_height)};
                 if (distance > status.rewind_usable_depth) {
                     throw VerificationStateError("CTAM header parent is outside the live rewind runway");
                 }
                 const auto rewound{client.RewindBranch(
                     disposable_base,
                     *status.bng_height, *status.bng_block_hash, status.context_size,
-                    static_cast<uint64_t>(expected_parent_height), expected_parent_hash.ToString(),
-                    expected_parent_context_size, distance)};
+                    static_cast<uint64_t>(rewind_height), rewind_hash,
+                    rewind_context_size, distance)};
                 if (rewound.status != "rewound" ||
                     rewound.branch_key != disposable_base ||
                     rewound.tip_height != *status.bng_height ||
                     rewound.tip_block_hash != *status.bng_block_hash ||
-                    rewound.back_to_height != static_cast<uint64_t>(expected_parent_height) ||
-                    rewound.back_to_block_hash != expected_parent_hash.ToString() ||
+                    rewound.back_to_height != static_cast<uint64_t>(rewind_height) ||
+                    rewound.back_to_block_hash != rewind_hash ||
                     rewound.num_of_commits != distance ||
-                    rewound.context_size != expected_parent_context_size) {
+                    rewound.context_size != rewind_context_size) {
                     throw VerificationStateError("CTAM rewound verification branch returned metadata for the wrong historical parent state");
+                }
+                branch_context_size = rewound.context_size;
+                if (parent_is_divergent) {
+                    replay_known_lineage(common_ancestor, expected_parent_index);
                 }
             }
         }
@@ -615,6 +687,8 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
             g_verification_branches[{m_endpoint, header.GetHash().ToString()}] = {
                 .branch_key = result.branch_key,
                 .trunk_key = status.trunk_key,
+                .trunk_height = status.bng_height,
+                .trunk_block_hash = status.bng_block_hash,
                 .context_size = difficulty.major_ctam_difficulty_context_size,
             };
         }

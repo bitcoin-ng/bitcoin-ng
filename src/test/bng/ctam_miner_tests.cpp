@@ -1108,6 +1108,75 @@ BOOST_AUTO_TEST_CASE(verify_header_rewinds_to_off_tip_parent_without_mutating_tr
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
+BOOST_AUTO_TEST_CASE(verify_header_rewinds_to_common_ancestor_and_replays_competing_parent)
+{
+    const auto hash = [](int value) {
+        return uint256::FromHex(strprintf("%064x", value)).value();
+    };
+    const uint256 genesis_hash{hash(10)};
+    const uint256 common_hash{hash(11)};
+    const uint256 trunk_child_hash{hash(12)};
+    const uint256 trunk_tip_hash{hash(13)};
+    const uint256 side_parent_hash{hash(14)};
+
+    CBlockIndex genesis{Header()};
+    CBlockIndex common{Header()};
+    CBlockIndex trunk_child{Header()};
+    CBlockIndex trunk_tip{Header()};
+    CBlockIndex side_parent{Header()};
+    genesis.phashBlock = &genesis_hash;
+    common.phashBlock = &common_hash;
+    trunk_child.phashBlock = &trunk_child_hash;
+    trunk_tip.phashBlock = &trunk_tip_hash;
+    side_parent.phashBlock = &side_parent_hash;
+    common.pprev = &genesis;
+    trunk_child.pprev = &common;
+    trunk_tip.pprev = &trunk_child;
+    side_parent.pprev = &common;
+    genesis.nHeight = 0;
+    common.nHeight = 1;
+    trunk_child.nHeight = 2;
+    trunk_tip.nHeight = 3;
+    side_parent.nHeight = 2;
+
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status",
+         StatusJsonWithRewind(/*bng_height=*/3, trunk_tip_hash,
+                              /*context_size=*/CTAM_CONTEXT_SIZE,
+                              /*rewind_usable_depth=*/2,
+                              /*rewind_oldest_height=*/1, common_hash,
+                              /*rewind_oldest_context_size=*/CTAM_CONTEXT_SIZE)},
+        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":1})"},
+        {EVHTTP_REQ_POST, "/branches/1/rewind",
+         strprintf(R"({"status":"rewound","branch_key":1,"tip_height":3,"tip_block_hash":"%s","back_to_height":1,"back_to_block_hash":"%s","num_of_commits":2,"overlay_entries":42,"ctx_seed":7,"context_size":27,"rewind_depth":2})",
+                   trunk_tip_hash.ToString(), common_hash.ToString())},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":2,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
+        {EVHTTP_REQ_DELETE, "/branches/1", R"({"status":"deleted","branch_key":1})"},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":3,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
+        {EVHTTP_REQ_DELETE, "/branches/2", R"({"status":"deleted","branch_key":2})"},
+    }};
+
+    ArgsManager args;
+    ConfigureArgs(args, server);
+    const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+        Header(), /*expected_parent_height=*/2, side_parent_hash,
+        /*expected_parent_context_size=*/CTAM_CONTEXT_SIZE,
+        &side_parent, &trunk_tip)};
+    BOOST_CHECK(result);
+
+    const auto requests{server.Requests()};
+    BOOST_REQUIRE_EQUAL(requests.size(), 7U);
+    const UniValue rewind_request{ParseBody(requests[2].body)};
+    BOOST_CHECK_EQUAL(rewind_request["back_to_height"].getInt<uint64_t>(), 1U);
+    BOOST_CHECK_EQUAL(rewind_request["back_to_block_hash"].get_str(), common_hash.ToString());
+    const UniValue parent_replay{ParseBody(requests[3].body)};
+    BOOST_CHECK_EQUAL(parent_replay["clone_from"].getInt<uint64_t>(), 1U);
+    const UniValue candidate_verify{ParseBody(requests[5].body)};
+    BOOST_CHECK_EQUAL(candidate_verify["clone_from"].getInt<uint64_t>(), 2U);
+    BOOST_CHECK(!HasVerificationForbiddenMutation(requests));
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
 BOOST_AUTO_TEST_CASE(verify_header_rejects_wrong_rewind_response_metadata)
 {
     const uint256 trunk_hash{uint256::ZERO};

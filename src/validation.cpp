@@ -106,7 +106,7 @@ std::optional<unsigned int> CtamTestDiffBitsOverride()
 
 node::CtamVerificationResult CheckCtamProofOfWork(const CBlockHeader& block,
                                                   const CBlockIndex* pindexPrev,
-                                                  const ChainstateManager& chainman)
+                                                  const ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
 {
     if (pindexPrev == nullptr) {
         return {
@@ -124,7 +124,8 @@ node::CtamVerificationResult CheckCtamProofOfWork(const CBlockHeader& block,
         };
     }
     return backend->VerifyHeader(block, pindexPrev->nHeight, pindexPrev->GetBlockHash(),
-                                 pindexPrev->nMajorWorkCtxSize, pindexPrev);
+                                 pindexPrev->nMajorWorkCtxSize, pindexPrev,
+                                 chainman.ActiveChain().Tip());
 }
 
 } // namespace

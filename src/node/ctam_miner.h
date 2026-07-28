@@ -110,7 +110,8 @@ public:
     bool SolveHeader(ChainstateManager& chainman, CBlockHeader& header, uint64_t& max_tries) const;
     CtamVerificationResult VerifyHeader(const CBlockHeader& header, int expected_parent_height, const uint256& expected_parent_hash,
                                         uint32_t expected_parent_context_size = 0,
-                                        const CBlockIndex* expected_parent_index = nullptr) const;
+                                        const CBlockIndex* expected_parent_index = nullptr,
+                                        const CBlockIndex* active_tip_index = nullptr) const;
 
     const std::shared_ptr<CtamRestClient>& SharedClient() const { return m_client; }
     const std::string& Endpoint() const { return m_endpoint; }
@@ -119,7 +120,8 @@ private:
     CtamVerificationResult VerifyHeaderOnce(const CBlockHeader& header, int expected_parent_height,
                                             const uint256& expected_parent_hash,
                                             uint32_t expected_parent_context_size,
-                                            const CBlockIndex* expected_parent_index) const;
+                                            const CBlockIndex* expected_parent_index,
+                                            const CBlockIndex* active_tip_index) const;
 
     CtamMiningOptions m_options;
     std::shared_ptr<CtamRestClient> m_client;

@@ -842,9 +842,11 @@ class CBlock(CBlockHeader):
         return True
 
     def solve(self):
-        target = uint256_from_compact(self.nBits)
-        while self.hash_int > target:
-            self.nNonce += 1
+        # BNG proof of work is CTA-SHA256 over the canonical 115-byte header.
+        # The functional framework configures this callback after starting the
+        # per-node CTAM daemons; there is deliberately no SHA256d fallback.
+        from .ctam_block_solver import solve_ctam_block
+        solve_ctam_block(self)
 
     # Calculate the block weight using witness and non-witness
     # serialization size (does NOT use sigops).

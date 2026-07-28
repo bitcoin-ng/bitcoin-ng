@@ -1868,7 +1868,10 @@ class TaprootTest(BitcoinTestFramework):
         aux = tx_test.setdefault("auxiliary", {})
         aux['fullySignedTx'] = tx.serialize().hex()
         keypath_tests.append(tx_test)
-        assert_equal(hashlib.sha256(tx.serialize()).hexdigest(), "24bab662cb55a7f3bae29b559f651674c62bcc1cd442d44715c0133939107b38")
+        # GIP-0002 domain-separates every Taproot sighash with BNG's ForkID,
+        # so the fully signed transaction intentionally differs from BIP341's
+        # Bitcoin-domain vector while preserving the same test construction.
+        assert_equal(hashlib.sha256(tx.serialize()).hexdigest(), "43712a3c91a9cc5baa1259edc8dac664e6a5b23cf96bc6de4ff4dc18c3446047")
         # Mine the spending transaction
         self.block_submit(self.nodes[0], [tx], "Spending txn", None, sigops_weight=10000, accept=True, witness=True)
 

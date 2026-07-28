@@ -28,6 +28,7 @@ import types
 from .address import create_deterministic_address_bcrt1_p2tr_op_true
 from .authproxy import JSONRPCException
 from . import coverage
+from .ctam_block_solver import configure_ctam_block_solver
 from .p2p import NetworkThread
 from .test_node import TestNode
 from .util import (
@@ -181,6 +182,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         # set_test_params().
         self.ctam_auto_provision = True
         self._ctam_servers = []
+        self._ctam_urls = {}
         self.network_thread = None
         self.rpc_timeout = 60  # Wait for up to 60 seconds for the RPC server to respond
         self.supports_cli = True
@@ -531,6 +533,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                     f"{self.CTAM_SERVER_MODE_ENV}=manual requires {self.CTAM_MANUAL_URL_ENV} "
                     "to point at an already-running CTAM daemon"
                 )
+            self._ctam_urls[node_index] = url
             return url
 
         try:
@@ -538,6 +541,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         except CtamUnavailable as exc:
             raise SkipTest(f"CTAM daemon unavailable for node {node_index}: {exc}")
         self._ctam_servers.append(server)
+        self._ctam_urls[node_index] = server.url
         return server.url
 
     def _stop_ctam_servers(self):
@@ -586,7 +590,12 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 extra_args[i] = extra_args[i] + ["-whitelist=noban,in,out@127.0.0.1"]
         if self.ctam_auto_provision:
             for i in range(len(extra_args)):
-                if any(arg.startswith("-ctamresturl=") for arg in extra_args[i]):
+                explicit_url = next(
+                    (arg.split("=", 1)[1] for arg in extra_args[i] if arg.startswith("-ctamresturl=")),
+                    None,
+                )
+                if explicit_url is not None:
+                    self._ctam_urls[i] = explicit_url
                     continue  # test already manages its own CTAM daemon/url for this node
                 state_dir = os.path.join(
                     get_datadir_path(self.options.tmpdir, i),
@@ -663,6 +672,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
 
         node.start(*args, **kwargs)
         node.wait_for_rpc_connection()
+        configure_ctam_block_solver(self.nodes, self._ctam_urls)
 
         if self.options.coveragedir is not None:
             coverage.write_all_rpc_commands(self.options.coveragedir, node._rpc)
@@ -677,6 +687,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             node.start(extra_args[i], *args, **kwargs)
         for node in self.nodes:
             node.wait_for_rpc_connection()
+        configure_ctam_block_solver(self.nodes, self._ctam_urls)
 
         if self.options.coveragedir is not None:
             for node in self.nodes:
