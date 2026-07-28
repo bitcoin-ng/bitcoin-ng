@@ -462,6 +462,33 @@ BOOST_AUTO_TEST_CASE(client_0_5_rewind_is_create_rewind_pure_pop)
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
+BOOST_AUTO_TEST_CASE(client_rewind_infers_folded_fast_forward_depth)
+{
+    const std::string tip_hash{uint256::ONE.ToString()};
+    const std::string target_hash{"0000000000000000000000000000000000000000000000000000000000000002"};
+    MockCtamServer server{{
+        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":12})"},
+        {EVHTTP_REQ_POST, "/branches/12/rewind",
+         strprintf(R"({"status":"rewound","branch_key":12,"tip_height":17,"tip_block_hash":"%s","back_to_height":1,"back_to_block_hash":"%s","num_of_commits":16,"overlay_entries":4211,"ctx_seed":1670,"context_size":27,"rewind_depth":1})",
+                   tip_hash, target_hash)},
+        {EVHTTP_REQ_POST, "/branches/12/commit", R"({"status":"committed"})"},
+        {EVHTTP_REQ_GET, "/status", StatusJson(1, target_hash)},
+    }};
+    CtamRestClient client{CTAMClientOptions{.base_url = server.Url(), .timeout_ms = 5000}};
+
+    const auto rewind{client.Rewind(
+        /*tip_height=*/17, tip_hash, /*tip_context_size=*/27,
+        /*back_to_height=*/1, target_hash, /*back_to_context_size=*/27)};
+    BOOST_CHECK_EQUAL(rewind.num_of_commits, 16U);
+    BOOST_CHECK_EQUAL(rewind.rewind_depth, 1U);
+
+    const auto requests{server.Requests()};
+    BOOST_REQUIRE_EQUAL(requests.size(), 4U);
+    const UniValue rewind_body{ParseBody(requests[1].body)};
+    BOOST_CHECK(!rewind_body.exists("num_of_commits"));
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
 BOOST_AUTO_TEST_CASE(client_0_5_admin_persistence_reset_and_resize_surfaces)
 {
     const std::string tip_hash{uint256::ONE.ToString()};
@@ -511,6 +538,13 @@ BOOST_AUTO_TEST_CASE(client_0_5_admin_persistence_reset_and_resize_surfaces)
     BOOST_CHECK_EQUAL(resized.old_backing_context_size, 29U);
     BOOST_CHECK_EQUAL(resized.new_backing_context_size, 29U);
 
+    BOOST_CHECK_THROW(
+        client.AdminLoadState("/var/lib/ctam/baked", 103, std::nullopt, /*force=*/true),
+        std::runtime_error);
+    BOOST_CHECK_THROW(
+        client.AdminLoadState("/var/lib/ctam/baked", std::nullopt, tip_hash, /*force=*/true),
+        std::runtime_error);
+
     const auto requests{server.Requests()};
     BOOST_REQUIRE_EQUAL(requests.size(), 5U);
     const UniValue save_body{ParseBody(requests[1].body)};
@@ -523,6 +557,116 @@ BOOST_AUTO_TEST_CASE(client_0_5_admin_persistence_reset_and_resize_surfaces)
     BOOST_CHECK(reset_body["bng_height"].isNull());
     BOOST_CHECK(reset_body["bng_block_hash"].isNull());
     BOOST_CHECK(reset_body["persist"].get_bool());
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
+BOOST_AUTO_TEST_CASE(replay_fast_forward_segments_at_epoch_runway_and_tip_tail)
+{
+    const std::string hash{uint256::ONE.ToString()};
+    std::deque<MockReply> replies;
+    replies.push_back({EVHTTP_REQ_GET, "/status", StatusJson(0, hash, 27)});
+
+    uint64_t next_branch_key{100};
+    const auto append_segment = [&](uint64_t first_height, uint64_t last_height,
+                                    uint32_t context_size, bool resize) {
+        if (resize) {
+            replies.push_back({
+                EVHTTP_REQ_POST,
+                "/admin/context-size",
+                R"({"old":27,"new":28,"old_backing_context_size":27,"new_backing_context_size":28})",
+            });
+        }
+
+        uint64_t previous_branch_key{0};
+        for (uint64_t height{first_height}; height <= last_height; ++height) {
+            const uint64_t branch_key{next_branch_key++};
+            replies.push_back({EVHTTP_REQ_POST, "/crypto/cta_sha256", CtaJson(branch_key)});
+            if (previous_branch_key != 0) {
+                replies.push_back({
+                    EVHTTP_REQ_DELETE,
+                    strprintf("/branches/%u", previous_branch_key),
+                    strprintf(R"({"status":"deleted","branch_key":%u})", previous_branch_key),
+                });
+            }
+            previous_branch_key = branch_key;
+        }
+        replies.push_back({
+            EVHTTP_REQ_POST,
+            strprintf("/branches/%u/commit", previous_branch_key),
+            R"({"status":"committed"})",
+        });
+        replies.push_back({
+            EVHTTP_REQ_GET,
+            "/status",
+            StatusJson(last_height, hash, context_size),
+        });
+    };
+
+    // The first checkpoint is the 16-block cap. Height 20 is an epoch
+    // boundary whose context is carried unchanged, and height 26 is a resize
+    // boundary. The final 16 blocks are deliberately committed one-by-one.
+    append_segment(1, 16, 27, /*resize=*/false);
+    append_segment(17, 19, 27, /*resize=*/false);
+    append_segment(20, 25, 27, /*resize=*/false);
+    append_segment(26, 34, 28, /*resize=*/true);
+    for (uint64_t height{35}; height <= 50; ++height) {
+        append_segment(height, height, 28, /*resize=*/false);
+    }
+
+    MockCtamServer server{std::move(replies)};
+    CtamRestClient client{CTAMClientOptions{.base_url = server.Url(), .timeout_ms = 5000}};
+
+    std::vector<std::array<unsigned char, 1>> work(50);
+    std::vector<CtamRestClient::CtamReplayStep> run;
+    run.reserve(work.size());
+    for (size_t i{0}; i < work.size(); ++i) {
+        const uint64_t height{i + 1};
+        work[i][0] = static_cast<unsigned char>(height);
+        run.push_back({
+            .work_bytes = work[i],
+            .difficulty = {
+                .energy_difficulty = EASY_ENERGY_DIFFICULTY,
+                .major_ctam_difficulty_context_size = height < 26 ? 27U : 28U,
+                .minor_ctam_difficulty_rounds = CTAM_MINOR_ROUNDS,
+            },
+            .bng_height = height,
+            .bng_block_hash = hash,
+            .starts_new_epoch = height == 20 || height == 26,
+        });
+    }
+
+    const auto status{client.ReplayAndCommitRun(run)};
+    BOOST_REQUIRE(status.bng_height);
+    BOOST_CHECK_EQUAL(*status.bng_height, 50U);
+    BOOST_CHECK_EQUAL(status.context_size, 28U);
+    BOOST_CHECK_EQUAL(status.pending_context_resizes, 0U);
+
+    const std::vector<uint64_t> expected_checkpoints{
+        16, 19, 25, 34,
+        35, 36, 37, 38, 39, 40, 41, 42,
+        43, 44, 45, 46, 47, 48, 49, 50,
+    };
+    std::vector<uint64_t> checkpoints;
+    size_t cloned_replays{0};
+    size_t branch_deletes{0};
+    size_t resize_requests{0};
+    for (const auto& request : server.Requests()) {
+        if (request.path == "/crypto/cta_sha256") {
+            const UniValue body{ParseBody(request.body)};
+            cloned_replays += body.exists("clone_from");
+        } else if (request.method == EVHTTP_REQ_DELETE && request.path.starts_with("/branches/")) {
+            ++branch_deletes;
+        } else if (request.path.ends_with("/commit")) {
+            checkpoints.push_back(ParseBody(request.body)["bng_height"].getInt<uint64_t>());
+        } else if (request.path == "/admin/context-size") {
+            ++resize_requests;
+        }
+    }
+    BOOST_CHECK_EQUAL_COLLECTIONS(checkpoints.begin(), checkpoints.end(),
+                                  expected_checkpoints.begin(), expected_checkpoints.end());
+    BOOST_CHECK_EQUAL(cloned_replays, 30U);
+    BOOST_CHECK_EQUAL(branch_deletes, 30U);
+    BOOST_CHECK_EQUAL(resize_requests, 1U);
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 

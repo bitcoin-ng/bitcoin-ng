@@ -350,13 +350,16 @@ the rest oldest-first with one checkpointed commit per block.
     reset/replay, and a bitcoind restart while a persisted resize remains pending against its
     parent checkpoint.
 
-## Phase F — fast-forward (OUC-002)
+## Phase F — fast-forward (OUC-002) — complete
 
-24. **Segmented fast-forward instead of branch/commit per block.** One branch, many replays, one
-    commit — but segment at (a) every epoch boundary, because CTAM 0.5.0 branches preserve their
-    own logical size and do not change size when the live trunk resizes, and (b) **every 16
-    blocks**, since one commit is one rewind operand and an unsegmented run leaves you able to
-    rewind to *before* it and nowhere inside. Apply all epoch transitions in order.
+24. **Segmented fast-forward instead of branch/commit per block — done.**
+    `ReplayAndCommitRun()` chains retained branches with `clone_from` and commits only the end of
+    each segment. The node supplies an explicit `starts_new_epoch` marker derived from the
+    consensus retarget interval, so even a carry-forward boundary terminates the segment; a
+    changed context also terminates it and is resized before that segment. Segments are capped at
+    **16 blocks**, since one commit is one rewind operand and an unsegmented run leaves you able
+    to rewind to *before* it and nowhere inside. The final 16 blocks are committed one-by-one,
+    handing the near-tip runway back to ordinary connect granularity.
 
     16 matches the rewind runway, so a full set of retained operands spans 256 fast-forwarded
     blocks. The cost is granularity: inside a segment there is no rewind target, so a disconnect
@@ -366,18 +369,30 @@ the rest oldest-first with one checkpointed commit per block.
     (item 12) rather than segmenting all the way up. Cold-start catch-up is the clear win;
     mid-chain is a judgement call.
 
-## Phase G — reconciliation and persistence (OUC-003)
+    Unit coverage pins the exact checkpoint sequence across a 16-block cap, an unchanged epoch
+    boundary, a resize boundary, and the 16-block granular tail. It also asserts that intermediate
+    retained branches are released and only one resize is applied in ancestry order.
+    Reconciliation plans against `rewind_oldest_height`, not block distance versus operand count:
+    if a target lands inside a segment it probes backward by at most 15 blocks, rewinds to the
+    nearest retained checkpoint, and replays the segment prefix.
 
-25. **Promote `EnsureCtamAlignedTo` from a startup-only call to the general repair entry point** —
-    used by items 16, 17 and 18, and callable while the node runs. It is already `!cs_main` and
-    branch-aware (it walks to genesis via `pprev`, not via the active chain), so this is wiring plus
-    a re-entrancy review, not a rewrite.
+## Phase G — reconciliation and persistence (OUC-003) — complete
 
-26. **Confirm chain selection never consults CTAM.** `FindMostWorkChain` stays `nBits`-only —
-    decided, D6 above. Assert it in a test rather than leaving it as an absence.
+25. **Promote `EnsureCtamAlignedTo` from a startup-only call to the general repair entry point —
+    done.** Startup calls it after chainstate load and before networking. Runtime dirty connect,
+    reorg-pivot, invalid-mined-body and producer-barrier paths converge through
+    `RepairActiveTip()` and the same branch-aware reconciler. The complete diagnose/rewind/replay
+    or durable-reset/replay sequence remains under the node-wide trunk mutex and outside
+    `cs_main`; header collection walks immutable `pprev` links and needs no block data.
+
+26. **Confirm chain selection never consults CTAM — done.** `FindMostWorkChain` still selects the
+    reverse end of its `CBlockIndexWorkComparator` candidate set, whose primary key is
+    `nChainWork`. `pow_tests` now explicitly gives the higher-memory candidate less
+    `nBits`-derived work and asserts that the lower-memory, higher-work candidate wins. Together
+    with the equal-`nBits` `GetBlockProof` assertion, this pins both contribution and selection.
 
 27. **assumeutxo / background chainstate — client mechanism shipped; topology boundary
-    documented.** `BlockConnected`
+    documented — done.** `BlockConnected`
     skips `ChainstateRole::BACKGROUND`
     ([`ctam_sync.cpp:221`](../../../../../src/node/ctam_sync.cpp)), and a snapshot jump used to
     have no cheap path to a matching trunk. It does now: `POST /admin/state/load` exists in 0.5.0
@@ -397,6 +412,8 @@ the rest oldest-first with one checkpointed commit per block.
     chainstate remains deliberately skipped: `/load` gives the active snapshot chainstate a
     trunk, but it cannot give simultaneous BACKGROUND re-validation an independent trunk without
     a second daemon. This is the documented unsupported topology, not a silent partial sync.
+    Client tests cover the full load response and reject either half of an unpaired checkpoint
+    precondition before sending a request.
 
 ## Phase H — tests
 

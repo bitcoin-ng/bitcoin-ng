@@ -244,7 +244,16 @@ public:
         CTAMDifficultyTriple difficulty;
         uint64_t bng_height;
         std::string bng_block_hash;
+        //! The caller owns chain-specific epoch detection. A marked step must
+        //! begin a fresh replay segment even when its context size was carried
+        //! forward unchanged across the boundary.
+        bool starts_new_epoch{false};
     };
+
+    //! One retained fast-forward operand spans at most this many BNG blocks.
+    //! The daemon's default 16-operand journal can therefore cover up to 256
+    //! historical blocks, while the final segment-sized tail stays per-block.
+    static constexpr size_t MAX_REPLAY_SEGMENT_BLOCKS{16};
 
     explicit CtamRestClient(const CTAMClientOptions& options);
     ~CtamRestClient();
@@ -293,10 +302,12 @@ public:
                                    bool force = false) const;
     //! Replay and checkpoint-commit an oldest-first run of headers onto the
     //! trunk. Catch-up work is chained with clone_from and committed in
-    //! context-homogeneous segments of at most 16 blocks; the final 16 blocks
-    //! remain one commit each so normal near-tip rewinds retain block
-    //! granularity. Every context transition ends a segment, is applied to
-    //! the live trunk, and is consumed by the following checkpointed commit.
+    //! context-homogeneous segments of at most MAX_REPLAY_SEGMENT_BLOCKS; the
+    //! final MAX_REPLAY_SEGMENT_BLOCKS blocks remain one commit each so normal
+    //! near-tip rewinds retain block granularity. Every caller-marked epoch
+    //! boundary and context transition ends a segment; a transition is
+    //! applied to the live trunk and consumed by the following checkpointed
+    //! commit.
     //! Returns the trunk status after the last step, or the current status,
     //! unchanged, for an empty run.
     StatusResult ReplayAndCommitRun(std::span<const CtamReplayStep> run) const;

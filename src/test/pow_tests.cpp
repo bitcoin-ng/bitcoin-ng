@@ -5,12 +5,15 @@
 
 #include <chain.h>
 #include <chainparams.h>
+#include <node/blockstorage.h>
 #include <pow.h>
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 #include <util/chaintype.h>
 
 #include <boost/test/unit_test.hpp>
+
+#include <set>
 
 BOOST_FIXTURE_TEST_SUITE(pow_tests, BasicTestingSetup)
 
@@ -181,6 +184,27 @@ BOOST_AUTO_TEST_CASE(chainwork_ignores_ctam_memory_difficulty)
     high_memory.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 8;
 
     BOOST_CHECK_EQUAL(GetBlockProof(low_memory), GetBlockProof(high_memory));
+
+    // FindMostWorkChain takes the reverse end of a
+    // CBlockIndexWorkComparator-ordered candidate set. A high-memory
+    // candidate with less nBits-derived work must therefore lose to a
+    // low-memory candidate with more work; the memory dial never enters
+    // chain selection.
+    CBlockIndex high_memory_less_work;
+    high_memory_less_work.nBits = 0x207fffff;
+    high_memory_less_work.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 8;
+    high_memory_less_work.nChainWork = GetBlockProof(high_memory_less_work);
+
+    CBlockIndex low_memory_more_work;
+    low_memory_more_work.nBits = 0x1d00ffff;
+    low_memory_more_work.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT;
+    low_memory_more_work.nChainWork = GetBlockProof(low_memory_more_work);
+
+    std::set<CBlockIndex*, node::CBlockIndexWorkComparator> candidates{
+        &high_memory_less_work,
+        &low_memory_more_work,
+    };
+    BOOST_CHECK_EQUAL(*candidates.rbegin(), &low_memory_more_work);
 }
 
 BOOST_AUTO_TEST_CASE(CheckProofOfWork_test_negative_target)

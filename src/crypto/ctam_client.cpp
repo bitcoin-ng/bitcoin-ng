@@ -979,13 +979,18 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
     }
 
     uint32_t live_context_size{status.context_size};
-    const size_t granular_tail_start{run.size() > 16 ? run.size() - 16 : 0};
+    const size_t granular_tail_start{
+        run.size() > MAX_REPLAY_SEGMENT_BLOCKS ? run.size() - MAX_REPLAY_SEGMENT_BLOCKS : 0};
     size_t begin{0};
     while (begin < run.size()) {
         const uint32_t segment_context{run[begin].difficulty.major_ctam_difficulty_context_size};
         size_t end{begin + 1};
-        const size_t segment_limit{begin < granular_tail_start ? std::min(granular_tail_start, begin + 16) : begin + 1};
+        const size_t segment_limit{
+            begin < granular_tail_start
+                ? std::min(granular_tail_start, begin + MAX_REPLAY_SEGMENT_BLOCKS)
+                : begin + 1};
         while (end < segment_limit &&
+               !run[end].starts_new_epoch &&
                run[end].difficulty.major_ctam_difficulty_context_size == segment_context) {
             ++end;
         }

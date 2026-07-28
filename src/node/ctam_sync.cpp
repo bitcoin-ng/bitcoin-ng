@@ -14,6 +14,7 @@
 #include <uint256.h>
 #include <validation.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <mutex>
 #include <utility>
@@ -50,8 +51,11 @@ struct ReplayRun {
     std::vector<CtamRestClient::CtamReplayStep> steps;
 };
 
-ReplayRun BuildReplayRun(const std::vector<CBlockHeader>& headers, int base_height)
+ReplayRun BuildReplayRun(const std::vector<CBlockHeader>& headers, int base_height, int epoch_length)
 {
+    if (epoch_length <= 0) {
+        throw std::runtime_error("CTAM replay requires a positive difficulty epoch length");
+    }
     ReplayRun run;
     run.works.reserve(headers.size());
     run.steps.reserve(headers.size());
@@ -64,6 +68,7 @@ ReplayRun BuildReplayRun(const std::vector<CBlockHeader>& headers, int base_heig
             .difficulty = BuildCtamDifficulty(header),
             .bng_height = static_cast<uint64_t>(height),
             .bng_block_hash = header.GetHash().ToString(),
+            .starts_new_epoch = height % epoch_length == 0,
         });
     }
     return run;
@@ -115,18 +120,51 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
         // contract, so only rewind to ancestors at height >= 1.
         if (ancestor != nullptr && ancestor->nHeight > 0) {
             try {
+                const CBlockIndex* replay_base{ancestor};
                 if (ancestor != ctam_tip) {
-                    const uint64_t rewind_distance{*status.bng_height - static_cast<uint64_t>(ancestor->nHeight)};
-                    if (rewind_distance > status.rewind_usable_depth) {
-                        throw std::runtime_error(strprintf("CTAM target is %u commits behind the trunk but only %u are rewindable",
-                                                           rewind_distance, status.rewind_usable_depth));
+                    if (status.rewind_usable_depth == 0 || !status.rewind_oldest_height) {
+                        throw std::runtime_error("CTAM has no usable rewind checkpoint");
                     }
-                    client.Rewind(*status.bng_height, *status.bng_block_hash, ctam_tip->nMajorWorkCtxSize,
-                                  static_cast<uint64_t>(ancestor->nHeight), ancestor->GetBlockHash().ToString(),
-                                  ancestor->nMajorWorkCtxSize, rewind_distance);
+                    if (*status.rewind_oldest_height > static_cast<uint64_t>(ancestor->nHeight)) {
+                        throw std::runtime_error(strprintf(
+                            "CTAM common ancestor height %u predates its oldest usable checkpoint at height %u",
+                            ancestor->nHeight, *status.rewind_oldest_height));
+                    }
+
+                    // A fast-forward commit can span up to one 16-block
+                    // segment. If the requested ancestor lands inside it,
+                    // there is no operand at that exact height: walk backward
+                    // by at most one segment to the nearest real checkpoint,
+                    // rewind there, then replay the prefix to the ancestor.
+                    const int lowest_candidate_height{std::max<int>(
+                        static_cast<int>(*status.rewind_oldest_height),
+                        ancestor->nHeight - static_cast<int>(CtamRestClient::MAX_REPLAY_SEGMENT_BLOCKS - 1))};
+                    bool rewound{false};
+                    for (int height{ancestor->nHeight}; height >= lowest_candidate_height; --height) {
+                        const CBlockIndex* candidate{ancestor->GetAncestor(height)};
+                        try {
+                            client.Rewind(*status.bng_height, *status.bng_block_hash, ctam_tip->nMajorWorkCtxSize,
+                                          static_cast<uint64_t>(candidate->nHeight), candidate->GetBlockHash().ToString(),
+                                          candidate->nMajorWorkCtxSize);
+                            replay_base = candidate;
+                            rewound = true;
+                            break;
+                        } catch (const CtamRestError& e) {
+                            if (!e.IsProblem("rewind-history-mismatch") &&
+                                !e.IsProblem("rewind-history-unavailable")) {
+                                throw;
+                            }
+                        }
+                    }
+                    if (!rewound) {
+                        throw std::runtime_error(strprintf(
+                            "CTAM retained no rewind checkpoint in the segment ending at common ancestor height %u",
+                            ancestor->nHeight));
+                    }
                 }
-                const auto headers{WITH_LOCK(::cs_main, return CollectHeadersAfter(ancestor, target))};
-                const auto run{BuildReplayRun(headers, ancestor->nHeight)};
+                const auto headers{WITH_LOCK(::cs_main, return CollectHeadersAfter(replay_base, target))};
+                const auto run{BuildReplayRun(headers, replay_base->nHeight,
+                                              chainman.GetConsensus().DifficultyAdjustmentInterval())};
                 client.ReplayAndCommitRun(run.steps);
                 if (matches_target(client.Status())) return;
             } catch (const std::exception& e) {
@@ -150,7 +188,8 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
         genesis = genesis->pprev;
     }
     const auto headers{WITH_LOCK(::cs_main, return CollectHeadersAfter(genesis, target))};
-    const auto run{BuildReplayRun(headers, /*base_height=*/0)};
+    const auto run{BuildReplayRun(headers, /*base_height=*/0,
+                                  chainman.GetConsensus().DifficultyAdjustmentInterval())};
     client.ReplayAndCommitRun(run.steps);
     if (!matches_target(client.Status())) {
         throw std::runtime_error("CTAM reset+replay did not converge to the target BNG chain prefix");

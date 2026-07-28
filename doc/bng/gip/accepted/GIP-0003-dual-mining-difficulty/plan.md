@@ -110,10 +110,10 @@ Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Cor
 | `src/pow.{h,cpp}` | Add week-parity helper (`parent_mtp` → which difficulty adjusts). Add `GetNextCtamMajor(pindexPrev, params)` implementing the §2 memory rule. Gate `GetNextWorkRequired`'s recompute events to odd weeks (carry-forward otherwise). |
 | `src/node/miner.cpp` | Replace the hardcoded `nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT` with `GetNextCtamMajor(...)` (line 183). `nBits` wiring already correct. |
 | `src/validation.cpp` | In `ContextualCheckBlockHeader`, next to `bad-diffbits`: reject `bad-ctam-major` when `block.nMajorWorkCtxSize != GetNextCtamMajor(...)`. Keep the existing floor check. **Without this the memory retarget is unenforceable** (today any value ≥ 27 passes). |
-| `src/crypto/ctam_client.{h,cpp}` | Implement the CTAM 0.5 branch lifecycle and three-call rewind; full live/backing/runway status; reset/state/save/load persistence; `clone_from`; full-width identifiers; typed problem codes; idempotent transport retry; and the shared-client surface. |
+| `src/crypto/ctam_client.{h,cpp}` | Implement the CTAM 0.5 branch lifecycle and three-call rewind; full live/backing/runway status; reset/state/save/load persistence; `clone_from`; full-width identifiers; typed problem codes; idempotent transport retry; and segmented fast-forward with explicit epoch boundaries, a 16-block cap and a per-block near-tip tail. |
 | `src/node/context.h`, `src/validation.{h,cpp}` | Own one CTAM backend/client per node and route consensus validation through it. Preserve typed invalid-header, branch-state, trunk-moved and backend-unavailable outcomes. |
 | `src/node/ctam_miner.{h,cpp}` | Verify exclusively on branches; retain ordered header lineages; send paired trunk-generation preconditions; rebuild once after a typed tip mismatch; cancel stale mining jobs; require a prepared trunk and persisted, transition-consuming winner commits. |
-| `src/node/ctam_sync.{h,cpp}` | Reuse the node-owned client; follow committed tip movement, prepare the next child context at the producer barrier, atomically pivot reorgs, fall back to reset plus ordered replay beyond the live runway, and lazily repair dirty state. |
+| `src/node/ctam_sync.{h,cpp}` | Reuse the node-owned client; follow committed tip movement, prepare the next child context at the producer barrier, atomically pivot reorgs, fall back to reset plus ordered segmented replay beyond the live runway, and use the same branch-aware reconciler for startup and lazy runtime repair. |
 | CTAM resize orchestration | When a retarget moves `nMajorWorkCtxSize` **either way**, BNG calls `POST /admin/context-size` before the first block of the new period is mined — grow reseeds from `minrndseed.blob` (README §4, GIP-0004 `protocol-extension.md`); shrink lowers the logical limit and leaves reclamation to CTAM (§5.4). Verification never resizes. |
 | RPC | Declare the complete BNG `getblocktemplate` result schema, including CTAM header layout metadata; drain queued tip movement and reconcile CTAM before `getblocktemplate` / `generate*` build a template. |
 
@@ -122,13 +122,15 @@ Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Cor
 Coverage is split deliberately:
 
 - `src/test/pow_tests.cpp` pins parent-MTP parity, inactive-dial carry-forward, every memory
-  dead-zone boundary, the ±1 extremes and `nBits`-only chainwork.
+  dead-zone boundary, the ±1 extremes, `nBits`-only chainwork and most-work candidate ordering
+  independent of CTAM memory.
 - `src/test/bng/ctam_miner_tests.cpp` pins the CTAM 0.5 client route/DTO contract, mixed-size
   three-call rewind, stable error codes and validation taxonomy, branch-only verification,
   off-tip parent rewind, ordered retained-header lineages, fail-closed rewind response metadata,
   paired trunk-generation preconditions, bounded tip-mismatch rebuild, genesis zero-state
   mapping, forbidden-mutation invariants, tip-change job cancellation, ordered shrink/regrow
-  replay, transition consumption, job/commit behaviour and persistence lag.
+  replay, epoch/16-block/granular-tail fast-forward segmentation, paired snapshot-state load
+  preconditions, transition consumption, job/commit behaviour and persistence lag.
 - `test/functional/feature_dual_pow.py` crosses both alternating weeks, rejects invalid energy and
   memory values, grows, shrinks and regrows the live context, restarts with a prepared resize,
   crosses repeated mixed-size rewind boundaries, and exercises deep reset/replay.
