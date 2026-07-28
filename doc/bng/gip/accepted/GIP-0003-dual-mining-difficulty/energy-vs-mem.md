@@ -51,6 +51,24 @@ week 3 (odd)   → energy again ...
   difficulty up, too slow → difficulty down.
 - Hence *biweekly adjustment per difficulty*: each dial gets adjusted every other week, and in any
   given week exactly one dial can move.
+- The dial that is not adjusting is **frozen**, not merely uncontested: in a memory week `nBits` is
+  copied from the parent even at a retarget boundary, and vice versa. Neither dial ever moves
+  continuously.
+
+## Memory is priced per epoch, energy per block
+
+Chainwork — the number chain selection compares — is computed from `nBits` alone, exactly as in
+Bitcoin. `nMajorWorkCtxSize` deliberately adds nothing to it.
+
+That is not an omission. `nBits` states a per-attempt success probability, so a single block does
+carry its own expected cost. Memory says how much each attempt *costs*, which no single block can
+express — there is nothing to average against, and any per-block conversion would be an invented
+exchange rate between joules and bytes sitting right on the chain-selection path.
+
+Memory acts in aggregate instead, and needs no extra machinery to do it: raise the exponent by 1 or
+2 steps and every attempt becomes 2× or 4× more expensive, so the network's effective mining power
+drops by that factor. Blocks slow down, and the next energy week reads that slowdown straight out
+of the timings — averaged over the whole period and every miner at once.
 
 ## Same speed limit as Bitcoin
 
@@ -63,8 +81,21 @@ The two dials just express that bound in their own units:
 - `nMajorWorkCtxSize` is a base-2 exponent → 4× = `log2(4)` = **±2 exponent steps** per
   adjustment, never below the floor of 27.
 
-Same rule, two representations. A miner watching either dial gets the same guarantee Bitcoin
-gives: no adjustment can ever move the goalposts more than 4× at once.
+Same rule, two representations. A miner watching either dial gets the same nominal guarantee
+Bitcoin gives: no adjustment moves the goalposts more than 4× at once.
+
+That guarantee is about the *nominal* step, and it is weaker than it looks on the memory side.
+`nBits` prices miners; `nMajorWorkCtxSize` also *excludes* them — anyone who cannot hold a
+`2^m` context stops mining entirely. So a memory step costs the network its nominal factor
+plus whatever share of the miners it evicts, and the [model](model/) puts a `+2` step taken
+across a typical population at **5.6× rather than 4×** — more than one energy retarget, itself
+clamped at 4×, can undo. See [model/README.md](model/README.md).
+
+The bound is shared, but the *granularity* is not, and that difference is real. `nBits` is
+continuous — 1.5× too fast means 1.5× harder. The memory exponent only moves in whole steps, so it
+has a **dead zone**: anything inside 2× either way leaves it untouched. It reacts to gross moves,
+not to drift. Whether reacting to block timing at all is the right job for this dial is
+[plan.md](plan.md) open item 2.
 
 ## Status
 

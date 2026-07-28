@@ -1,0 +1,5 @@
+# Dependencies for the GIP-0003 difficulty model notebooks.
+numpy>=1.26
+scipy>=1.11
+matplotlib>=3.8
+jupyter>=1.0
