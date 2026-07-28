@@ -72,10 +72,13 @@ that branch.
 
 ## Remaining BNG decisions
 
-i. **Resize authority.** `EnsureContextSize()` currently resizes from replay paths, while mining
-   is documented not to resize implicitly. CTAM now makes overlap safe by returning
-   `409 mining-job-running`, but BNG still must choose whether an epoch transition waits for the
-   job or stops it and then retries.
+i. ~~**Resize authority.**~~ **Decided 2026-07-28** — see
+   [GIP-0003 `plan.md` §5.5](../../../bng/gip/accepted/GIP-0003-dual-mining-difficulty/plan.md).
+   BNG cancels the job; it never waits. A resize is needed only when the next block's difficulty
+   changed, which only happens when the tip moved, so any job blocking a resize is a job whose tip
+   is already gone. Ordinary miner rule, no epoch-specific case: tip moves → stop the job, set the
+   new difficulty, resize if it changed, start a fresh job. Authority sits with the tip-movement /
+   template-build path; the mining call never resizes implicitly.
 
 ii. **Scheduling and locking.** Resize, commit, reset, and alignment serialize for one node.
     The selected ordering must avoid holding `cs_main` over a blocking REST operation and must

@@ -1,23 +1,22 @@
 # Reorg scenario 3 — CTAM daemon `context_size` resync across a reorg
 
-## Status: partially blocked on open design questions
+## Status: unblocked 2026-07-28 — write it with real assertions
 
-This scenario documents a test that GIP-0003's own planning docs flag as needed but not yet
-decided. [`plan.md`](../plan.md) §5 open item 2 states resize orchestration "including reorgs
-across a retarget boundary (CTAM trunk rewind interacts with context size)" is unresolved.
-[`pow-retarget-diff-tests.md`](../pow-retarget-diff-tests.md) §7 sharpens this into three concrete
-open questions that this scenario exercises directly:
+The shrink policy this scenario was waiting on is decided in [`plan.md` §5.4](../plan.md): BNG
+calls resize at the memory-week boundary in either direction, CTAM owns when the memory comes
+back. Write the test with real assertions — no `xfail`s. What the three questions resolve to:
 
-- **Q2 (resize semantics under load):** is `/admin/context-size` safe while a mining job is
-  running or branches are outstanding?
-- **Q3 (shrink policy):** does shrinking the daemon on a downward retarget lose state needed to
-  re-verify recent blocks at their *older, larger* ctx during a reorg?
-- **Q4 (verify-time resize on reorged headers):** during a reorg, consecutive verifications may
-  demand alternating ctx values — is resize-per-verify acceptable, or is a decoupled verify mode
-  needed?
+- **Q2 (resize under load)** — CTAM fails closed with `409 mining-job-running`, and BNG cancels
+  the job on the tip change rather than waiting ([`plan.md` §5.5](../plan.md)). A 409 reaching a
+  resize in this test is a failure, not a condition to retry around.
+- **Q3 (shrink policy)** — assert the logical `/status.context_size`, which moves on the call.
+  Never `backing_context_size` or resident memory: reclamation is lazy by contract.
+- **Q4 (verify-time resize)** — there is none. An abandoned branch is re-verified on a CTAM
+  branch at its own historical size; the live trunk size never moves for a verification, so the
+  final step of this test must not observe one.
 
-Write this test now as the executable spec for those questions; expect parts of it to start as
-`xfail`/skip until the shrink and resize-under-load semantics are actually decided.
+One place to stay strict: apply each epoch's size in chain order. Jumping straight to the tip's
+size across a shrink diverges.
 
 ## Setup
 
@@ -65,45 +64,45 @@ class ReorgCtamResyncTest(BiweeklyDifficultyTest):
         # Reorg onto extended B: daemon must shrink back down.
         self.mine_n_blocks(node, on_top_of=b_tip, n=2)
         assert_equal(node.getbestblockhash(), <extended B tip>)
-        assert_equal(self.ctam_daemon_context_size(), 27)   # Q3: shrink policy
+        # Q3: logical size only. backing_context_size may still be 29 here.
+        assert_equal(self.ctam_daemon_context_size(), 27)
 
         # Re-present the abandoned A-branch headers (as if a peer re-offered
         # them) and confirm they can still be re-verified at ctx=29 even
         # though the daemon is currently sized for B's 27.
-        self.reoffer_branch_headers(node, a_tip)   # Q4: verify-time resize
+        # Verified on a branch at ctx=29; the live trunk stays at 27 throughout.
+        self.reoffer_branch_headers(node, a_tip)
+        assert_equal(self.ctam_daemon_context_size(), 27)
 ```
 
 ## What this catches
 
-- A daemon that resizes eagerly on every tip change but has no defined behavior for **shrinking**
-  would either refuse the B-reorg, silently keep serving stale (too-large) context, or lose the
-  ability to re-verify A's headers afterward — any of which is a real consensus-availability bug,
-  not just a performance concern.
-- Resize thrash: if reorgs alternate quickly between branches with different ctx (the sharper
-  version of this is [scenario 4](04-reorg-tip-flapping-test.md)), a synchronous-blocking resize
-  primitive on the hot path could stall mining/verification or deadlock against an in-flight job —
-  Q2 asks whether the node needs to stop jobs before resizing.
+- A shrink on the B-reorg that is refused, silently keeps serving the too-large context, or costs
+  the ability to re-verify A's headers afterward — any of which is a consensus-availability bug,
+  not a performance concern.
+- Verification reaching for the live trunk size. The last step re-offers A's ctx-29 headers while
+  the trunk sits at 27: if `ctam_daemon_context_size()` moves, something is still resizing to
+  verify, which [`plan.md` §5.6](../plan.md) forbids.
+- A cancel that never happened: a resize returning `409 mining-job-running` after a tip change
+  means the job outlived the reorg. Scenario 4 is the repetition-stress version of this.
 
 ## Caveats / blockers
 
 - `ctam_daemon_context_size()` and `reoffer_branch_headers()` are not real helpers yet; they need
   the CTAM `/status` endpoint and a way to drive header-only re-validation of an abandoned branch.
-- Per plan.md, **shrink semantics are explicitly "TBD"** — the shrink-assertion steps above may
-  need to be written as expected-failure until a shrink policy is chosen (eager vs. lazy, per
-  open question 3). Do not silently weaken the assertions to make the test pass; mark them
-  `xfail` with a reference to this doc and plan.md §5 item 2 instead.
-- This test should be written and land *alongside* resolving pow-retarget-diff-tests.md §7
-  questions 2–4, not before — it is the acceptance test for those decisions, and its exact
-  assertions depend on which way they're resolved (e.g. eager vs. lazy shrink changes what
-  `ctam_daemon_context_size()` is expected to read immediately after the B-reorg vs. after the
-  next mined/verified block).
+- The shrink assertions are no longer conditional (see Status above), but keep them pointed at the
+  logical size. If a future helper exposes `backing_context_size`, it is diagnostic output only —
+  asserting on it would encode CTAM's reclamation schedule into a BNG consensus test.
+- Every reorg step in this test is a tip change, so each one cancels any running job before the
+  resize (D2). Worth asserting once directly: start a job, reorg, and check the job reports
+  `stopped` and the resize succeeded.
 
 ## Success criteria
 
 - Growing ctx via a reorg onto a higher-ctx branch resizes the daemon correctly, whether the
   losing branch was ahead or behind.
 - Shrinking ctx via a reorg onto a lower-ctx branch does not corrupt daemon state, does not fail
-  the reorg, and follows whatever shrink policy is ultimately chosen (eager or lazy) — not
-  silence or an unhandled error.
+  the reorg, and moves the live `/status.context_size` on the call BNG makes at the boundary —
+  not silence, not an unhandled error, and not a wait on reclamation.
 - An abandoned branch's headers remain re-verifiable at their own historical ctx after the daemon
   has resized away from it, or the node explicitly and correctly reports why not.

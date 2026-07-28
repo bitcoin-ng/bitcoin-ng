@@ -13,6 +13,10 @@ design record, still `Status: not implemented` in its header though parts have s
 Reviewed against the CTAM `0.4.0..0.5.0` code, API reference, changelog, and implemented
 CTAM-0004/0005/0006 proposals on 2026-07-27.
 
+Companion: [`trunk-write-discipline.md`](trunk-write-discipline.md) (2026-07-28) states the rule
+this list assumes — the trunk is written only by committed tip movement, never by validation — and
+carries its own `W1`–`W10` list for the cleanup that rule implies.
+
 Ordering rule: **items 1–6 gate almost everything else.** The C++ client still calls a route CTAM
 0.4.0 deleted and does not implement the additional 0.5.0 request/response fields, so every
 rewind-shaped path is dead code against a current daemon.
@@ -41,21 +45,59 @@ rewind-shaped path is dead code against a current daemon.
 - Tip-movement hooks exist as a `CValidationInterface` implementation
   (`CtamChainNotifications::BlockConnected` / `BlockDisconnected`,
   [`ctam_sync.cpp:215`](../../../../../src/node/ctam_sync.cpp)) — **not** inline in
-  `ConnectTip`/`DisconnectTip` as the design record proposed. Items 12–15 decide whether that
-  stays.
+  `ConnectTip`/`DisconnectTip` as the design record proposed. D3 decided it stays;
+  [`trunk-write-discipline.md`](trunk-write-discipline.md) says why.
 - `GetCtamTrunkMutex()` serializes trunk mutation across mine / connect / disconnect / reconcile.
 
-## Decisions needed before the code they gate
+## Decisions
 
-| # | Decision | Gates |
-|---|---|---|
-| D1 | Protocol policy for decreasing `nMajorWorkCtxSize` (CTAM mechanics are defined; GIP scheduling is not) | 22, reorg test 3 & 4 |
-| D2 | Epoch transition policy after CTAM's enforced mining interlock: wait for the job, or stop it and retry resize | 21, 24 |
-| D3 | Hook point: keep the async validation-interface path, or move to inline `ConnectTip`/`DisconnectTip` | 12–16 |
-| D4 | Use CTAM 0.5 tip preconditions/codes for request staleness; decide how BNG surfaces a mining job made stale after creation | 8, 17 |
+All resolved. Nothing in this list is gated on a pending decision.
 
 ### Resolved 2026-07-28
 
+- **D3 — the trunk is written only by committed tip movement; the async hook stays.** Recorded in
+  [`trunk-write-discipline.md`](trunk-write-discipline.md) and [`plan.md` §5.7](plan.md). The
+  inline `ConnectTip`/`DisconnectTip` shape is withdrawn: it puts a blocking REST round-trip under
+  `cs_main` once per connected block, and makes a daemon hiccup a candidate reason to fail block
+  connection. `CtamChainNotifications` remains the only steady-state writer. But the question's
+  premise dissolves anyway once verification stops reading the trunk — capture the transition
+  *shape* where it is known and apply it off-lock, let block *production* wait at an explicit
+  barrier, and let no verification path wait at all. The companion doc carries the deletions this
+  implies (`EnsureContextSize` and `RequireCtamTrunkState` inside `VerifyHeader`) and a separate
+  `W1`–`W10` work list. Unblocks items 12–16, and narrows 8 and 10.
+- **D1 — decreasing `nMajorWorkCtxSize`: BNG makes the call, CTAM owns the release.** Recorded in
+  [`plan.md` §5.4](plan.md). BNG's entire responsibility is to make the call, proactively, at the
+  memory-week boundary — the same `POST /admin/context-size` / `EnsureContextSize` path as growth,
+  before the epoch's first block is hashed. Up and down are one code path. Shrink is a soft
+  release: the logical limit drops immediately, physical memory returns later on CTAM's schedule
+  (journal eviction, branch deletion, commit cleanup, reset). BNG never waits on, polls, or asserts
+  on reclamation — `backing_context_size` above the live size is the contract working, not a leak.
+  The floor is absolute: never below 27, a would-be step under it carries 27 forward, that memory
+  week adjusts nothing, and the boundary is not handed to the energy dial. Unblocks item 22 and
+  reorg tests 3 and 4.
+- **D2 — a tip change kills the mining job; BNG cancels, always.** Recorded in
+  [`plan.md` §5.5](plan.md). Mining runs on a branch, resize acts on the trunk, and CTAM fails the
+  overlap closed with `409 mining-job-running` — but the overlap is never a dilemma. BNG needs a
+  resize only when the next block's difficulty changed, which only happens when the tip moved, so
+  a job blocking a resize is a job whose tip is already gone. Ordinary miner rule, no
+  epoch-specific case: tip moves → stop the job, take the new tip, set the difficulty it implies,
+  start a fresh job. Same whether the tip moved because a peer's block arrived or because the
+  chain crossed an epoch boundary. Nothing to wait for, no work worth preserving. Also settles
+  resize authority: the tip-movement / template-build path resizes; the mining call never resizes
+  implicitly. Unblocks items 21 and 24.
+- **D4 — a job is cancelled, running, or a bug; there is no fourth state.** Recorded in
+  [`plan.md` §5.5](plan.md). The first half was never contested: always send paired
+  `expect_height` / `expect_block_hash` on trunk-derived work and act on the typed `code` rather
+  than a collapsed boolean. **Read those two fields carefully** — they do not describe the block
+  being produced, which is unknowable at request time. They assert the *trunk's committed
+  checkpoint*, the `bng_height` / `bng_block_hash` pair from `/status`; a mismatch is
+  `409 tip-mismatch` and an unlabelled trunk is `409` too. See item 35 on the naming. The second half — "how BNG surfaces a job made stale after creation" —
+  dissolves. Tip moved → cancel (D2). Running and progressing → let it finish; do not start a
+  second job, do not disturb it, and do not restart for a better template. Unresponsive, or never
+  reaching a terminal status → fail loudly with the CTAM diagnostic, because that is a backend
+  fault with a trail in the daemon's logs. A zombie job is a bug to fix, not a condition to
+  recover from gracefully; designing a soft path around it would hide the fault. Unblocks items 8
+  and 17.
 - **D5 — energy gating: week-gated.** Recorded in [`plan.md` §5.1](plan.md). Neither dial
   retargets continuously: each retarget-period boundary adjusts exactly one dial, picked by the
   parity of the week the parent's MTP falls in (odd → `nBits`, even → `nMajorWorkCtxSize`); every
@@ -68,10 +110,16 @@ rewind-shaped path is dead code against a current daemon.
   `GetBlockProof` ([`chain.cpp:126`](../../../../../src/chain.cpp)) keeps deriving a block's work
   from `nBits` alone; `nMajorWorkCtxSize` never weights it and no per-block memory term is added.
   A single block carries no information from which memory cost could be approximated — memory is
-  priced per epoch instead, in aggregate: +1/+2 exponent steps make every attempt 2×/4× more
+  priced per epoch instead, in aggregate: a +1 exponent step makes every attempt 2× more
   expensive, network throughput falls by that factor, blocks slow, and the next energy retarget
   reads that from the timing. Unblocks item 26 (assert chain selection never consults CTAM) and
   reorg test 6.
+- **D7 — memory step range is `{-1, 0, +1}`.** Recorded in
+  [`plan.md` §5.3](plan.md). Use the KISS controller from
+  [`model/02-convergence.ipynb`](model/02-convergence.ipynb): keep the existing timing thresholds,
+  dead zone, cadence, and floor, but cap a memory retarget at one exponent step in either
+  direction. A transition therefore changes per-attempt memory cost by at most 2×. The `-1`
+  transition it permits is orchestrated by D1 above.
 
 ---
 
@@ -132,7 +180,10 @@ rewind-shaped path is dead code against a current daemon.
    the opposite nesting. Today's cost is a spurious fail-closed rejection when a commit lands
    mid-verify. Send CTAM 0.5.0's paired `expect_height` / `expect_block_hash` on trunk-derived
    work so the race is at least a typed `409 tip-mismatch`, then either invert the reconciler's
-   nesting or make the retry/rebuild path explicit and tested. Ties to D4.
+   nesting or make the retry/rebuild path explicit and tested. Per D4, send the preconditions
+   always, not selectively. Note that item 10 shrinks this item's scope considerably: once
+   verification runs on a branch instead of trunk-derived work, most of what races here has no
+   trunk dependency left to race against.
 
 9. **Give `CheckCtamProofOfWork` a failure taxonomy.** It collapses every exception into
    `LogWarning` + `return false`, so a daemon timeout, a `422` size mismatch and a genuinely bad
@@ -142,12 +193,16 @@ rewind-shaped path is dead code against a current daemon.
 
 ## Phase C — the stateful verifier (OUC-001), the missing half of validation
 
-10. **Implement verify-off-the-tip.** Fork with tip preconditions, rewind to the header's parent
-    with both checkpoint-size assertions, hash with `clone_from` at the returned historical
-    branch size, release the branch, and never commit. This is the first time "verify against
-    `[p-k]`" is implementable —
-    before 0.4.0 the only way to reach an earlier state was to move the trunk, which validation is
-    not entitled to do.
+10. **Implement verify-off-the-tip, and delete `VerifyHeader`'s `EnsureContextSize`.** Fork with
+    tip preconditions, rewind to the header's parent with both checkpoint-size assertions, hash
+    with `clone_from` at the returned historical branch size, release the branch, and never
+    commit. This is the first time "verify against `[p-k]`" is implementable — before 0.4.0 the
+    only way to reach an earlier state was to move the trunk, which validation is not entitled to
+    do. The live resize at [`ctam_miner.cpp:299`](../../../../../src/node/ctam_miner.cpp) is that
+    old workaround: **verification must never resize** ([`plan.md` §5.6](plan.md)). Branches carry
+    their own size, so there is nothing to set — BNG asserts sizes on the rewind and CTAM derives
+    them from the journal. `W1` in [`trunk-write-discipline.md`](trunk-write-discipline.md) strips
+    the trunk writes out first and can land ahead of this item; `W2` is this item.
     *Covers:* parent behind the trunk, competing side chains, and headers-first batches more than
     one block ahead — the rows currently marked **Missing** in
     [`integration.md`](../../../../ctam/integration.md).
@@ -169,10 +224,14 @@ CTAM must mirror the selected chain transition. The existing staged model pure-p
 fork point, then connects forward oldest-first with one checkpointed commit per block. Item 14
 decides whether CTAM 0.5.0's replacement commit is used for any part of that transition.
 
-12. **Resolve D3, then make the hook match it.** Today's `BlockConnected` / `BlockDisconnected`
-    callbacks run on the validation-interface background thread, *after* the tip has already moved
-    under `cs_main`. That is what makes a blocking REST call legal there — but it means the trunk
-    **lags the tip by an unbounded interval**, and nothing waits for it.
+12. **Capture the transition shape; keep the application asynchronous (D3).** Today's
+    `BlockConnected` / `BlockDisconnected` callbacks run on the validation-interface background
+    thread, *after* the tip has already moved under `cs_main`. That is what makes a blocking REST
+    call legal there — but it means the trunk **lags the tip by an unbounded interval**, nothing
+    waits for it, and the callbacks arrive as a flat event stream with the reorg's shape already
+    discarded. Record the shape (fork point, disconnect list, connect list) into a BNG-owned ordered
+    queue where it is known, drain it off-lock. No I/O under the lock; full shape available to the
+    applier and to item 14. See `W6` in [`trunk-write-discipline.md`](trunk-write-discipline.md).
 
 13. **Close the lag window before anything that requires trunk == tip.** `SolveHeader` asserts
     `RequireCtamTrunkState(tip)` and throws when the trunk has not caught up
@@ -207,7 +266,8 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
     state — but the trunk is then silently behind until the *next restart* runs `EnsureAlignedTo`.
     Add a dirty flag plus lazy reconcile so a running node repairs itself. Preserve CTAM problem
     codes in the diagnostic so `tip-mismatch`, persistence lag, and invalid client input do not
-    collapse into the same repair reason. Ties to D4.
+    collapse into the same repair reason — D4's line applies here too: repair what is genuinely
+    recoverable, and let a dead or unreachable daemon be loud rather than silently retried.
 
 18. **Repair the trunk when a mined winner is later rejected.** Mining commits the winner before
     full body validation ([`ctam_miner.cpp:260`](../../../../../src/node/ctam_miner.cpp)), so a body
@@ -229,18 +289,25 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
     **load-bearing**, not an inefficiency to optimise away. Add a shrink-then-regrow test that pins
     it.
 
-21. **Resolve D2 (resize authority and job policy).** `EnsureContextSize` resizes whenever the
-    live size differs; `impl-branch-managed-mining.md` § Step 6 forbids mining from silently
-    resizing. CTAM 0.5.0 now makes the overlap fail closed with `409 mining-job-running`, so a
-    replay path cannot resize the machine out from under a worker. BNG still must choose one
-    owner and whether an epoch transition waits for the job or stops it, waits for terminal
-    status, and retries.
+21. **Implement cancel-on-tip-change (D2).** One path handles every tip movement, epoch crossing
+    or not: stop the running job (`POST /mining/{job_id}/stop`, then poll `GET /mining/{job_id}`
+    to terminal — the stop is cooperative, honored at a 1024-nonce chunk boundary), set the new
+    tip's difficulty, resize if `nMajorWorkCtxSize` changed, start a fresh job. The resize belongs
+    to that path; the mining call never resizes implicitly
+    (`impl-branch-managed-mining.md` § Step 6). A `409 mining-job-running` reaching a resize means
+    the cancel was skipped or lost — a bug to fix, not a state to retry around. The one place that
+    can produce a 409 with no tip change and nothing to cancel is `VerifyHeader`'s
+    `EnsureContextSize`, which should not be resizing at all; item 10 removes it.
 
-22. **Resolve D1 (protocol shrink policy) and implement the retarget→resize→checkpoint
-    sequence.** CTAM 0.5.0 defines the daemon mechanics: shrink changes the logical limit,
-    preserves reachable backing, records a pending transition, and requires the next ordinary
-    commit to carry checkpoint metadata. What remains undecided is whether/how GIP-0003 permits
-    `nMajorWorkCtxSize` to decrease and which block owns the transition. Blocks reorg test 3.
+22. **Implement the retarget→resize→checkpoint sequence, shrink included.** D1 decided it, so this
+    is wiring: where `GetNextCtamMajor()` differs from the live `/status.context_size`, call
+    `POST /admin/context-size` before the epoch's first block is hashed — up or down, one path.
+    The trunk still names the parent while `pending_context_resizes` is 1; the epoch's first block
+    is hashed on a branch at the new size; its checkpointed commit consumes the transition. Two
+    things to get right: the transition must attach to exactly the intended child (a misattached
+    one corrupts the journal's size reconstruction, and therefore rewind), and verification must
+    never consume one — no commit inside `ContextualCheckBlockHeader` (item 11). Nothing here
+    waits on reclamation. Unblocks reorg test 3.
 
 23. **Use mixed-size rewind across epoch boundaries.** Supply the tip and target context-size
     assertions derived from BNG ancestry, parse the returned historical branch size, and test
@@ -291,7 +358,9 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
 
 31. **Write the seven reorg scenarios**, all currently *Not implemented*
     ([`tests/README.md`](tests/README.md)): 1 parity divergence, 2 deep rewind (needs 16), 3 CTAM
-    resize resync (needs D1), 4 tip flapping (needs 3's helpers), 5 multinode (needs 30), 6
+    resize resync (unblocked by D1 — assert the logical `/status.context_size`, never the lazily
+    reclaimed `backing_context_size`, and drop the planned `xfail`s), 4 tip flapping (needs 3's
+    helpers), 5 multinode (needs 30), 6
     cross-branch header rejection with chainwork staying `nBits`-only (needs 26), 7 partial-period
     fork. If item 14 adopts replacement commits, add a positive matrix for untouched pure pop vs.
     dirty replacement commit, including a later rewind of the replacement operand.
@@ -318,6 +387,26 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
     [deck](../../../../ctam/diagrams/lifestory/README.md), the gap table in
     [`integration.md`](../../../../ctam/integration.md), and the status column in the
     [orchestration index](../../../../ctam/orchestration/README.md).
+
+35. **Rename the tip preconditions — `expect_height` / `expect_block_hash` read as the wrong
+    thing.** They sound like "the block I expect to produce", which at request time cannot be
+    known. What they actually assert is the **trunk generation**: the `bng_height` /
+    `bng_block_hash` the trunk is currently checkpointed at
+    ([`02-auth-errors.md` § Tip preconditions](../../../../ctam/api/02-auth-errors.md)). "Parent"
+    is the right mental model only when mining — the same fields ride `POST /branches`,
+    `/branches/{key}/cxor` and `/crypto/cta_sha256`, where the trunk generation is what is being
+    *read from*, not the parent of anything being produced. Two halves:
+    - *BNG side, free to do now:* zero occurrences of `expect_` exist in
+      [`ctam_client.cpp`](../../../../../src/crypto/ctam_client.cpp) yet, so the client surface is
+      unnamed and costs nothing to get right. Use `expected_trunk_height` /
+      `expected_trunk_block_hash`, matching the `RequireCtamTrunkState` vocabulary already in
+      [`ctam_miner.cpp`](../../../../../src/node/ctam_miner.cpp), and keep the wire names confined
+      to serialization.
+    - *CTAM side, upstream:* raise a proposal to rename the wire fields (`expect_trunk_height` /
+      `expect_trunk_block_hash`, or `expect_bng_*` to match the `/status` fields they compare
+      against). Cosmetic but load-bearing — this is a fail-closed consensus precondition, and a
+      name that invites the wrong reading is how it ends up sent with the wrong value or, worse,
+      omitted as meaningless.
 
 ---
 

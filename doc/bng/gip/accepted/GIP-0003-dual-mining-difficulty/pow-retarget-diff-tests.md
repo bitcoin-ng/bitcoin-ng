@@ -245,13 +245,23 @@ curl -s -X POST http://127.0.0.1:8080/admin/context-size \
    logic, not to burn memory, so they must stay deliberately low — Phase C of
    `feature_dual_pow.py` only exercises ctx 27→30, nowhere near the ceiling, and that
    stays the pattern for future tests.
-2. **Resize semantics under load.** *Resolved 2026-07-20*: `/admin/context-size` is
+2. **Resize semantics under load.** *Resolved 2026-07-20; the mechanism was reversed by
+   CTAM 0.5.0 — see [plan.md §5.5](plan.md), which is the decision of record.* Resize no
+   longer cancels in-flight jobs for you; it fails closed with `409 mining-job-running`,
+   because the worker holds its base branch outside the branch map. **BNG cancels
+   explicitly instead**, and not as an epoch special case: any tip movement stops the
+   job, sets the new difficulty, resizes if it changed, and starts a fresh job. A resize
+   is only ever needed because the tip moved, so a job in the way is already mining a
+   dead block. The paragraph below is retained for the latency finding, which still
+   holds; its cancellation mechanism does not.
+
+   `/admin/context-size` is
    blocking on both sides of the wire — the daemon takes a lock for the duration of
-   the resize, and the client call blocks until it releases. The node does not need
+   the resize, and the client call blocks until it releases. ~~The node does not need
    to separately "drain" jobs first: issuing the resize call is itself what
    invalidates any in-flight mining jobs — once the resize starts (lock acquired),
    all parallel jobs against that daemon are canceled, full stop, rather than left
-   to race against a context size that's changing under them. This is only sound
+   to race against a context size that's changing under them.~~ This is only sound
    because of decision 5 (§1): one CTAM daemon per node, never shared, so "cancel
    every outstanding job on this daemon" and "cancel every outstanding job for this
    node" are the same statement — there is no other node's work to disturb. If daemon
@@ -259,41 +269,57 @@ curl -s -X POST http://127.0.0.1:8080/admin/context-size \
    Latency: expected in the seconds even at GiB-scale context sizes, which is
    negligible against the 600s (10-minute) block target spacing — blocking mine/verify
    on it is acceptable.
-3. **Shrink policy.** *Resolved 2026-07-20*: not the node's call. The node/client
-   side only orchestrates — it asks the daemon to be at the ctx the consensus header
-   demands (`EnsureContextSize`) and does not otherwise second-guess *how* that's
-   achieved. Whether to shrink eagerly on a downward retarget or stay lazily large is
-   a server-side memory-management concern, owned entirely by the CTAM daemon
-   implementation; the node has no opinion and no lever to pull beyond the resize
-   call itself. Same applies to whether shrinking loses state needed to re-verify
-   older, larger-ctx blocks during reorgs — that's the daemon's problem to solve
-   (e.g. by not actually discarding on shrink, or regenerating on demand), not
-   something the node-side orchestration needs to model.
-4. **Verify-time resize on historical/reorged headers.** *Acknowledged 2026-07-20,
-   deferred as daemon-side optimization work — not resolved here.* This is the
-   sharpest question of the set: it's really about how well-balanced the daemon's
-   shrink/grow behavior is under verification-driven resize thrash, and that's a
-   server-side optimization problem, not something to settle in this doc. For now,
-   the answer to "is resize-per-verify acceptable" is yes as-is: the latency finding
-   from question 2 (seconds, negligible against the 600s block spacing) covers the
-   verify path too, so no decoupled verify mode is needed yet.
+3. **Shrink policy.** *Resolved 2026-07-20; superseded 2026-07-28 by
+   [plan.md §5.4](plan.md), which is the decision of record:*
 
-   Sketch of the optimization space, for whoever picks this up on the daemon side:
-   - Separate *speculative/uncommitted* resizes (pure verification that never extends
-     the trunk) from *committed* resizes (post-mining, or a verify that does extend
-     the trunk). Uncommitted resize has nothing durable riding on it, so it can afford
-     to be lazy in a way committed resize can't.
-   - Grow and shrink are structured to make repeated back-and-forth cheap rather than
-     symmetric-cost operations: growing deterministically reseeds new addresses from
-     the consensus-blessed `minrndseed.blob` (§3), while shrinking keeps existing
-     state resident in the lower portion of the addressable heap and just narrows the
-     addressable window instead of discarding it — the address space is effectively
-     nested, so a later grow-back doesn't need to regenerate what a shrink already
-     preserved underneath. That structure is consistent with §3's smoke-test finding
-     that grow/shrink are non-destructive (trunk key + BNG checkpoint survive) and
-     fast.
-   - Not blocking the current node-orchestrated resize approach; tracked as future
-     daemon-side work.
+   > BNG's entire responsibility is to make the call, proactively, at the memory-week
+   > boundary — the same `POST /admin/context-size` / `EnsureContextSize` path as growth,
+   > before the epoch's first block is hashed. Up and down are one code path. Shrink is a
+   > soft release: the logical limit drops immediately, physical memory returns later on
+   > CTAM's schedule (journal eviction, branch deletion, commit cleanup, reset). BNG never
+   > waits on, polls, or asserts on reclamation — `backing_context_size` above the live size
+   > is the contract working, not a leak. The floor is absolute: never below 27, a would-be
+   > step under it carries 27 forward, that memory week adjusts nothing, and the boundary is
+   > not handed to the energy dial.
+
+   The 2026-07-20 conclusion — *how* memory is freed is the daemon's, not the node's — still
+   holds. Two clauses of its reasoning do not, and are **withdrawn**:
+
+   - *"the address space is effectively nested, so a later grow-back doesn't need to
+     regenerate what a shrink already preserved underneath"* — no. Grow-then-shrink-back does
+     not round-trip; a later grow refills from `minrndseed.blob`
+     ([OUC-005](../../../../ctam/orchestration/OUC-005-context-resize-and-stale-work/README.md)).
+     Replay order is therefore consensus-relevant: apply each epoch's size in chain order.
+   - *"whether shrinking loses state needed to re-verify older, larger-ctx blocks … is the
+     daemon's problem"* — answered rather than delegated. Branches keep their own
+     `context_size` and mixed-size rewind returns a branch at the historical size, so an
+     abandoned branch is re-verified at its own size. The node's part is to trust
+     `/status.rewind_usable_depth` and fall back to reset + ordered replay when the history
+     is genuinely gone.
+
+4. **Verify-time resize on historical/reorged headers.** *Resolved 2026-07-28 — the
+   premise is gone. There is no verify-time resize.* Verification never touches the live
+   trunk size. A branch owns its `context_size`, and mixed-size rewind returns a branch at
+   the historical size, so BNG rewinds and hashes there; it *asserts* the sizes and CTAM
+   derives them from the journal
+   ([OUC-005](../../../../ctam/orchestration/OUC-005-context-resize-and-stale-work/README.md)).
+   Nothing thrashes, because the resize-per-verify this question worried about never runs.
+   Memory returns at the same point as everywhere else — when the journal entry or branch
+   holding the suffix is freed, not when a header is verified (§5.4 of [plan.md](plan.md)).
+
+   The one path that does apply sizes per epoch is a **full revalidation from a zero CTAM
+   state**: reindex, or a reconciliation that finds the journal cannot reach the fork
+   point. Reset to the floor, then fast-forward applying each epoch's transition in chain
+   order. Worst case, straightforward, and triggered by the same operations Bitcoin Core
+   already has.
+
+   Consequence for the code: `VerifyHeader`'s `EnsureContextSize` call
+   ([`src/node/ctam_miner.cpp:299`](../../../../../src/node/ctam_miner.cpp)) is **wrong**,
+   not merely slow — it resizes shared live state to answer a question about one header.
+   Item 10 in [`reorg-todo.md`](reorg-todo.md) replaces it with verify-off-the-tip on a
+   branch. The daemon-side "optimization space" previously sketched here is deleted with
+   its premise; the withdrawn nested-address-space claim it relied on is covered in
+   question 3 above.
 5. **Multi-node functional tests.** *Resolved 2026-07-20*: one daemon per node,
    always — see decision 5 in §1. No commit-ordering semantics for a shared daemon
    will be designed; concurrency at this level is avoided outright. **Implemented

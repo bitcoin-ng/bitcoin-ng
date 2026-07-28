@@ -32,7 +32,7 @@ the precise gap.
 |---|---|---|---|
 | 1 | Competing branches disagree on week parity at the same height | [01-reorg-branch-parity-divergence-test.md](01-reorg-branch-parity-divergence-test.md) | Not implemented |
 | 2 | Deep operational rewind (`invalidateblock`/`reconsiderblock`) across multiple periods | [02-reorg-deep-rewind-test.md](02-reorg-deep-rewind-test.md) | Not implemented |
-| 3 | CTAM daemon `context_size` resync across a reorg | [03-reorg-ctam-resync-test.md](03-reorg-ctam-resync-test.md) | Not implemented — blocked on shrink-policy decision, [plan.md](../plan.md) §5 item 2 |
+| 3 | CTAM daemon `context_size` resync across a reorg | [03-reorg-ctam-resync-test.md](03-reorg-ctam-resync-test.md) | Not implemented — unblocked 2026-07-28 by the shrink decision, [plan.md](../plan.md) §5.4 |
 | 4 | Repeated tip flapping across a retarget boundary | [04-reorg-tip-flapping-test.md](04-reorg-tip-flapping-test.md) | Not implemented — depends on scenario 3's helpers |
 | 5 | Two real nodes, two real CTAM daemons, a real network reorg | [05-reorg-multinode-competing-miners-test.md](05-reorg-multinode-competing-miners-test.md) | Not implemented — blocked on per-node CTAM port allocation in `ctam_mining_flows.py` ([pow-retarget-diff-tests.md](../pow-retarget-diff-tests.md) §7 item 5) |
 | 6 | Header valid on one branch rejected on another; chainwork stays nBits-only | [06-reorg-ctx-cross-branch-rejection-test.md](06-reorg-ctx-cross-branch-rejection-test.md) | Not implemented |

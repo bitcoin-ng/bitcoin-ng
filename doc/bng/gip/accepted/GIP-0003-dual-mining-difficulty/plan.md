@@ -67,31 +67,31 @@ even week → recompute nMajorWorkCtxSize (memory); nBits carries forward
 - The recompute fires at the retarget period boundary *within* the matching week; between
   recomputes each value is copied from the parent unchanged.
 
-Both adjustments obey the **same jump limits as inherited Bitcoin Core**
-([`src/pow.cpp:86`](../../../../../src/pow.cpp#L86)): the observed timespan is clamped to
-`[nPowTargetTimespan/4, nPowTargetTimespan*4]`, so difficulty moves at most 4× per period.
+Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Core**
+([`src/pow.cpp:86`](../../../../../src/pow.cpp#L86)):
+`[nPowTargetTimespan/4, nPowTargetTimespan*4]`.
 
 - **Energy**: reuse `CalculateNextWorkRequired` verbatim. The only change is *when* it runs
-  (odd-week period boundaries) — the formula, clamp, and `powLimit` handling stay untouched.
+  (odd-week period boundaries) — the formula, clamp, and `powLimit` handling stay untouched, so
+  energy difficulty moves at most 4× per period.
 - **Memory**: `nMajorWorkCtxSize` is a base-2 exponent (difficulty ≈ `2^ctx_size`), so the same
-  4× bound maps to **±2 exponent steps** per period (`log2(4) = 2`): take the identically clamped
-  timespan, quantize the ratio to whole exponent steps, floor at `27`
+  clamped timespan is quantized to whole exponent steps, then capped to the KISS range
+  **`{-1, 0, +1}`** and floored at `27`
   ([`GetNextCtamMajor`, `src/pow.cpp:107`](../../../../../src/pow.cpp#L107)). With
   `T = nPowTargetTimespan` and `r = clamp(actual, T/4, 4T) / T`, the rule is
-  **`delta = trunc(-log2 r)`** — count only *complete* factor-of-2 deviations, round toward zero:
+  **`delta = clamp(trunc(-log2 r), -1, +1)`** — count only *complete* factor-of-2 deviations,
+  round toward zero, and move memory cost by at most 2×:
 
   | `r` | blocks are | `delta` | memory cost |
   |---|---|---|---|
-  | `r ≤ 1/4` | ≥4× too fast | **+2** | ×4 |
-  | `1/4 < r ≤ 1/2` | 2–4× too fast | **+1** | ×2 |
+  | `r ≤ 1/2` | ≥2× too fast | **+1** | ×2 |
   | `1/2 < r < 2` | within 2× either way | **0** | unchanged |
-  | `2 ≤ r < 4` | 2–4× too slow | **−1** | ÷2 |
-  | `r ≥ 4` | ≥4× too slow | **−2** | ÷4 |
+  | `r ≥ 2` | ≥2× too slow | **−1** | ÷2 |
 
-  The clamp boundaries are the exact image of Bitcoin Core's under `log2`, but the middle row has
-  no counterpart there: `nBits` at `r = 1.5` loosens by exactly 1.5×, while memory has a
-  **factor-4 dead zone** in which it does not move at all. Open item 2 is about what follows from
-  that.
+  The middle row has no counterpart in Bitcoin Core: `nBits` at `r = 1.5` loosens by exactly
+  1.5×, while memory has a **factor-4 dead zone** in which it does not move at all. The outer
+  Bitcoin clamp still bounds the input, but the KISS cap deliberately halves the largest memory
+  transition from 4× to 2×. Open item 2 is about what follows from the dead zone.
 
 ## 3. Code changes
 
@@ -101,13 +101,13 @@ Both adjustments obey the **same jump limits as inherited Bitcoin Core**
 | `src/pow.{h,cpp}` | Add week-parity helper (`parent_mtp` → which difficulty adjusts). Add `GetNextCtamMajor(pindexPrev, params)` implementing the §2 memory rule. Gate `GetNextWorkRequired`'s recompute events to odd weeks (carry-forward otherwise). |
 | `src/node/miner.cpp` | Replace the hardcoded `nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT` with `GetNextCtamMajor(...)` (line 183). `nBits` wiring already correct. |
 | `src/validation.cpp` | In `ContextualCheckBlockHeader`, next to `bad-diffbits`: reject `bad-ctam-major` when `block.nMajorWorkCtxSize != GetNextCtamMajor(...)`. Keep the existing floor check. **Without this the memory retarget is unenforceable** (today any value ≥ 27 passes). |
-| CTAM resize orchestration | When a retarget moves `nMajorWorkCtxSize` up, CTAM's live `context_size` must grow with it (the `minranseed.blob` transition, README §4) before the first block of the new period can be mined or verified; see GIP-0004 `protocol-extension.md`. Shrink semantics TBD. |
+| CTAM resize orchestration | When a retarget moves `nMajorWorkCtxSize` **either way**, BNG calls `POST /admin/context-size` before the first block of the new period is mined or verified — grow reseeds from `minrndseed.blob` (README §4, GIP-0004 `protocol-extension.md`); shrink lowers the logical limit and leaves reclamation to CTAM (§5.4). |
 | RPC (optional) | Diagnostics only: expose which difficulty adjusts next / current week parity. No new consensus-facing fields needed. |
 
 ## 4. Tests
 
 See [test.md](test.md) — Python functional tests for the two adjustment cases (energy week vs
-memory week), the shared 4× / ±2-step jump limits, the carry-forward of the non-adjusting value,
+memory week), the energy 4× and memory ±1-step jump limits, the carry-forward of the non-adjusting value,
 the `bad-ctam-major` enforcement, and the cadence; plus an optional deterministic C++ mirror of
 the clamp math.
 
@@ -143,7 +143,7 @@ Consequences, all deliberate:
 - **Period boundaries are height-based while parity is time-based**, so they stay in lockstep only
   while the chain runs on schedule. Off schedule, a week can contain zero boundaries (slow blocks —
   neither dial moves that week) or several (fast blocks — the *same* dial adjusts repeatedly,
-  bounded by 4× / ±2 steps each time). Accepted: it self-corrects, since the dial that is moving is
+  bounded by 4× / ±1 step each time). Accepted: it self-corrects, since the dial that is moving is
   the one being pushed back toward schedule. Regtest deliberately runs two periods per week
   (`nPowTargetTimespan = 2400`, `dual_pow_week_seconds = 4800`) so a boundary is always reachable
   inside a test's week.
@@ -166,9 +166,9 @@ Why there is no per-block memory term:
   on the chain-selection path, where it is precisely the wrong place to be arguing about units.
 - Memory is priced **per epoch, in aggregate**, and needs no chainwork term to do it (what should
   *trigger* a memory step is a separate question — open item 2). Raising
-  the exponent by 1 or 2 steps makes every attempt 2× / 4× more expensive, so the network's
-  effective throughput falls by that factor. Blocks slow down, and the next energy retarget observes
-  exactly that — averaged across the whole period, over every miner at once. The memory dial is
+  the exponent by 1 step makes every attempt 2× more expensive, so the network's effective
+  throughput falls by that factor. Blocks slow down, and the next energy retarget observes exactly
+  that — averaged across the whole period, over every miner at once. The memory dial is
   already fully expressed in the timing that `nBits` reads; adding a per-miner term on top would
   count it twice.
 
@@ -182,75 +182,117 @@ Consequences:
   gap between them is bounded by the same 4× clamp. This is what reorg test 1 (parity divergence)
   pins, and reorg test 6 asserts the `nBits`-only rule directly.
 
-## 6. Open items
+### 5.3 Memory step range — **`{-1, 0, +1}`. Decided 2026-07-28.**
 
-1. **Resize orchestration** — the exact node↔CTAM sequence when `nMajorWorkCtxSize` changes
-   (grow via `minranseed.blob`; shrink undefined), including reorgs across a retarget boundary
-   (CTAM trunk rewind interacts with context size).
-2. **What signal drives the memory dial** — *raised 2026-07-28, undecided.* Today it reads block
-   timing, the same observable as `nBits`. Write `D` for expected attempts per block
-   (`2^256/(target+1)`, i.e. `GetBlockProof`), `m` for the exponent, `R` for the network's raw
-   capability. An attempt costs ∝ `2^m`, so block time is `D·2^m / R` and both retargets are
-   solving the same equation:
+Use the KISS controller simulated in
+[`02-convergence.ipynb`](model/02-convergence.ipynb): retain the existing observation window,
+timespan thresholds, dead zone, cadence, and floor, but clamp each memory adjustment to one
+exponent step in either direction. A retarget can therefore halve, preserve, or double the
+per-attempt memory cost; it can never quarter or quadruple it in one step.
 
-   ```text
-   log2(D) + m = log2(R · spacing)  ≡  S
-   ```
+The convergence model found no stability benefit from the ±2 controller, while a `+2` step
+combined with 50% miner drop-out produced a 4× block-time overshoot and needed two energy
+retargets to recover. The ±1 controller kept that case within 7% of target. This decision changes
+only the step range; it does not introduce growth accounting, accumulators, historical baselines,
+or a new signal for the memory dial.
 
-   **Block timing pins the sum `S` and carries no information about the split** between the two
-   dials — every split yields the same interval. Two consequences:
+### 5.4 Decreasing `nMajorWorkCtxSize` — **BNG calls resize; CTAM owns the release. Decided 2026-07-28.**
 
-   - *Smooth growth*: each energy week corrects that period's drift, so the memory week that
-     follows measures an already-corrected interval, lands in the `delta = 0` dead zone (§2), and
-     `m` never leaves `27`. The second dimension is inert in exactly the case it exists for.
-   - *Shocks*: a ≥2× move that happens to land inside a memory week and complete within one period
-     shifts `m` permanently. The split is therefore a random walk driven by shock timing, not a
-     policy.
+BNG's entire responsibility is to make the call, proactively, at the memory-week boundary — the
+same `POST /admin/context-size` / `EnsureContextSize` path as growth, before the epoch's first
+block is hashed. Up and down are one code path. Shrink is a soft release: the logical limit drops
+immediately, physical memory returns later on CTAM's schedule (journal eviction, branch deletion,
+commit cleanup, reset). BNG never waits on, polls, or asserts on reclamation —
+`backing_context_size` above the live size is the contract working, not a leak. The floor is
+absolute: never below 27, a would-be step under it carries 27 forward, that memory week adjusts
+nothing, and the boundary is not handed to the energy dial.
 
-   The useful half: a memory step is a **pure transfer at constant block time** — raise `m` by 2
-   with `R` unchanged and blocks run 4× slow until the next energy week loosens `nBits` by 4×,
-   leaving `S` untouched. So the memory dial *can* be driven by policy without endangering interval
-   stability. Candidate rule: drive it off cumulative energy growth, the signal that survives —
-   `g = log2(D_now) - log2(D_at_previous_memory_adjustment)` (a deterministic ancestor lookup, no
-   new header field, no accumulator), `delta = clamp(trunc(g / k), -2, +2)`. The loop self-limits,
-   since each memory step loosens energy and shrinks `g`; the fixed point sends `1/(k+1)` of all
-   long-run growth to memory. `k` should be large — `m = 35` is already 32 GiB that every node and
-   miner must hold, and RAM capacity grows far slower than hash capability.
+Two consequences worth stating outright:
 
-   Sub-questions this drags in: whether the per-adjustment clamp should be **±1 rather than ±2**
-   (±2 quadruples every node's context in one week, with a full `minranseed.blob` regrow behind it
-   — see item 1), and whether "no consensus ceiling"
-   ([pow-retarget-diff-tests.md](pow-retarget-diff-tests.md) Q1) survives a rule under which `m`
-   rises by construction.
+- **The retarget block owns the transition.** Resize leaves the trunk naming the parent and
+  `pending_context_resizes` at 1; the epoch's first block is hashed on a branch at the new size;
+  its checkpointed commit consumes the transition. Verification must not consume one — no commit
+  inside `ContextualCheckBlockHeader`.
+- **Transitions apply in chain order, never bulk.** Shrink is lossy where grow is not: it discards
+  logical bits, and a later grow refills them from `minrndseed.blob`. A block's CTAM state is a
+  function of the ordered sizes along its ancestry, so `ReplayAndCommitRun`'s per-step resize is
+  load-bearing.
 
-   **Simulated in [model/](model/).** Two results bear on this item.
+### 5.5 Mining job lifecycle — **a tip change cancels; nothing else interrupts. Decided 2026-07-28.**
 
-   *On whether a replacement is needed:* the simple alternating controller **converges**
-   ([02-convergence.ipynb](model/02-convergence.ipynb)). Constant capacity, sudden 2×/4× swings
-   in both directions at every phase of the fortnight, ten years of gradual growth, miner
-   drop-out of up to 50% per step, and two years of repeated alternating disturbances all return
-   to 10-minute blocks. There is no persistent oscillation — zero sign changes in the memory
-   exponent across 60 runs — and no unrecoverable state. Nothing in the stability results argues
-   for a growth allocator; that case would have to be made on policy grounds.
+Mining always runs on a *branch*; resize acts on the live *trunk*. CTAM fails the overlap closed
+with `409 mining-job-running` because the worker holds its base branch outside the branch map. But
+the overlap is never a dilemma, because BNG needs a resize only when the next block's difficulty
+changed, and that only happens when the tip moved — so a job that blocks a resize is a job whose
+tip is already gone.
 
-   *On what the candidate rule would cost:* the argument above holds `R` fixed while `m` moves,
-   but `m` is an admission threshold, so `R` is a function of `m`. Modelling that
-   ([00](model/00-memory-difficulty-model.ipynb), [01](model/01-scenarios.ipynb)) confirms the
-   inertness claims quantitatively — the dead zone sits 15σ from anything a steady chain
-   observes, and the dial first fires at ~10^10× annual capability growth — and confirms the
-   `1/(k+1)` fixed point. But it reverses the guidance on `k`, which is not a safety margin but
-   a ratio of two hardware trends with a target value near 1.5–4; the correct constant is a
-   forecast of the DRAM industry.
+The rule is the ordinary miner rule, with no epoch-specific case:
 
-   *What the simulation does recommend*, from both directions independently: **`delta ∈ {-1, 0,
-   +1}`** (a `+2` step with 50% miner drop-out throws the chain to 4× slow and needs two energy
-   retargets to undo; `+1` stays within 7% of target), and separately, that a memory dial pinned
-   at the floor should not consume its retarget boundary — that is a cadence problem `±1` does
-   not fix. See [model/README.md](model/README.md).
+> Tip moves → stop the job, take the new tip, set the difficulty it implies (resize if
+> `nMajorWorkCtxSize` changed), start a fresh job. New mining always happens *after* the new
+> difficulty is set.
 
-3. **First-week parity** — whether activation forces week 1 to be an energy-adjustment week
-   (pin `dual_pow_epoch` accordingly). Deployment choice. Today every network already pins
-   `dual_pow_epoch` to its own genesis time with the comment *"week one adjusts energy"*
-   ([`src/kernel/chainparams.cpp:155`](../../../../../src/kernel/chainparams.cpp#L155)), and §5.1's
-   pre-epoch rule makes that hold for anything at or before the epoch; what is open is whether
-   activation *guarantees* it rather than inheriting it from a genesis timestamp.
+Identical whether the tip moved because a peer's block arrived or because the chain crossed an
+epoch boundary. All work in flight at that moment is work on a block that will never be accepted;
+there is nothing to wait for and nothing worth preserving. BNG owns the cancellation — it is the
+only party that knows the tip moved.
+
+This also settles who may resize: the **tip-movement / template-build path** does, and the mining
+call never resizes implicitly (as `impl-branch-managed-mining.md` § Step 6 already requires).
+Difficulty is set first, mining starts second.
+
+**And nothing else interrupts a job.** There is no third state to design for — a running job is in
+exactly one of three conditions:
+
+| Condition | Response |
+|---|---|
+| Tip moved | Cancel it. It is mining a block that can no longer be accepted. |
+| Running and progressing (`GET /mining/{job_id}` reports `running`, `attempts` climbing) | **Let it finish.** Do not start a second job, do not disturb it. |
+| Unresponsive — the daemon does not answer, or a job never reaches a terminal status | **A bug.** Fail loudly with the CTAM diagnostic; there is a backend fault to fix in its logs. |
+
+So BNG does not restart mining for a better template, a fee bump, or a timer — only a tip change
+does that. The daemon enforces the same thing from its side, returning `409` on `POST /mining`
+while a job is running. A "stale job" that is neither cancelled nor progressing is not a state to
+recover from gracefully; it is a zombie, and treating it as an expected condition would hide the
+fault. Note when polling that `attempts` reconciles at 1024-nonce chunk boundaries, so a flat
+reading across one short interval is not evidence of death — the liveness window must exceed a
+chunk.
+
+### 5.6 Where the live size may change — **three places, and verification is not one. Decided 2026-07-28.**
+
+| Situation | Does BNG call resize? |
+|---|---|
+| Forward across an epoch boundary (mine or extend the tip at a new size) | **Yes** — the explicit call of §5.4, before the epoch's first block is hashed |
+| Backward across one (rewind, reorg) | **No** — BNG asserts the tip and target sizes; CTAM reconstructs them from the journal and hands back a branch at the historical size |
+| Verifying any header | **Never** — the branch owns its `context_size`; hashing happens there, on shared state that is never mutated |
+| Full revalidation from nothing (reindex, or reconciliation that cannot reach the fork point) | **Yes, per epoch** — reset to the floor and fast-forward, applying each transition in chain order |
+
+Verification resizing the live trunk was never a design, only an implementation shortcut. It is
+also the answer to the old "resize thrash" worry: a resize is a consequence of the *tip* moving,
+so its frequency is bounded by real tip changes at epoch boundaries, not by how many headers a
+peer offers. The last row is the worst case and is deliberately the dumbest path — no cleverness,
+just replay in order from a zero state.
+
+### 5.7 Who may write the trunk — **committed tip movement only; the hook stays async. Decided 2026-07-28.**
+
+Full record and work list: [`trunk-write-discipline.md`](trunk-write-discipline.md).
+
+> The CTAM trunk is a mirror of BNG's active chain, written once per tip movement. The only paths
+> that may mutate it are: committing a self-mined winner, connecting a block, disconnecting a block,
+> and startup/repair reconciliation. Every other CTAM interaction runs on a branch and is discarded.
+
+This generalises §5.6 from "verification never resizes" to "verification never writes" — no commit,
+no resize, and no dependency on where the trunk is sitting. Verifying a header forks a branch,
+rewinds it to the header's parent, hashes there and releases: throwaway by construction, because
+most headers checked are headers that will never be adopted. Such a branch needs no mutual
+exclusion, only the fail-closed `expect_*` generation precondition and a rebuild on
+`409 tip-mismatch`.
+
+The tip-movement hook therefore stays on the validation interface, `!cs_main`, asynchronous. The
+inline `ConnectTip`/`DisconnectTip` shape is withdrawn — it holds the node's global lock across a
+REST round-trip once per connected block and makes a daemon hiccup a candidate reason to fail block
+connection, which a derived cache must never be. The trunk's lag behind the tip is legal everywhere
+it is not explicitly closed; only block *production* (`SolveHeader`'s `RequireCtamTrunkState`) needs
+`trunk == tip`, and it waits at an explicit barrier of its own. Note that mining is the case that
+commits *early*, before full body validation — but it is not the only writer: a node that never
+mines still advances its trunk on every connected block.

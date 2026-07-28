@@ -5,10 +5,14 @@
 Scenario 1 tests a single, clean switch from one branch to another. Real network partitions and
 race conditions produce repeated flapping — the tip flips back and forth several times as each
 side finds one more block before the other — and that is a materially harder case: it exercises
-`DisconnectTip`/`ConnectTip` back-to-back under time pressure, and it is the concrete scenario
-behind [pow-retarget-diff-tests.md](../pow-retarget-diff-tests.md) §7 open question 4
-("consecutive verifications may demand alternating ctx values — resize thrash"). Scenario 3 tests
-one grow and one shrink; this scenario tests several of each in quick succession.
+`DisconnectTip`/`ConnectTip` back-to-back under time pressure. Scenario 3 tests one grow and one
+shrink; this scenario tests several of each in quick succession.
+
+**Retargeted 2026-07-28.** This scenario used to be framed around §7 Q4, "consecutive
+verifications may demand alternating ctx values — resize thrash". That premise is gone:
+verification never resizes the live trunk ([`plan.md` §5.6](../plan.md)). What repeats here is one
+resize per *tip change*, each preceded by a job cancel (§5.5) — so the thing under stress is the
+cancel → resize → restart cycle and the per-reorg bookkeeping around it, not a verification loop.
 
 ## Setup
 
@@ -67,9 +71,9 @@ class ReorgTipFlappingTest(BiweeklyDifficultyTest):
 
 ## What this catches
 
-- A resize primitive that is safe for one grow-then-shrink pair (scenario 3) but degrades,
-  leaks, or races under rapid repeated calls — exactly the "resize thrash" pow-retarget-diff-tests
-  §7 Q4 asks about, and the kind of bug that only shows up under repetition, not a single switch.
+- A cancel → resize → restart cycle that is safe once (scenario 3) but degrades, leaks, or races
+  under rapid repetition: a cancel that is skipped or lost surfaces here as
+  `409 mining-job-running` on the next resize, which §5.5 makes a bug rather than a retry.
 - Any per-reorg bookkeeping (mempool resync, CTAM branch/trunk state,
   `pindexBestHeader` vs. active tip) that assumes reorgs are rare/one-shot and accumulates drift
   over repeated flips.
@@ -81,9 +85,9 @@ class ReorgTipFlappingTest(BiweeklyDifficultyTest):
 - Depends on the same `ctam_daemon_context_size()` helper as
   [scenario 3](03-reorg-ctam-resync-test.md); this scenario should land after or alongside it,
   since it is scenario 3's stress-test companion, not a replacement for it.
-- If CTAM resize genuinely cannot keep up with per-block flapping (per the open Q2 on whether
-  jobs must stop before resizing), this test may need a bounded flap rate or a documented
-  known-limitation rather than a hard assertion — note which in the test itself if so.
+- Resize is synchronous-blocking and measured in seconds, against a 600s target spacing, so a
+  bounded flap rate should not be needed. If one turns out to be, that is a finding to write down
+  — not an assertion to weaken.
 
 ## Success criteria
 
