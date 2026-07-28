@@ -1,0 +1,20 @@
+
+=== 29.07.2026 01:54
+broken_tests.md is rewritten and current. Summary of this pass:
+
+The run (OOM-killed at 225/278): 168 passed, 42 failed, 15 skipped. 53 tests never reported — the doc marks those unknown, not passing, and notes to re-run at --jobs 2 since each node carries its own multi-GB CTAM daemon.
+
+Verified fixed (each re-run individually, not inferred):
+
+test	was
+p2p_invalid_messages	ground SHA256d for a leading 0/f nibble to fake work
+mining_template_verification	expect_submit="high-hash"; and current_tip_test solving a fabricated parent
+interface_http	expected high-hash from a 4MB filler body
+example_test	HTTP 409 escaping the solver
+bitcoin-util grind is CTAM-backed and proven: it solves a regtest-difficulty header against a live daemon instantly, and a 57-second grind now completes where the old blocking MineCSHA256 call died at its 30-second HTTP timeout. That timeout was tool_signet_miner's symptom — but fixing it exposed the real blocker, which is not a bug I should fix:
+
+Measured at context_size 27, CTAM does ~500 hashes/sec. The test mines at DIFF_1 (0x1d00ffff) = ~4.3G expected attempts ≈ 100 days. Even BNG signet's own powLimit is ~5.1M attempts ≈ 2.8 hours. No test-side change makes this pass — BNG signet needs a CTAM-feasible powLimit, which is a GIP-0008/chainparams consensus decision, not mine. I left it failing and documented the arithmetic rather than quietly lowering the difficulty to something signet would reject.
+
+Two corrections to earlier claims, both now reflected in the doc: p2p_sendheaders and p2p_compactblocks are not fixed by the race retry — they moved from an opaque HTTPError to a clear "no node knows parent", because they build on parents beyond the retained rewind runway. That's a design question (teach the solver reset+replay, or stop solving blocks whose verdict doesn't depend on work), grouped with p2p_unrequested_blocks and p2p_mutated_blocks. And the branch-retention concern stays documented-not-patched, since I never tied it to a failure.
+
+The groups are ordered by tests-cleared-per-effort. Next up is group 1: bech32 bcrt1 vs bngr1, 10 tests, purely test-side constants — though 2 of those 10 are error-wording and may be a node regression worth deciding on first. Want me to take that group?

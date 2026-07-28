@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test signet miner tool"""
@@ -70,19 +71,36 @@ class SignetMinerTest(BitcoinTestFramework):
         base_dir = self.config["environment"]["SRCDIR"]
         signet_miner_path = os.path.join(base_dir, "contrib", "signet", "miner")
         rpc_argv = node.binaries.rpc_argv() + [f"-datadir={node.cli.datadir}"]
-        util_argv = node.binaries.util_argv() + ["grind"]
-        subprocess.run([
-                sys.executable,
-                signet_miner_path,
-                f'--cli={shlex.join(rpc_argv)}',
+        # grind proves BNG work through this node's CTAM daemon; the
+        # digest is replayed against its trunk, so no other endpoint
+        # would be proving work over the right chain.
+        util_argv = node.binaries.util_argv() + [f"-ctamresturl={self.ctam_url(node.index)}", "grind"]
+        self.run_miner([
                 'generate',
                 f'--address={node.getnewaddress()}',
                 f'--grind-cmd={shlex.join(util_argv)}',
                 f'--nbits={DIFF_1_N_BITS:08x}',
                 f'--set-block-time={int(time.time())}',
                 '--poolnum=99',
-            ], check=True, stderr=subprocess.STDOUT)
+            ], signet_miner_path, rpc_argv)
         assert_equal(node.getblockcount(), n_blocks + 1)
+
+    def run_miner(self, args, signet_miner_path, rpc_argv, *, input=b""):
+        """Run the signet miner, surfacing its output when it fails.
+
+        The miner shells out to `bitcoin-util grind`, which in turn talks to a
+        CTAM daemon, so a failure can originate three processes deep. Letting
+        its output reach the test log is the difference between a diagnosis and
+        a bare non-zero exit code.
+        """
+        result = subprocess.run(
+            [sys.executable, signet_miner_path, f'--cli={shlex.join(rpc_argv)}'] + args,
+            input=input, capture_output=True)
+        if result.returncode != 0:
+            self.log.error("signet miner stdout:\n%s", result.stdout.decode(errors="replace"))
+            self.log.error("signet miner stderr:\n%s", result.stderr.decode(errors="replace"))
+            raise AssertionError(f"signet miner exited {result.returncode}")
+        return result.stdout
 
     # generate block using the signet miner tool genpsbt and solvepsbt commands
     def mine_block_manual(self, node, *, sign):
@@ -90,7 +108,10 @@ class SignetMinerTest(BitcoinTestFramework):
         base_dir = self.config["environment"]["SRCDIR"]
         signet_miner_path = os.path.join(base_dir, "contrib", "signet", "miner")
         rpc_argv = node.binaries.rpc_argv() + [f"-datadir={node.cli.datadir}"]
-        util_argv = node.binaries.util_argv() + ["grind"]
+        # grind proves BNG work through this node's CTAM daemon; the
+        # digest is replayed against its trunk, so no other endpoint
+        # would be proving work over the right chain.
+        util_argv = node.binaries.util_argv() + [f"-ctamresturl={self.ctam_url(node.index)}", "grind"]
         base_cmd = [
             sys.executable,
             signet_miner_path,

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2014-2021 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the RPC HTTP basics."""
@@ -176,7 +177,12 @@ class HTTPBasicsTest (BitcoinTestFramework):
             headers=headers_chunked,
             encode_chunked=True)
         out1 = conn.getresponse().read()
-        assert_equal(out1, b'{"result":"high-hash","error":null}\n')
+        # The point here is the chunked transfer encoding, not the verdict --
+        # the body is 4 MB of filler. Its leading bytes parse as a header whose
+        # nMajorWorkCtxSize is 0, and BNG rejects that in CheckBlockHeader
+        # before any work is considered; Core said high-hash only because its
+        # stateless SHA256d PoW check ran first (GIP-0003).
+        assert_equal(out1, b'{"result":"bad-major-work-ctx-size","error":null}\n')
 
 
         self.log.info("Check -rpcservertimeout")

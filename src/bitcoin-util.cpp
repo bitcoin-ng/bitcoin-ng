@@ -1,10 +1,10 @@
 // Copyright (c) 2009-2022 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bitcoin-build-config.h> // IWYU pragma: keep
 
-#include <arith_uint256.h>
 #include <chain.h>
 #include <chainparams.h>
 #include <chainparamsbase.h>
@@ -13,18 +13,28 @@
 #include <common/system.h>
 #include <compat/compat.h>
 #include <core_io.h>
+#include <crypto/ctam_client.h>
+#include <crypto/ctam_mining.h>
 #include <streams.h>
 #include <util/exception.h>
 #include <util/strencodings.h>
 #include <util/translation.h>
 
-#include <atomic>
+#include <chrono>
 #include <cstdio>
-#include <functional>
+#include <limits>
 #include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
 #include <thread>
 
 static const int CONTINUE_EXECUTION=-1;
+
+//! Same endpoint and timeout bitcoind's CTAM-backed miner defaults to, so a
+//! grind run and the node it feeds share one daemon without extra arguments.
+static const std::string DEFAULT_CTAM_REST_URL{"http://127.0.0.1:8080/"};
+static constexpr int DEFAULT_CTAM_TIMEOUT_MS{30000};
 
 const TranslateFn G_TRANSLATION_FUN{nullptr};
 
@@ -33,6 +43,7 @@ static void SetupBitcoinUtilArgs(ArgsManager &argsman)
     SetupHelpOptions(argsman);
 
     argsman.AddArg("-version", "Print version and exit", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-ctamresturl=<url>", strprintf("Base URL of the CTAM REST daemon that computes proof of work for 'grind' (default: %s)", DEFAULT_CTAM_REST_URL), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
 
     argsman.AddCommand("grind", "Perform proof of work on hex header string");
 
@@ -85,31 +96,17 @@ static int AppInitUtil(ArgsManager& args, int argc, char* argv[])
     return CONTINUE_EXECUTION;
 }
 
-static void grind_task(uint32_t nBits, CBlockHeader header, uint32_t offset, uint32_t step, std::atomic<bool>& found, uint32_t& proposed_nonce)
-{
-    arith_uint256 target;
-    bool neg, over;
-    target.SetCompact(nBits, &neg, &over);
-    if (target == 0 || neg || over) return;
-    header.nNonce = offset;
-
-    uint32_t finish = std::numeric_limits<uint32_t>::max() - step;
-    finish = finish - (finish % step) + offset;
-
-    while (!found && header.nNonce < finish) {
-        const uint32_t next = (finish - header.nNonce < 5000*step) ? finish : header.nNonce + 5000*step;
-        do {
-            if (UintToArith256(header.GetHash()) <= target) {
-                if (!found.exchange(true)) {
-                    proposed_nonce = header.nNonce;
-                }
-                return;
-            }
-            header.nNonce += step;
-        } while(header.nNonce != next);
-    }
-}
-
+//! Search a nonce whose CTA-SHA256 digest satisfies the header's work
+//! requirements.
+//!
+//! BNG's proof of work is the CTAM digest of the header replayed against the
+//! parent's CTAM state, not the header's own SHA256d hash (GIP-0003) — that
+//! one is the block's identity and is never measured against the work target.
+//! The digest is therefore not computable from header bytes alone, so the
+//! search runs on the CTAM daemon, exactly as the node's own miner does
+//! (src/node/ctam_miner.cpp). The daemon mines on its live trunk, which is the
+//! right parent state precisely when the caller is extending the chain tip —
+//! the only situation this command is for.
 static int Grind(const std::vector<std::string>& args, std::string& strPrint)
 {
     if (args.size() != 1) {
@@ -123,25 +120,57 @@ static int Grind(const std::vector<std::string>& args, std::string& strPrint)
         return EXIT_FAILURE;
     }
 
-    uint32_t nBits = header.nBits;
-    std::atomic<bool> found{false};
-    uint32_t proposed_nonce{};
+    const CTAMClientOptions options{
+        .base_url = gArgs.GetArg("-ctamresturl", DEFAULT_CTAM_REST_URL),
+        .timeout_ms = DEFAULT_CTAM_TIMEOUT_MS,
+    };
 
-    std::vector<std::thread> threads;
-    int n_tasks = std::max(1u, std::thread::hardware_concurrency());
-    threads.reserve(n_tasks);
-    for (int i = 0; i < n_tasks; ++i) {
-        threads.emplace_back(grind_task, nBits, header, i, n_tasks, std::ref(found), std::ref(proposed_nonce));
+    std::optional<uint32_t> winning_nonce;
+    try {
+        const CtamHeaderMiningWork work{BuildCtamHeaderMiningWork(header)};
+        // The header's own work fields are what a miner is asked to satisfy;
+        // whether they are the ones consensus expects for this height is the
+        // node's call, made in ContextualCheckBlockHeader once the block is
+        // submitted, not this tool's.
+        const CTAMDifficultyTriple difficulty{
+            .energy_difficulty = header.nBits,
+            .major_ctam_difficulty_context_size = header.nMajorWorkCtxSize,
+            .minor_ctam_difficulty_rounds = header.nMinorWorkRounds,
+        };
+        const auto client{GetSharedCtamRestClient(options)};
+        client->EnsureReadyForMining(difficulty);
+        // Start a job and poll it, rather than one blocking MineCSHA256 call.
+        // A search is unbounded in time while any single HTTP request must
+        // not be: a blocking call reports a still-running search as a
+        // connection timeout, which is both wrong and unrecoverable. Polling
+        // bounds each request instead of the whole search, and is what the
+        // node's miner does (src/node/ctam_miner.cpp).
+        CtamRestClient::MiningJob job{client->StartMiningJob(
+            work.work_bytes,
+            work.nonce_offset,
+            /*nonce_start=*/header.nNonce,
+            /*nonce_end=*/std::numeric_limits<uint32_t>::max(),
+            difficulty)};
+        while (!job.IsTerminal()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{100});
+            job = client->GetMiningJob(job.job_id);
+        }
+        if (job.status != "completed") {
+            strPrint = strprintf("CTAM mining job %s ended as %s: %s", job.job_id, job.status,
+                                 job.error.value_or("no reason given"));
+            return EXIT_FAILURE;
+        }
+        winning_nonce = job.winning_nonce;
+    } catch (const std::exception& e) {
+        strPrint = strprintf("CTAM proof of work failed against %s: %s", options.base_url, e.what());
+        return EXIT_FAILURE;
     }
-    for (auto& t : threads) {
-        t.join();
-    }
-    if (found) {
-        header.nNonce = proposed_nonce;
-    } else {
+
+    if (!winning_nonce) {
         strPrint = "Could not satisfy difficulty target";
         return EXIT_FAILURE;
     }
+    header.nNonce = *winning_nonce;
 
     DataStream ss{};
     ss << header;

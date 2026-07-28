@@ -1,6 +1,6 @@
 # Broken design
 
-1. [ ] Missing client-facing documentation for the CTAM server -> write it under `doc/ctam/`
+1. [x] Missing client-facing documentation for the CTAM server -> write it under `doc/ctam/`
 
     -> (a) The REST API *is* documented, but scattered across
        `doc/bng/gip/implemented/GIP-0004-ctam-rest-mining-interface/**` (11 files), whose README
@@ -100,438 +100,316 @@
 
 ---
 
-# Broken functional tests (2026-07-21)
+# Broken functional tests (2026-07-29)
 
-TODO checklist of currently-broken tests, so they're tracked in one place instead of
-being re-discovered from scratch each time someone runs the suite. Check an item off
-once it passes again in a plain `./run-all-tests.sh functional-python-tests` run; if the fix changes the root cause analysis, update the linked doc too.
+Rewritten against a fresh `./run-all-tests.sh functional-python-tests` run. The
+2026-07-21 bucket A–Z checklist that stood here is gone rather than annotated:
+it described a 170-failure tree, and the phase D–H work has since moved enough
+that its buckets no longer name real groups.
 
+## The run
 
-Source: dangling test datadirs left behind by a full `test_runner.py` run at
-`/var/folders/yt/lgdbd1v50jj3yhvj3d7504140000gn/T/test_runner_₿_🏃_20260721_005030/`.
-`test_runner.py` only keeps a test's tmp dir when the test **fails**, so the
-170 directories there are exactly the 170 failing functional tests from that
-run. Directory name = `<test_file_without_.py>_<port>`; the actual test file
-is `test/functional/<test_file_without_.py>.py`.
+`test_runner_₿_🏃_20260729_000442`, 4 jobs (the runner default).
 
-This file is the working checklist for fixing them one at a time. Status of
-each item starts as `[ ]` (hinted from the old run, not yet re-verified) and
-flips to `[x]` only once: (a) re-run on current tree confirms it still fails,
-(b) a hypothesis was written down, (c) a fix was implemented, (d) the test
-passes after the fix, and a short report was posted for it.
+| | count |
+|---|---|
+| passed | 168 |
+| **failed** | **42** |
+| skipped | 15 |
+| reported | 225 of 278 |
+| killed in flight | 21 |
+| never started | 32 |
 
-## Methodology going forward
+**The run did not finish — the machine ran out of memory.** Each node gets its
+own CTAM daemon and each daemon holds a multi-GB context, so 4 concurrent jobs
+× several nodes each is enough to exhaust 24 GB. The 53 unreported tests below
+are therefore *unknown*, not passing. Re-runs should use fewer jobs (`--jobs 2`)
+or run a group at a time; the per-group commands below are sized for that.
 
-1. Re-run every test below on the current tree to confirm it still fails
-   (some may already be fixed incidentally, some may be new).
-2. Fix in root-cause-bucket order, not alphabetical order: bucket A and E/F
-   below look systemic (one shared bug could clear dozens of tests at once).
-   Re-run the whole bucket after each systemic fix to see what falls out.
-3. For each individual test (or the first representative of a bucket):
-   state a hypothesis for the root cause, implement the fix, re-run to
-   confirm green, then report before moving to the next.
+The tree also carries this session's fixes (see "Fixed this session"), so this
+is not a pristine baseline. Where a fix is unverified it says so.
 
-## Root-cause buckets (from the old run, needs re-verification)
+## How to work this list
 
-| Bucket | Count | Symptom |
-|---|---|---|
-| A | 54 | `FailedToStartError` — bitcoind exits during init: "Failed to align CTAM trunk state to the active chain: Could not connect to CTAM REST service at 127.0.0.1:8080" |
-| B | 44 | `AssertionError: Block sync timed out after 60s` |
-| C | 4  | `getblocktemplate` RPC "returned incorrect type" (authproxy internal bug) |
-| D | 6  | bech32 HRP mismatch in assertions: expected `bcrt1...`, got `bngr1...` (or vice versa) |
-| E | 18 | `assert (all([len(x.getpeerinfo()) for x in rpc_connections]))` fails in `sync_all`/`connect_nodes` — a node has zero peers |
-| F | 15 | `assert self.is_connected` fails in `P2PInterface` — a raw p2p test connection drops/never establishes |
-| Z | 29 | Everything else — distinct per-test issues, many look like genuine BNG/GIP-0003 consensus or RPC-shape changes |
-
-Buckets A, E, F smell related (CTAM daemon / node connectivity), and B may
-be downstream of E/F (blocks can't sync if peers aren't connected). Bucket D
-matches the known [[bng-regtest-bech32-hrp-mismatch]] issue. Confirm/deny
-these relationships empirically before assuming one fix clears a whole
-bucket.
+Fix by **group**, not alphabetically — each group below shares one root cause,
+so one fix should clear the group. After a fix, re-run just that group and
+update its status here. Groups are ordered by (tests cleared ÷ effort).
 
 ---
 
-## Bucket A — CTAM REST connect failure at node startup (54)
+## Group 1 — bech32 HRP: `bcrt1` vs `bngr1` (10 tests)
 
-**Root cause found and fixed 2026-07-21.** `BitcoinTestFramework.add_nodes()`
-auto-provisioned each node's CTAM daemon by injecting `-ctamresturl=...`
-into that node's `extra_args`. `TestNode.start(extra_args=...)` only falls
-back to the node's stored `extra_args` when the caller passes *no* args —
-and a large fraction of Core's functional tests call
-`self.start_node(i, extra_args=[...])` / `self.restart_node(i,
-extra_args=[...])` with a custom, one-off args list (a normal, common
-pattern for restart-with-different-flags scenarios). Every such call
-silently discarded the provisioned CTAM url, so the node fell back to
-bitcoind's hardcoded default `127.0.0.1:8080`, where nothing was listening.
-Fix: inject `ctamresturl=...` into the node's `extra_conf` (written once
-into `bitcoin.conf` at datadir-init time) instead of `extra_args`, mirroring
-the existing `bind_to_localhost_only` → `extra_confs` pattern two lines
-above it in the same function — config-file settings survive every future
-`start()`/`restart_node()` call regardless of what `extra_args` that call
-passes. See `test/functional/test_framework/test_framework.py`,
-`add_nodes()`.
+BNG regtest's HRP is `bngr`, but `test_framework` and many fixtures still carry
+Core's hardcoded `bcrt1`. Purely a test-side constant problem — no node change.
+Two sub-cases: literal address mismatches, and Bech32 *error wording*.
 
-Verified by re-running all 51 distinct Bucket-A test files (`-j 6`): 37
-now pass outright. The remaining ones split into two groups, both no
-longer bucket-A issues:
-
-- **Tests that blow away/rewrite their own `bitcoin.conf` or datadir**,
-  which un-does the config-file injection same as it undoes everything else
-  written at init time — `feature_blocksdir` (`shutil.rmtree()`s the datadir
-  and calls `initialize_datadir()` directly, bypassing `TestNode`) and
-  `feature_config_args` (`util.write_config()` fully overwrites the conf
-  file for several chain-selection sub-tests). These need a small
-  test-specific fix (re-provision CTAM after the conf/datadir reset) — not
-  yet done, tracked below.
-- **Tests that now start up fine and fail on real, distinct bugs further
-  into the test** — these have graduated out of bucket A into whatever
-  their actual symptom is (bucket B `Block sync timed out`, or a bucket-Z
-  style assertion). Moved to bucket Z below with their new symptom; the
-  `[x]` here just means "no longer a bucket-A CTAM-connect failure".
-
-1. [x] feature_addrman — passes
-2. [x] feature_anchors — passes
-3. [x] feature_asmap — passes
-4. [ ] feature_assumeutxo — now `CTAM trunk height 203 does not match expected BNG height 204 (-32603)`, moved to bucket Z
-5. [ ] feature_assumevalid — now `AssertionError: Predicate ''''`, moved to bucket Z
-6. [ ] feature_blocksdir — still CTAM-connect-refused; test rebuilds its datadir directly via `initialize_datadir()`, bypassing the conf-file fix. Needs its own fix.
-7. [x] feature_blocksxor — passes
-8. [ ] feature_config_args — still CTAM-connect-refused on `test_testnet3_deprecation_msg`; earlier `test_acceptstalefeeestimates_arg_support` sub-test fully overwrites bitcoin.conf via `util.write_config()`, wiping the injected line. Needs its own fix.
-9. [x] feature_discover — passes
-10. [ ] feature_init — now `AssertionError: [node 0] bitcoind should have exited within 60s with expected error Corrupted block database detected.`, moved to bucket Z
-11. [x] feature_logging — passes
-12. [x] feature_maxuploadtarget — passes
-13. [x] feature_port — passes
-14. [ ] feature_presegwit_node_upgrade — now `AssertionError: not(0 == 4)`, moved to bucket Z
-15. [x] feature_proxy — passes
-16. [ ] feature_reindex — now `AssertionError: not(0 == 3)`, moved to bucket Z
-17. [ ] feature_reindex_init — now `AssertionError: not(0 == 200)`, moved to bucket Z
-18. [x] feature_reindex_readonly — passes
-19. [x] feature_settings — passes
-20. [x] feature_startupnotify — passes
-21. [x] feature_uacomment — passes
-22. [x] interface_bitcoin_cli — passes
-23. [x] mempool_dust — passes
-24. [ ] mempool_ephemeral_dust — now `Block sync timed out after 60s`, moved to bucket B
-25. [x] mempool_expiry — passes
-26. [x] mempool_sigoplimit — passes
-27. [x] mempool_truc — passes
-28. [ ] mining_prioritisetransaction — now `getblocktemplate returned incorrect type`, moved to bucket C
-29. [x] p2p_addr_relay — passes
-30. [x] p2p_blocksonly — passes
-31. [x] p2p_dns_seeds — passes
-32. [x] p2p_feefilter — passes
-33. [x] p2p_initial_headers_sync — passes
-34. [x] p2p_orphan_handling — passes
-35. [x] p2p_permissions — passes
-36. [x] p2p_sendtxrcncl — passes
-37. [ ] p2p_tx_download — now a different bare `AssertionError`, moved to bucket Z (needs closer look)
-38. [ ] rpc_blockchain — now `TestBlockValidity failed: time-too-new, block timestamp too far in the future (-1)`, moved to bucket Z
-39. [ ] rpc_blockchain (second parameterization) — same as above
-40. [x] rpc_help — passes
-41. [x] rpc_misc — passes
-42. [x] rpc_packages — passes
-43. [x] rpc_setban (first parameterization) — passes
-44. [x] rpc_setban (second parameterization) — passes
-45. [x] rpc_users — passes
-46. [x] tool_wallet — passes
-47. [ ] wallet_assumeutxo — now `high-hash (-25)`, moved to bucket Z
-48. [ ] wallet_backup — now `Block sync timed out after 60s`, moved to bucket B
-49. [x] wallet_crosschain — passes
-50. [x] wallet_fallbackfee — passes
-51. [x] wallet_fast_rescan — passes
-52. [x] wallet_multiwallet (first parameterization) — passes
-53. [x] wallet_multiwallet (second parameterization) — passes
-54. [ ] wallet_reindex — now `AssertionError: not(0 == 50)`, moved to bucket Z
-
-## Bucket B — Block sync timed out after 60s (44)
-
-**Root cause diagnosed 2026-07-21, fix paused pending review (not yet applied
-to source).** Reproduced via `wallet_basic.py`: node0/node2 log `[net]
-Misbehaving: peer=0: header with invalid proof of work` right after the
-miner (node1) relays a batch of newly generated blocks as one `headers`
-message, and then never catch up.
-
-The failing check is `HasValidProofOfWork()` ([validation.cpp:4158](src/validation.cpp#L4158)),
-called from `PeerManagerImpl::CheckHeadersPoW()` ([net_processing.cpp:2482](src/net_processing.cpp#L2482))
-as a cheap anti-DoS pre-filter before a received `headers` batch is
-processed further. It still runs the **legacy Bitcoin Core check**:
-`CheckProofOfWork(header.GetHash(), header.nBits, ...)` — i.e. does the
-header's own plain SHA256d hash satisfy the target implied by its own
-`nBits`. That relationship has nothing to do with BNG's actual
-proof-of-work: `node/ctam_miner.cpp` never searches for a nonce that
-satisfies this; it only requires the CTAM daemon's digest to satisfy
-`DigestMeetsTarget()` (`ctam_miner.cpp:57`). So `header.GetHash()` here is
-essentially random relative to `nBits`. On regtest's permissive `powLimit`
-that's roughly a coin flip per header — a single header can pass by luck
-(why height=1 always succeeds), but a batch of ~100 headers (typical after
-one fast `generatetoaddress`) has essentially a 0% chance of *all* passing
-`std::all_of`, so the whole batch — and the peer — gets punished.
-
-The real, state-aware BNG check already exists and runs correctly
-downstream: `ContextualCheckBlockHeader()` calls `CheckCtamProofOfWork()` →
-`CtamMiningBackend::VerifyHeader()` ([validation.cpp:4235](src/validation.cpp#L4235)/[:107](src/validation.cpp#L107)),
-once `pindexPrev` is known — `CheckBlockHeader()`'s own comment says as
-much: *"CTAM-backed proof-of-work is state-sensitive and is checked once
-the previous block index is known in ContextualCheckBlockHeader()."*
-`HasValidProofOfWork()` is a separate, stateless, earlier gate that was
-apparently never updated for BNG's PoW model when it was introduced — and
-structurally *can't* be made correct without state (CTAM's digest depends
-on the local daemon's live trunk/context, not just header bytes), unlike
-Core's original nBits-only check which is legitimately stateless.
-
-**Fix implemented 2026-07-21** (after review): rather than neutralizing
-`HasValidProofOfWork()`, it now does the equivalent of
-`ContextualCheckBlockHeader`'s cheap, stateless AND-check — each header's
-`nBits` *and* `nMajorWorkCtxSize` must match what the current epoch demands
-— instead of the broken legacy hash check. Since `GetNextWorkRequired()`/
-`GetNextCtamMajor()` need a real `CBlockIndex*` (for `GetAncestor()`
-retarget lookback), the batch is walked against a short-lived synthetic
-`CBlockIndex` chain seeded from the batch's real, already-known parent
-(looked up once under `cs_main` at the call site), reusing those two
-functions unmodified so this can't drift from the authoritative per-header
-check. If the parent isn't known at all, the pre-filter is a no-op (the
-existing per-header path already rejects with `prev-blk-not-found`
-regardless). See:
-- [`src/validation.h:432`](src/validation.h#L432) /
-  [`src/validation.cpp:4158`](src/validation.cpp#L4158) —
-  `HasValidProofOfWork()`, new `chain_start` parameter + synthetic-chain
-  walk.
-- [`src/net_processing.cpp:2482`](src/net_processing.cpp#L2482) —
-  `CheckHeadersPoW()`, threads `chain_start` through.
-- [`src/net_processing.cpp:2853`](src/net_processing.cpp#L2853) —
-  call site, looks up the real parent via
-  `m_blockman.LookupBlockIndex(headers[0].hashPrevBlock)`.
-- Design record + intended test coverage (energy-only, memory-only, and
-  both-wrong-simultaneously headers from a peer):
-  [`tests/01-p2p-mismatched-difficulty-headers-test.md`](doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/tests/01-p2p-mismatched-difficulty-headers-test.md)
-  (not yet automated).
-
-This does **not** verify the real CTA-SHA256 digest — that's inherently
-state-sequential (needs the local CTAM daemon's trunk replayed up to each
-header's own parent) and stays exactly where it was, in
-`ContextualCheckBlockHeader`/`CheckCtamProofOfWork`, running unconditionally
-for every header regardless of what this pre-filter decides.
-
-**Verified against `wallet_basic.py` (4-node test):** progressed much
-further than before (mining, `gettxout`, `sendmany` all pass now; 3 of the
-4 nodes converge correctly on a later `sync_all()`), confirming the fix
-works for the mainline case. What remains is a second, deeper bug, now
-root-caused — see below.
-
-### B2 — CTAM header verification only works one block past the trunk
-
-**Root cause found 2026-07-21. Not fixed; needs a design decision.**
-
-`CheckCtamProofOfWork()` ([validation.cpp:107](src/validation.cpp#L107)) →
-`CtamMiningBackend::VerifyHeader(header, pindexPrev->nHeight,
-pindexPrev->GetBlockHash())` ([ctam_miner.cpp:284](src/node/ctam_miner.cpp#L284))
-calls `RequireCtamTrunkState(status, expected_trunk_height,
-expected_trunk_hash, ...)`, which demands the CTAM daemon's **trunk sit
-exactly at `pindexPrev`**. The digest replay is against the live trunk, so
-that precondition is real, not incidental.
-
-But the trunk only advances on `BlockConnected`
-(`CtamNodeSync::CommitConnectedBlock`, [ctam_sync.cpp:153](src/node/ctam_sync.cpp#L153)).
-So the precondition holds **only for a header that extends the currently
-committed trunk position by exactly one block**. Every other case fails,
-returns `false`, and is reported as `high-hash` → `Misbehaving: invalid
-header received`:
-
-1. **Headers-first batch sync.** `AcceptBlockHeader` runs over the whole
-   `headers` batch before any block body is downloaded or connected, so the
-   trunk never moves during the batch. Header #1 verifies; header #2 needs
-   the trunk at height 1, gets height 0, dies.
-2. **Any header on a branch the trunk isn't on** — competing forks, reorgs,
-   a node that mined its own fork while partitioned.
-
-Both reproduced on the current tree:
-
-- `wallet_basic.py` — node3 joins late, gets one 211-header batch
-  (`received: headers (24477 bytes)`), makes exactly **two** `VerifyHeader`
-  calls and fails the second with `CTAM status is missing bng_height;
-  cannot prove trunk state matches BNG chain prefix` (that message is just
-  case 1 at the genesis boundary: `expected_height` is 1, so the
-  `IsCtamZeroBlockState` shortcut doesn't apply and the still-zeroed trunk
-  has no `bng_height`). Node3 then never syncs → `Block sync timed out
-  after 60s`. **This supersedes the earlier `IsCtamZeroBlockState` /
-  `trunk_key` diagnosis, which was wrong** — `resize_context()` in the CTAM
-  daemon does not touch `trunk_key`, and the trunk really is at the zero
-  state here.
-- `rpc_getchaintips.py` — case 2. Nodes are partitioned, each mines its own
-  fork, then reconnect: node1 logs `CTAM trunk height 210 does not match
-  expected BNG height 200`, node2 `CTAM trunk height 220 does not match
-  expected BNG height 200`.
-
-**This means the "CTAM trunk desync" bug tracked separately below is not a
-separate bug** — `CTAM trunk height X does not match expected BNG height Y`
-(mempool_reorg, wallet_orphanedreward, mempool_resurrect,
-feature_assumeutxo, mempool_ephemeral_dust) is the same root cause seen
-from case 2. Likewise the answer to the open perf-vs-correctness question
-for the remaining bucket-B timeouts is **correctness**, not slowness.
-
-Why the suite mostly works anyway: `generatetoaddress` connects and
-announces blocks one at a time, so peers connected from the start receive
-single-header announcements and stay exactly one block ahead of their
-trunk. Only late joiners, reconnects and forks hit the broken paths.
-
-The design note
-[reorg-n-ctam-orchestration.md](doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/reorg-n-ctam-orchestration.md#L152)
-already fixes the shape of the answer — *"verify with `keep_branch=false`
-at header check (unchanged); commit only when the block becomes the active
-tip"* — but it assumes header checks always happen at the tip, which
-headers-first sync breaks. Resolving this needs a decision about where CTAM
-proof verification lives (header acceptance vs. block connection), so it is
-parked here rather than patched.
-
-
-
-1. [ ] feature_bip68_sequence
-2. [ ] feature_coinstatsindex
-3. [ ] feature_fee_estimation
-4. [ ] feature_minchainwork
-5. [ ] feature_segwit (first parameterization)
-6. [ ] feature_segwit (second parameterization)
-7. [ ] interface_rest
-8. [ ] mempool_package_rbf
-9. [ ] mempool_packages
-10. [ ] mempool_reorg
-11. [ ] p2p_1p1c_network
-12. [ ] p2p_blockfilters
-13. [ ] p2p_compactblocks_hb (first parameterization)
-14. [ ] p2p_compactblocks_hb (second parameterization)
-15. [ ] p2p_ibd_txrelay
-16. [ ] p2p_net_deadlock
-17. [ ] p2p_node_network_limited (first parameterization)
-18. [ ] p2p_node_network_limited (second parameterization)
-19. [ ] p2p_segwit
-20. [ ] p2p_sendheaders
-21. [ ] rpc_createmultisig
-22. [ ] rpc_getchaintips
-23. [ ] rpc_psbt
-24. [ ] rpc_rawtransaction
-25. [ ] wallet_abandonconflict
-26. [ ] wallet_address_types
-27. [ ] wallet_avoid_mixing_output_types
-28. [ ] wallet_balance
-29. [ ] wallet_basic
-30. [ ] wallet_bumpfee
-31. [ ] wallet_change_address
-32. [ ] wallet_fundrawtransaction
-33. [ ] wallet_groups
-34. [ ] wallet_hd
-35. [ ] wallet_importdescriptors
-36. [ ] wallet_importprunedfunds
-37. [ ] wallet_keypool_topup
-38. [ ] wallet_labels
-39. [ ] wallet_listreceivedby
-40. [ ] wallet_listsinceblock
-41. [ ] wallet_listtransactions
-42. [ ] wallet_orphanedreward
-43. [ ] wallet_send
-44. [ ] wallet_signrawtransactionwithwallet
-
-## Bucket C — getblocktemplate "returned incorrect type" (4)
-
-1. [ ] feature_nulldummy
-2. [ ] mining_getblocktemplate_longpoll
-3. [ ] p2p_compactblocks
-4. [ ] p2p_mutated_blocks
-
-## Bucket D — bech32 HRP mismatch, bcrt1 vs bngr1 (6)
-
+Addresses:
 1. [ ] rpc_decodescript — `not(bcrt1pfeesnyr2tx == bngr1pfeesmhajpw)`
-2. [ ] rpc_deriveaddresses (first parameterization)
-3. [ ] rpc_deriveaddresses (second parameterization)
-4. [ ] rpc_generate
-5. [ ] wallet_signer
-6. [ ] wallet_taproot
+2. [ ] rpc_deriveaddresses — `not(['bngr1qjqmx…'] == ['bcrt1qjqmx…'])`
+3. [ ] rpc_generate — `not(bngr1qw508… == bcrt1qw508…)`
+4. [ ] rpc_psbt — `Invalid Bitcoin address: bcrt1qmpwzkuw… (-5)`
+5. [ ] wallet_hd — `Invalid Bitcoin address: bcrt1qmevj8zf… (-5)`
+6. [ ] wallet_importdescriptors — `Invalid or unsupported Segwit (Bech32) or Base58 encoding. (-5)`
+7. [ ] wallet_signer — `not(bngr1qm90ugl… == bcrt1qm90ugl…)`
+8. [ ] wallet_taproot — `not(bngr1p6rqemm… == bcrt1p6rqemm…)`
 
-## Bucket E — sync_all/connect_nodes: a node has zero peers (18)
+Error wording (the node collapses distinct Bech32 errors into one message):
+9. [ ] rpc_validateaddress — expected `Invalid Bech32 checksum`, got `Invalid or unsupported Segwit (Bech32) or Base58 encoding.`
+10. [ ] rpc_invalid_address_message — expected `Invalid Bech32 address program size (41 bytes)`, same generic message
 
-1. [ ] example_test
-2. [ ] feature_maxtipage
-3. [ ] feature_notifications
-4. [ ] feature_rbf
-5. [ ] mempool_persist
-6. [ ] mempool_unbroadcast
-7. [ ] p2p_v2_transport
-8. [ ] rpc_getblockfilter
-9. [ ] rpc_getblockfrompeer
-10. [ ] rpc_invalidateblock
-11. [ ] rpc_scanblocks
-12. [ ] rpc_txoutproof
-13. [ ] wallet_conflicts
-14. [ ] wallet_reorgsrestore
-15. [ ] wallet_transactiontime_rescan
-16. [ ] wallet_txn_clone
-17. [ ] wallet_txn_doublespend (first parameterization)
-18. [ ] wallet_txn_doublespend (second parameterization)
-
-## Bucket F — raw P2PInterface never connects / drops (15)
-
-1. [ ] feature_block
-2. [ ] feature_csv_activation
-3. [ ] feature_versionbits_warning
-4. [ ] p2p_compactblocks_blocksonly
-5. [ ] p2p_eviction
-6. [ ] p2p_fingerprint
-7. [ ] p2p_ibd_stalling (first parameterization)
-8. [ ] p2p_ibd_stalling (second parameterization)
-9. [ ] p2p_invalid_block
-10. [ ] p2p_invalid_messages
-11. [ ] p2p_invalid_tx (first parameterization)
-12. [ ] p2p_invalid_tx (second parameterization)
-13. [ ] p2p_outbound_eviction
-14. [ ] p2p_unrequested_blocks
-15. [ ] p2p_v2_encrypted
-
-## Bucket Z — distinct per-test issues (29)
-
-1. [ ] feature_abortnode — `AssertionError: Predicate ''''`
-2. [ ] feature_cltv — `not({'active': False, ...} == {'active': True, ...})`
-3. [ ] feature_dersig — expected log message about `bad-version(0x00000002)` not found
-4. [ ] feature_loadblock — no exception text captured, needs a closer look
-5. [ ] feature_remove_pruned_files_on_startup — `not(6 == 4)`
-6. [ ] feature_signet — `generatetoaddress` RPC timed out after 30s
-7. [ ] feature_taproot — `not(0 == 1)`
-8. [ ] interface_http — `not(bad-major-work-ctx-size == high-hash)` (GIP-0003 reject-reason wording?)
-9. [ ] interface_rpc — batch JSON-RPC response key order/shape mismatch
-10. [ ] mempool_resurrect — `CTAM trunk height 201 does not match expected BNG height 200 (-32603)`
-11. [ ] mempool_updatefromblock — `not(25 == 100)`
-12. [ ] mining_basic — `TestBlockValidity failed: time-too-new, block timestamp too far in the future (-1)`
-13. [ ] mining_mainnet — `not(bad-diffbits == None)`
-14. [ ] mining_template_verification — `not(high-hash == bad-txns-inputs-missingorspent)`
-15. [ ] p2p_disconnect_ban (first parameterization) — `not(1 == 2)`
-16. [ ] p2p_disconnect_ban (second parameterization) — `not(1 == 2)`
-17. [ ] p2p_headers_sync_with_minchainwork — expected log "Synchronizing blockheaders, height: 14" not found
-18. [ ] rpc_dumptxoutset — UTXO set hash mismatch (two different hex hashes)
-19. [ ] rpc_getblockstats — `Target block height 101 after current tip 0 (-8)`
-20. [ ] rpc_invalid_address_message — Bech32 error message wording mismatch
-21. [ ] rpc_net (first parameterization) — `not(1 == 2)`
-22. [ ] rpc_net (second parameterization) — `not(1 == 2)`
-23. [ ] rpc_preciousblock — `assert node_dest.submitblock(blockdata) in (None, 'inconclusive')`
-24. [ ] rpc_validateaddress — Bech32 error message wording mismatch (checksum vs generic)
-25. [ ] tool_signet_miner — `contrib/signet/miner generate` subprocess exits non-zero
-26. [ ] tool_utils — `assert not data_mismatch and not formatting_mismatch`
-27. [ ] wallet_anchor — `not(False == True)`
-28. [ ] wallet_create_tx — `TestBlockValidity failed: time-too-new, block timestamp too far in the future (-1)`
-29. [ ] wallet_resendwallettransactions — expected log "resubmit 1 unconfirmed transactions" not found
+See [[bng-regtest-bech32-hrp-mismatch]]. Note 9/10 may be a *node* regression
+rather than a test one: decide whether BNG intends to keep Core's specific
+Bech32 diagnostics before editing the expectations.
 
 ---
 
-## Notes for fix pass
+## Group 2 — CTAM solver loses its base branch (6 tests) — PARTLY FIXED
 
-- [[gip-0003-one-ctam-daemon-per-node]] — bucket A's "Could not connect to
-  CTAM REST service at 127.0.0.1:8080" is worth checking against
-  `test/ctam/ctam_server_bootstrap.py` / `CTAM_SERVER_MODE=auto` — the
-  auto-provisioned per-node CTAM daemon may not be getting its port threaded
-  through to these specific test invocations, or the daemon isn't up yet
-  when the node starts.
-- [[bng-regtest-bech32-hrp-mismatch]] — bucket D is the known "bcrt1" (Core
-  hardcoded) vs "bngr1" (actual BNG regtest hrp) mismatch in
-  `test_framework`.
-- Buckets E/Fct both bottom out in nodes not reaching/keeping a p2p
-  connection — worth checking whether this is a timing regression (e.g.
-  something now blocks the event loop during/after CTAM startup) before
-  treating each test individually.
+All six die inside `CtamBlockSolver`. Four were one race: `_select_base()` read
+`GET /status`, then `_materialize_parent()` built a branch from that snapshot —
+but the node's own CTAM sync commits on its own schedule, so the trunk moved
+and the expectations went stale. `_select_base` caught only
+`(JSONRPCException, _ParentNotFound)`, so the `HTTPError` escaped and killed
+the test instead of retrying against fresh status.
+
+**Fixed** by splitting `_select_base` into a bounded retry over
+`_select_base_once`, treating 404/409/422 from materialize as "this daemon
+cannot give you that parent right now" and sweeping the other nodes:
+
+1. [x] example_test — **passes**
+2. [ ] feature_versionbits_warning — was `409`; not re-run (never reported in the run)
+3. [ ] p2p_sendheaders — still fails, now `no node with a CTAM backend knows parent d50a3ead…` from `test_nonnull_locators`
+4. [ ] p2p_compactblocks — still fails, now `no node with a CTAM backend knows parent 58f314ae…` from `test_low_work_compactblocks`
+
+3 and 4 have moved into the same bucket as 5 and 6 below: the retry removed the
+raw `HTTPError`, but the parent is genuinely unreachable, so the solve fails
+with a clear message instead of an opaque one. That is the honest outcome, not
+a fix.
+
+5. [ ] p2p_unrequested_blocks — `cannot materialize parent …: its fork from CTAM trunk … predates the first checkpointed block`
+6. [ ] p2p_mutated_blocks — `no node with a CTAM backend knows parent 00…7b` (a fabricated parent; the test builds on a block the node never had)
+
+**What 3–6 need is a decision, not a patch.** These tests deliberately build
+blocks on parents that are old (beyond the retained rewind runway), forked, or
+outright fabricated. CTAM cannot produce a digest without the parent's state,
+so those blocks cannot be *mined* at all. Either:
+
+- the solver grows a way to reach arbitrary ancestors (reset+replay from
+  genesis on demand — correct but slow), or
+- these tests stop solving blocks whose verdict does not depend on the work.
+
+The second is right at least for the fabricated-parent cases: see
+`mining_template_verification.current_tip_test` in group 6, which was fixed
+exactly that way and now passes.
+
+---
+
+## Group 3 — node stops answering RPC (7 tests)
+
+An RPC exceeds the 30 s timeout. Always a call that waits on chain state while
+CTAM work is in progress. Worth checking whether CTAM mining/verification holds
+`cs_main` (or the CTAM trunk mutex) across a REST round-trip.
+
+1. [ ] p2p_node_network_limited --v1transport — `getpeerinfo` > 30 s
+2. [ ] p2p_node_network_limited --v2transport — `getpeerinfo` > 30 s
+3. [ ] wallet_basic — `getpeerinfo` > 30 s
+4. [ ] wallet_listreceivedby — `invalidateblock` > 30 s
+5. [ ] rpc_rawtransaction — `generatetoaddress` > 30 s
+6. [ ] rpc_getblockfrompeer — `generatetoaddress` > 30 s
+7. [ ] mempool_package_rbf — `generatetodescriptor` > 30 s
+8. [ ] feature_signet — `generatetoaddress` > 30 s
+
+---
+
+## Group 4 — node or CTAM daemon dies mid-test (6 tests)
+
+`ConnectionResetError` / `RemoteDisconnected` — the process on the other end
+went away. Check each for whether it is bitcoind or the CTAM daemon that died,
+and whether memory is the cause (see the run note above).
+
+1. [ ] feature_abortnode — `ConnectionResetError: [Errno 54]`
+2. [ ] feature_assumevalid — `ConnectionResetError: [Errno 54]`
+3. [ ] p2p_v2_transport — `ConnectionResetError: [Errno 54]`
+4. [ ] rpc_getblockfilter — `ConnectionResetError: [Errno 54]`
+5. [ ] rpc_invalidateblock — `ConnectionResetError: [Errno 54]`
+6. [ ] feature_block — `RemoteDisconnected` from `POST /mining`; the CTAM daemon
+       died after 1466 mining jobs / 1173 distinct branch keys, 826 s in
+
+On 6: the 826 s is just size (1466 solves at ~0.5–1 s each), not pathology.
+Its node log also carries two *production-side* errors worth their own fix:
+
+```
+CTAM rewind to height 104 failed, falling back to reset+replay:
+  CTAM retained no rewind checkpoint in the segment ending at common ancestor height 104   (x3)
+CTAM active-tip repair failed: atomic CTAM reorg pivot did not complete                    (x4)
+```
+
+That is the phase F/G segmentation: a reorg target landing mid-segment where no
+checkpoint was retained. `node/ctam_sync.cpp`, not a test bug.
+
+---
+
+## Group 5 — CTAM rewind runway / state mismatch (2 tests)
+
+1. [ ] mempool_updatefromblock — `ctam-state-mismatch: CTAM header parent is outside the live rewind runway (-25)`
+2. [ ] rpc_preciousblock — `ctam-state-mismatch: CTAM cannot rewind to the requested header parent (-25)`
+
+Same family as the `feature_block` rewind errors in group 4.
+
+---
+
+## Group 6 — legacy Core PoW assumptions (GIP-0003) (5 tests)
+
+BNG's `CheckBlockHeader` ([validation.cpp:3966](src/validation.cpp#L3966)) has
+**no work check at all** — only header size, `nMajorWorkCtxSize` and
+`nMinorWorkRounds`. CTAM work is state-sensitive and moved to
+`ContextualCheckBlockHeader`. Every Core expectation about *which* rejection
+comes first is therefore wrong, and `high-hash` is no longer the first answer
+to a malformed header.
+
+1. [x] mining_template_verification — **passes**. Two fixes were needed: the
+       `expect_submit="high-hash"` override in `nbits_test` (dropped), and
+       `current_tip_test`, which set `hashPrevBlock = 123` and then called
+       `solve()` — CTAM has no state for a parent that never existed, and
+       neither verdict there depends on the work, so it no longer solves.
+2. [x] interface_http — **passes**. The 4 MB filler body parses as a header
+       with `nMajorWorkCtxSize` 0, so `bad-major-work-ctx-size`, not `high-hash`.
+3. [ ] mining_mainnet — `not(bad-diffbits == None)`
+4. [ ] mining_basic — `TestBlockValidity failed: time-too-new` (block timestamp)
+5. [ ] rpc_blockchain --v1transport / --v2transport — same `time-too-new`
+6. [ ] wallet_create_tx — same `time-too-new`
+
+4–6 share one cause: `create_block()` defaults `nTime` to `time.time() + 600`,
+and a CTAM solve now takes long enough that the block ages past the 2 h window
+in some paths. Check before treating them as consensus problems.
+
+---
+
+## Group 7 — reindex and restart (4 tests)
+
+1. [ ] feature_reindex — `not(0 == 3)`
+2. [ ] feature_reindex_init — `not(0 == 200)`
+3. [ ] wallet_reindex — `not(0 == 50)`
+4. [ ] feature_init — `bitcoind should have exited within 60s with expected error Corrupted block database detected.`
+
+All four are "chain height is 0 after a restart that should have rebuilt it" —
+CTAM trunk reconciliation on reindex.
+
+---
+
+## Group 8 — assumeutxo / UTXO snapshots (3 tests)
+
+1. [ ] feature_assumeutxo — `Expected substring not found in error message`
+2. [ ] wallet_assumeutxo — `assumeutxo block hash in snapshot metadata not recognized`
+3. [ ] rpc_dumptxoutset — UTXO set hash mismatch (`e6bb5580… != 6885775f…`)
+
+Snapshot metadata and hashes are pinned to Core's chain; BNG's differ.
+
+---
+
+## Group 9 — singles, no shared cause yet (8 tests)
+
+1. [ ] tool_signet_miner — **blocked on a chainparams decision, not a bug.**
+       `bitcoin-util grind` is now CTAM-backed and verified working (it solves a
+       regtest-difficulty header against a live daemon in well under a second).
+       The test still fails because **BNG signet's difficulty is unreachable by
+       CTAM**. Measured on this machine at `context_size` 27: **~500 hashes per
+       second**.
+
+       | target | expected attempts | time at 500/s |
+       |---|---|---|
+       | regtest `0x207fffff` | 2 | instant |
+       | signet powLimit `0x00000377ae…` | ~5.1 M | ~2.8 hours |
+       | the test's `--nbits=1d00ffff` (DIFF_1) | ~4.3 G | **~100 days** |
+
+       So no amount of test-side work makes this pass. Either BNG signet gets a
+       CTAM-feasible `powLimit` (a GIP-0008 / chainparams consensus decision) or
+       the test mines at a difficulty signet consensus would reject. Deliberately
+       left failing rather than papered over.
+
+       Two real fixes did come out of it, both kept:
+       - `grind` now **polls** a mining job instead of one blocking
+         `MineCSHA256` call. A search is unbounded in time while an HTTP request
+         must not be, so the blocking form reported a still-running search as
+         `Could not connect … (timeout reached)` at 30 s. Verified: a 57-second
+         grind now completes and returns a solved header.
+       - `tool_signet_miner` captures the miner subprocess's output and logs it
+         on failure. It previously discarded it, which is why this took three
+         runs to see at all.
+2. [ ] tool_utils — bare `AssertionError`; `bitcoin-tx` json output mismatch against `test/util/data` fixtures
+3. [ ] rpc_createmultisig — bare `AssertionError`
+4. [ ] wallet_anchor — `not(False == True)`
+5. [ ] wallet_labels — `not(False == True)`
+6. [ ] p2p_blockfilters — `Block sync timed out after 60s`
+7. [ ] wallet_groups — `Block sync timed out after 60s`
+8. [ ] p2p_headers_sync_with_minchainwork — bare `AssertionError`
+9. [ ] feature_csv_activation — `Predicate ''''`
+10. [ ] p2p_v2_encrypted — `Predicate ''''`
+11. [ ] interface_rpc — batch JSON-RPC response shape mismatch
+12. [ ] rpc_scanblocks — `not(474612 == 490274)`
+13. [ ] rpc_getblockstats — `Target block height 101 after current tip 0 (-8)`
+14. [ ] feature_config_args — still CTAM-connect-refused: the test overwrites `bitcoin.conf` via `util.write_config()`, wiping the injected `ctamresturl`. Needs a test-specific re-provision.
+
+---
+
+## Unknown — never reported (53)
+
+The run died before these produced a result. **Do not assume they pass.**
+
+Killed in flight (21): feature_init, feature_loadblock, feature_reindex_init,
+feature_signet, feature_versionbits_warning, mempool_package_rbf, mining_basic,
+mining_mainnet, p2p_ibd_stalling, p2p_mutated_blocks, p2p_unrequested_blocks,
+p2p_v2_encrypted, rpc_deriveaddresses, rpc_dumptxoutset, rpc_generate,
+rpc_getblockstats, rpc_scanblocks, rpc_scantxoutset, wallet_assumeutxo,
+wallet_create_tx, wallet_importdescriptors.
+
+(Those 21 left a datadir, so their symptoms *are* recorded above — that is where
+the group entries for them come from. The remaining 32 never started and have
+no evidence at all.)
+
+---
+
+# Fixed this session (2026-07-29)
+
+Legacy SHA256d proof-of-work removed wherever it stood in for BNG's CTA-SHA256
+(GIP-0001…GIP-0004). GIP-0003's invariant — *identity hashes are never compared
+with the PoW target* — now holds across the functional layer and the tools.
+
+| # | Change | Status |
+|---|---|---|
+| 1 | [p2p_invalid_messages.py](test/functional/p2p_invalid_messages.py) — ground SHA256d for a leading `0`/`f` nibble to fake valid/invalid work. Now CTAM-solves the valid header and invalidates via an unrepresentable compact target, the only claim the stateless prefilter can still refute | **PASSED** |
+| 2 | `bitcoin-util grind` ([src/bitcoin-util.cpp](src/bitcoin-util.cpp)) — searched `UintToArith256(header.GetHash()) <= target`. Now mines through the CTAM daemon via `MineCSHA256`, behind a new `-ctamresturl` | **builds, links, runs**; errors cleanly against a dead endpoint |
+| 3 | [messages.py](test/functional/test_framework/messages.py) `CBlock.is_valid()` — compared `hash_int > uint256_from_compact(nBits)`. Now structural validity only | not exercised |
+| 4 | [mining_template_verification.py](test/functional/mining_template_verification.py) `pow_test` — ground SHA256d to miss the target; now `invalidate_ctam_work()` | **PASSED** |
+| 5 | [mining_template_verification.py](test/functional/mining_template_verification.py) `nbits_test` + `current_tip_test` — `expect_submit="high-hash"` dropped; the fabricated-parent block is no longer solved | **PASSED** |
+| 6 | [interface_http.py](test/functional/interface_http.py) — `high-hash` → `bad-major-work-ctx-size` | **PASSED** |
+| 7 | [interface_zmq.py](test/functional/interface_zmq.py) — hashed `hex[:80]`; BNG headers are `BLOCK_HEADER_SIZE` (115) bytes | UNVERIFIED (skipped: no ZMQ in this build) |
+| 8 | [contrib/signet/miner](contrib/signet/miner) — `--grind-cmd` now required; `block.solve()` cannot work standalone (it needs the in-test CTAM solver) | UNVERIFIED |
+| 9 | Build: `crypto/ctam_client.cpp` + `crypto/ctam_mining.cpp` moved from `bitcoin_node` into a new `bitcoin_ctam` static lib so `bitcoin-util` can link them without dragging in the node or giving `bitcoin-tx`/`bitcoin-wallet` libevent | configures + builds |
+
+## Known, not fixed: solver retains every branch
+
+`solve()` keeps a branch per solved block (`keep_branch=True`);
+[`_forget_url_branches()`](test/functional/test_framework/ctam_block_solver.py#L83)
+drops the local dict entry and never sends `DELETE /branches/{key}`, while
+`_materialize_parent` does delete its intermediates. feature_block reached 1173
+distinct branch keys and its daemon then died.
+
+Deliberately **not** patched: nothing ties the retention to an observed failure
+(no OOM record survives, and the daemon does not appear to log deletes at all),
+and adding `DELETE`s to a component every test depends on could manufacture
+404s of exactly the kind in group 2. Fix it once group 2 is understood.
+
+## Still legacy SHA256d: the C++ unit tests
+
+Out of scope for `functional-python-tests`, and GIP-0003's test-migration
+section splits them into categories needing different treatment:
+
+- [src/test/util/mining.cpp:65](src/test/util/mining.cpp#L65) — the real one; the shared mining helper
+- [src/test/blockencodings_tests.cpp:54](src/test/blockencodings_tests.cpp#L54), `:285` — compact blocks, category 1 (may keep `GetHash()`, but stop calling it proof)
+- [src/test/headers_sync_chainwork_tests.cpp:31](src/test/headers_sync_chainwork_tests.cpp#L31) — category 3, needs real CTA-SHA256 work
+- [src/test/fuzz/p2p_headers_presync.cpp:148](src/test/fuzz/p2p_headers_presync.cpp#L148)
+
+`src/test/pow_tests.cpp` is category 4 and legitimately stays as it is: it
+feeds synthetic `uint256` values to `CheckProofOfWork()` and tests only compact
+target arithmetic.

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2015-2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test block processing."""
@@ -14,6 +15,7 @@ from test_framework.blocktools import (
     MAX_BLOCK_SIGOPS,
     REGTEST_N_BITS,
 )
+from test_framework.ctam_block_solver import invalidate_ctam_work
 from test_framework.messages import (
     CBlock,
     COIN,
@@ -23,7 +25,6 @@ from test_framework.messages import (
     CTxOut,
     MAX_BLOCK_WEIGHT,
     SEQUENCE_FINAL,
-    uint256_from_compact,
     uint256_from_str,
 )
 from test_framework.p2p import P2PDataStore
@@ -655,10 +656,12 @@ class FullBlockTest(BitcoinTestFramework):
         self.log.info("Reject a block with invalid work")
         self.move_tip(44)
         b47 = self.next_block(47)
-        target = uint256_from_compact(b47.nBits)
-        while b47.hash_int <= target:
-            # Rehash nonces until an invalid too-high-hash block is found.
-            b47.nNonce += 1
+        # BNG's work is the CTAM digest rather than the header's own SHA256d
+        # hash (GIP-0003), so renonce until that digest misses the target.
+        # Renoncing against the SHA256d target instead would be a coin flip:
+        # on regtest about half of all nonces still satisfy CTAM, and the node
+        # would accept the block.
+        invalidate_ctam_work(b47)
         self.send_blocks([b47], False, force_send=True, reject_reason='high-hash', reconnect=True)
 
         self.log.info("Reject a block with a timestamp >2 hours in the future")

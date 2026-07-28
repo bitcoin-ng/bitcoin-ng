@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2020 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -88,7 +89,12 @@ def finish_block(block, signet_solution, grind_cmd):
         block.vtx[0].vout[-1].scriptPubKey += CScriptOp.encode_op_pushdata(SIGNET_HEADER + signet_solution)
         block.hashMerkleRoot = block.calc_merkle_root()
     if grind_cmd is None:
-        block.solve()
+        # CBlock.solve() proves work through the functional-test framework's
+        # CTAM solver, which only exists inside a running test. Standalone, the
+        # only way to compute a BNG proof (GIP-0003/GIP-0004) is to hand the
+        # header to a tool that talks to a CTAM daemon.
+        raise Exception("--grind-cmd is required: BNG proof of work is computed by a CTAM daemon, "
+                        "so this script cannot solve a header by itself")
     else:
         headhex = CBlockHeader.serialize(block).hex()
         cmd = shlex.split(grind_cmd) + [headhex]
@@ -578,7 +584,9 @@ def main():
         pool.add_argument("--poolid", default=None, type=str, help="Identify blocks that you mine (eg: /signet:1/)")
 
     for sp in [solvepsbt, generate, calibrate]:
-        sp.add_argument("--grind-cmd", default=None, type=str, required=(sp==calibrate), help="Command to grind a block header for proof-of-work")
+        # Required everywhere under BNG: proof of work is a CTAM digest this
+        # script cannot compute on its own (see finish_block).
+        sp.add_argument("--grind-cmd", default=None, type=str, required=True, help="Command to grind a block header for proof-of-work")
 
     args = parser.parse_args(sys.argv[1:])
 

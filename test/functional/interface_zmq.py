@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2015-2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the ZMQ notification interface."""
@@ -19,6 +20,7 @@ from test_framework.blocktools import (
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.messages import (
+    BLOCK_HEADER_SIZE,
     CBlock,
     hash256,
     tx_from_hex,
@@ -221,7 +223,9 @@ class ZMQTest (BitcoinTestFramework):
             assert block.is_valid()
             assert_equal(block.vtx[0].txid_hex, tx.txid_hex)
             assert_equal(len(block.vtx), 1)
-            assert_equal(genhashes[x], hash256_reversed(hex[:80]).hex())
+            # The block identity hash covers the whole BNG header, which is
+            # BLOCK_HEADER_SIZE bytes, not Bitcoin's 80.
+            assert_equal(genhashes[x], hash256_reversed(hex[:BLOCK_HEADER_SIZE]).hex())
 
             # Should receive the generated block hash.
             hash = hashblock.receive().hex()

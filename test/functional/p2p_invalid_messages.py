@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2015-2021 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test node responses to invalid network messages."""
@@ -7,6 +8,7 @@
 import random
 import time
 
+from test_framework.ctam_block_solver import solve_ctam_block
 from test_framework.messages import (
     CBlockHeader,
     CInv,
@@ -288,8 +290,13 @@ class InvalidMessagesTest(BitcoinTestFramework):
         blockheader.hashPrevBlock = int(blockheader_tip_hash, 16)
         blockheader.nTime = int(time.time())
         blockheader.nBits = blockheader_tip.nBits
-        while not blockheader.hash_hex.startswith('0'):
-            blockheader.nNonce += 1
+        blockheader.nMajorWorkCtxSize = blockheader_tip.nMajorWorkCtxSize
+        blockheader.nMinorWorkRounds = blockheader_tip.nMinorWorkRounds
+        # BNG's work is the CTA-SHA256 digest of the header replayed against
+        # the parent's CTAM state (GIP-0003). Grinding the header's own SHA256d
+        # hash for a leading '0' proved nothing to a BNG node — mine it for
+        # real so the node accepts it as a headers-only tip.
+        solve_ctam_block(blockheader)
         peer = self.nodes[0].add_p2p_connection(P2PInterface())
         peer.send_and_ping(msg_headers([blockheader]))
         assert_equal(self.nodes[0].getblockchaininfo()['headers'], 1)
@@ -297,9 +304,12 @@ class InvalidMessagesTest(BitcoinTestFramework):
         assert_equal(chaintips[0]['status'], 'headers-only')
         assert_equal(chaintips[0]['hash'], blockheader.hash_hex)
 
-        # invalidate PoW
-        while not blockheader.hash_hex.startswith('f'):
-            blockheader.nNonce += 1
+        # Invalidate PoW. The headers-message prefilter runs before any parent
+        # CBlockIndex (and so any CTAM lineage) is known, so the only proof
+        # claim it can refute from header bytes alone is a compact target that
+        # decodes to nothing usable — see HasValidProofOfWork() in
+        # src/validation.cpp. Exponent 33 overflows 256 bits.
+        blockheader.nBits = 0x21ffffff
         with self.nodes[0].assert_debug_log(['Misbehaving', 'header with invalid proof of work']):
             peer.send_without_ping(msg_headers([blockheader]))
             peer.wait_for_disconnect()

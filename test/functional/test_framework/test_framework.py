@@ -521,6 +521,16 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         """Tests must override this method to define test logic"""
         raise NotImplementedError
 
+    def ctam_url(self, node_index: int) -> str:
+        """The CTAM REST endpoint node_index mines and verifies against.
+
+        Tests that shell out to a BNG tool which needs to compute proof of work
+        of its own (`bitcoin-util grind`) have to hand it this node's daemon:
+        the digest is replayed against that daemon's trunk (GIP-0004), so any
+        other endpoint would be proving work over the wrong chain.
+        """
+        return self._ctam_urls[node_index]
+
     def _provision_ctam_server(self, node_index: int, *, state_dir=None) -> str:
         """Return the -ctamresturl value for node_index, spawning a per-node
         CTAM daemon unless CTAM_SERVER_MODE=manual points at one already

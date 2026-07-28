@@ -2,6 +2,7 @@
 # Copyright (c) 2010 ArtForz -- public domain half-a-node
 # Copyright (c) 2012 Jeff Garzik
 # Copyright (c) 2010-2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Bitcoin test framework primitive and message structures
@@ -831,9 +832,12 @@ class CBlock(CBlockHeader):
         return self.get_merkle_root(hashes)
 
     def is_valid(self):
-        target = uint256_from_compact(self.nBits)
-        if self.hash_int > target:
-            return False
+        # Structural validity only. BNG's proof of work is the CTA-SHA256
+        # digest of the header replayed against the parent's CTAM state
+        # (GIP-0003), not this header's SHA256d identity hash, so there is
+        # nothing here to compare against target(nBits) — an identity hash is
+        # never measured against the work target. A caller that needs the proof
+        # checked has to put the block to a node.
         for tx in self.vtx:
             if not tx.is_valid():
                 return False

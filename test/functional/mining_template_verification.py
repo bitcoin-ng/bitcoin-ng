@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2024-Present The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test getblocktemplate RPC in proposal mode
@@ -23,9 +24,10 @@ from test_framework.util import (
     assert_raises_rpc_error,
 )
 
+from test_framework.ctam_block_solver import invalidate_ctam_work
+
 from test_framework.messages import (
     BLOCK_HEADER_SIZE,
-    uint256_from_compact,
 )
 
 from test_framework.wallet import (
@@ -122,7 +124,13 @@ class MiningTemplateVerificationTest(BitcoinTestFramework):
         self.log.info("Extremely high nBits")
         bad_block = copy.deepcopy(block)
         bad_block.nBits = 469762303  # impossible in the real world
-        assert_template(node, bad_block, "bad-diffbits", solve=False, expect_submit="high-hash")
+        # Core answered submitblock with high-hash here, because its
+        # CheckBlockHeader() measured the header's SHA256d hash against nBits
+        # before anything contextual ran. BNG has no stateless work check to
+        # reach: the CTAM digest needs the parent's state, so it moved to
+        # ContextualCheckBlockHeader (GIP-0003), where the nBits comparison
+        # comes first. Both paths now agree on bad-diffbits.
+        assert_template(node, bad_block, "bad-diffbits", solve=False)
 
         self.log.info("Lowering nBits should make the block invalid")
         bad_block = copy.deepcopy(block)
@@ -147,17 +155,22 @@ class MiningTemplateVerificationTest(BitcoinTestFramework):
         self.log.info("Block must build on the current tip")
         bad_block = copy.deepcopy(block)
         bad_block.hashPrevBlock = 123
-        bad_block.solve()
-
-        assert_template(node, bad_block, "inconclusive-not-best-prevblk", expect_submit="prev-blk-not-found")
+        # Deliberately left unsolved: BNG work is the CTAM digest replayed
+        # against the parent's state (GIP-0003), and this parent has never
+        # existed, so no such state can be reached. Neither verdict below
+        # depends on the work anyway -- both are about the missing parent.
+        assert_template(node, bad_block, "inconclusive-not-best-prevblk", solve=False, expect_submit="prev-blk-not-found")
 
     def pow_test(self, node, block):
         '''Modifies block with the generated PoW'''
         self.log.info("Generate a block")
-        target = uint256_from_compact(block.nBits)
-        # Ensure that it doesn't meet the target by coincidence
-        while block.hash_int <= target:
-            block.nNonce += 1
+        # Ensure that it doesn't meet the target by coincidence. BNG's work is
+        # the CTAM digest of the header, not the header's own SHA256d hash
+        # (GIP-0003), so renoncing until the SHA256d hash exceeds the target
+        # says nothing about whether the node will accept the block: the two
+        # are independent, and on regtest about half of all nonces still
+        # satisfy CTAM. Break the digest instead.
+        invalidate_ctam_work(block)
         self.log.debug("Found a nonce")
 
         self.log.info("A block template doesn't need PoW")

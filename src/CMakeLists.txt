@@ -82,6 +82,24 @@ if(WITH_ZMQ)
   add_subdirectory(zmq)
 endif()
 
+# CTAM REST client and the header->work-bytes mapping that feeds it. BNG proof
+# of work is computed by the CTAM daemon (GIP-0004), so anything that mines or
+# verifies work needs this: the node, and `bitcoin-util grind`. Kept out of
+# bitcoin_common so the executables that want neither do not inherit libevent.
+add_library(bitcoin_ctam STATIC EXCLUDE_FROM_ALL
+  crypto/ctam_client.cpp
+  crypto/ctam_mining.cpp
+)
+target_link_libraries(bitcoin_ctam
+  PRIVATE
+    core_interface
+    bitcoin_util
+    univalue
+  PUBLIC
+    $<TARGET_NAME_IF_EXISTS:libevent::core>
+    $<TARGET_NAME_IF_EXISTS:libevent::extra>
+)
+
 # Home for common functionality shared by different executables and libraries.
 # Similar to `bitcoin_util` library, but higher-level.
 add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
@@ -183,8 +201,6 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   blockencodings.cpp
   blockfilter.cpp
   consensus/tx_verify.cpp
-  crypto/ctam_client.cpp
-  crypto/ctam_mining.cpp
   crypto/ctam_sha256.cpp
   dbwrapper.cpp
   deploymentstatus.cpp
@@ -280,6 +296,7 @@ target_link_libraries(bitcoin_node
   PRIVATE
     core_interface
     bitcoin_common
+    bitcoin_ctam
     bitcoin_util
     $<TARGET_NAME_IF_EXISTS:bitcoin_zmq>
     leveldb
@@ -396,6 +413,7 @@ if(BUILD_UTIL)
   target_link_libraries(bitcoin-util
     core_interface
     bitcoin_common
+    bitcoin_ctam
     bitcoin_util
   )
   install_binary_component(bitcoin-util HAS_MANPAGE)

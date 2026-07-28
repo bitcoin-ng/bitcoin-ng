@@ -1,3 +1,17 @@
+# Tests 
+
+Run tests with `./run-all-tests.sh`. 
+
+First argument can be one of the following:
+
+  all                      Run cpp-unit-tests then functional-python-tests
+  cpp-unit-tests           Build and run the C++ ctest suite only
+  functional-python-tests  Run the Python functional test suite only
+
+Or even 
+
+  ./run-all-tests.sh <testname>
+
 # Copyright Headers (BNG)
 
 Every source file **added or modified** in this repo must carry a BNG copyright line, in

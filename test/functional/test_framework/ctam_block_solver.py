@@ -18,6 +18,21 @@ from test_framework.authproxy import JSONRPCException
 NONCE_OFFSET = 111
 MAX_NONCE = 0xFFFFFFFF
 
+# Statuses that mean "this daemon cannot give you that parent right now", as
+# opposed to a transport or protocol fault worth propagating:
+#   409/404 - the trunk moved between the `GET /status` snapshot a branch was
+#             built from and the request that used it. The node commits on its
+#             own schedule, so this is ordinary concurrency; another sweep
+#             re-reads the status and rebuilds.
+#   422     - the daemon refused the rewind outright, e.g. the fork point sits
+#             outside its retained runway. Another node may still hold it.
+BASE_ATTEMPTS = 4
+UNAVAILABLE_PARENT_STATUSES = frozenset({404, 409, 422})
+
+
+class _ParentNotFound(Exception):
+    """A parent header is known neither to the node nor to this solver."""
+
 
 class CtamBlockSolver:
     """Mine Python CBlock headers on retained CTAM branches.
@@ -33,6 +48,7 @@ class CtamBlockSolver:
         self._branches = {}
         self._node_tips = {}
         self._trunk_states = {}
+        self._solved = {}
 
     def configure(self, nodes, urls):
         self._nodes = list(nodes)
@@ -40,6 +56,7 @@ class CtamBlockSolver:
         self._branches.clear()
         self._node_tips.clear()
         self._trunk_states.clear()
+        self._solved.clear()
 
     @staticmethod
     def _request(url, method, path, payload=None, *, timeout=30):
@@ -110,6 +127,23 @@ class CtamBlockSolver:
     def _header(node, block_hash):
         return node.getblockheader(block_hash)
 
+    @staticmethod
+    def _node_header(node, block_hash):
+        """The node's header for `block_hash`, or None if its index lacks one."""
+        try:
+            return node.getblockheader(block_hash)
+        except JSONRPCException:
+            return None
+
+    @staticmethod
+    def _node_replay_fields(node, header):
+        return {
+            "payload_hex": node.getblockheader(header["hash"], False),
+            "energy_difficulty": int(header["bits"], 16),
+            "context_size_difficulty": header["major_work_ctx_size"],
+            "injection_rounds_difficulty": header["minor_work_rounds"],
+        }
+
     def _common_ancestor(self, node, left_hash, right_hash):
         left = self._header(node, left_hash)
         right = self._header(node, right_hash)
@@ -123,28 +157,39 @@ class CtamBlockSolver:
             right = self._header(node, right["previousblockhash"])
         return left
 
-    def _replay_header(self, node, url, branch_key, block_hash, status):
-        header = self._header(node, block_hash)
-        payload = {
-            "payload_hex": node.getblockheader(block_hash, False),
-            "energy_difficulty": int(header["bits"], 16),
-            "context_size_difficulty": header["major_work_ctx_size"],
-            "injection_rounds_difficulty": header["minor_work_rounds"],
+    def _replay_header(self, url, branch_key, fields, status):
+        payload = dict(fields)
+        payload.update({
             "clone_from": branch_key,
             "keep_branch": True,
             "expect_height": status["bng_height"],
             "expect_block_hash": status["bng_block_hash"],
-        }
+        })
         result = self._request(url, "POST", "crypto/cta_sha256", payload)
         if not result["branch_kept"]:
             raise AssertionError("CTAM did not retain a replayed functional-test branch")
         return result["branch_key"]
 
     def _materialize_parent(self, node, url, status, parent_hash):
+        # Walk back from the parent across blocks the node's index cannot place
+        # — one it rejected (a block whose time was too far ahead, say), or one
+        # the test has not submitted yet — until reaching a header it knows.
+        # Those replay from what this solver recorded when it mined them.
+        local_replay = []
+        anchor_hash = parent_hash
+        while True:
+            anchor = self._node_header(node, anchor_hash)
+            if anchor is not None:
+                break
+            solved = self._solved.get(anchor_hash)
+            if solved is None:
+                raise _ParentNotFound(anchor_hash)
+            local_replay.append(solved["fields"])
+            anchor_hash = solved["previousblockhash"]
+
         tip_hash = status["bng_block_hash"]
         tip = self._header(node, tip_hash)
-        parent = self._header(node, parent_hash)
-        common = self._common_ancestor(node, tip_hash, parent_hash)
+        common = self._common_ancestor(node, tip_hash, anchor_hash)
         if common["height"] == 0:
             raise AssertionError(
                 f"cannot materialize parent {parent_hash}: its fork from CTAM trunk "
@@ -176,21 +221,17 @@ class CtamBlockSolver:
             },
         )
 
-        replay_hashes = []
-        cursor = parent
+        replay = []
+        cursor = anchor
         while cursor["hash"] != common["hash"]:
-            replay_hashes.append(cursor["hash"])
+            replay.append(self._node_replay_fields(node, cursor))
             cursor = self._header(node, cursor["previousblockhash"])
+        replay.reverse()
+        replay.extend(reversed(local_replay))
 
-        for replay_hash in reversed(replay_hashes):
+        for fields in replay:
             old_branch_key = branch_key
-            branch_key = self._replay_header(
-                node,
-                url,
-                old_branch_key,
-                replay_hash,
-                status,
-            )
+            branch_key = self._replay_header(url, old_branch_key, fields, status)
             self._request(url, "DELETE", f"branches/{old_branch_key}")
 
         self._remember_branch(url, parent_hash, branch_key)
@@ -198,6 +239,18 @@ class CtamBlockSolver:
 
     def _select_base(self, block):
         parent_hash = f"{block.hashPrevBlock:064x}"
+        for attempt in range(BASE_ATTEMPTS):
+            base = self._select_base_once(parent_hash)
+            if base is not None:
+                return base
+            if attempt + 1 < BASE_ATTEMPTS:
+                # Let whatever the node was committing land before re-reading.
+                time.sleep(0.05)
+
+        raise AssertionError(f"no node with a CTAM backend knows parent {parent_hash}")
+
+    def _select_base_once(self, parent_hash):
+        """One sweep over the live nodes, or None if every one came up short."""
         for node in self._live_nodes():
             url = self._urls[node.index]
             status = self._request(url, "GET", "status")
@@ -227,10 +280,13 @@ class CtamBlockSolver:
                 try:
                     branch_key = self._materialize_parent(node, url, status, parent_hash)
                     return url, branch_key, status
-                except JSONRPCException:
+                except (JSONRPCException, _ParentNotFound):
                     pass
+                except HTTPError as error:
+                    if error.code not in UNAVAILABLE_PARENT_STATUSES:
+                        raise
 
-        raise AssertionError(f"no node with a CTAM backend knows parent {parent_hash}")
+        return None
 
     def solve(self, block):
         self._drain_tip_commits()
@@ -271,6 +327,75 @@ class CtamBlockSolver:
         block.nNonce = job["winning_nonce"]
         self._remember_branch(url, block.hash_hex, job["branch_key"])
 
+        # Snapshot the solved header. Tests keep mutating and re-solving the
+        # same CBlock, and a block the node rejects still gets built on, so the
+        # record has to be an immutable copy taken per solve rather than the
+        # live object.
+        self._solved[block.hash_hex] = {
+            "previousblockhash": f"{block.hashPrevBlock:064x}",
+            "fields": {
+                "payload_hex": block._serialize_header().hex(),
+                "energy_difficulty": block.nBits,
+                "context_size_difficulty": block.nMajorWorkCtxSize,
+                "injection_rounds_difficulty": block.nMinorWorkRounds,
+            },
+        }
+
+    def invalidate_work(self, block):
+        """Renonce `block` until its CTA-SHA256 digest misses the energy target.
+
+        BNG's proof of work is the CTAM digest, not the header's own SHA256d
+        hash (GIP-0003), so a test that wants a `high-hash` rejection has to
+        break the digest. Each candidate is a verify-and-forget: the digest is
+        computed on a throwaway branch, leaving the trunk and the parent's
+        retained branch untouched.
+        """
+        self._drain_tip_commits()
+        url, clone_from, status = self._select_base(block)
+        target = int.from_bytes(_compact_target(block.nBits), "big")
+
+        for nonce in range(block.nNonce, MAX_NONCE + 1):
+            block.nNonce = nonce
+            payload = {
+                "payload_hex": block._serialize_header().hex(),
+                "energy_difficulty": block.nBits,
+                "context_size_difficulty": block.nMajorWorkCtxSize,
+                "injection_rounds_difficulty": block.nMinorWorkRounds,
+                "keep_branch": False,
+            }
+            if clone_from is not None:
+                payload["clone_from"] = clone_from
+            if status.get("bng_height") is not None:
+                payload["expect_height"] = status["bng_height"]
+                payload["expect_block_hash"] = status["bng_block_hash"]
+
+            result = self._request(url, "POST", "crypto/cta_sha256", payload)
+            if int(result["digest_hex"], 16) > target:
+                return
+
+        raise AssertionError(
+            f"every nonce satisfies the CTAM energy target for header parent "
+            f"{block.hashPrevBlock:064x}"
+        )
+
+
+def _compact_target(bits):
+    """The 32-byte big-endian target a compact `nBits` encodes.
+
+    Mirrors CompactTargetFromBits() in src/node/ctam_miner.cpp, which is what
+    DigestMeetsTarget() compares a CTAM digest against.
+    """
+    exponent = (bits >> 24) & 0xFF
+    mantissa = bits & 0x007FFFFF
+    if bits & 0x00800000 or mantissa == 0 or exponent == 0 or exponent > 32:
+        raise AssertionError(f"nBits {bits:#010x} encodes an invalid CTAM target")
+
+    if exponent <= 3:
+        value = mantissa >> (8 * (3 - exponent))
+    else:
+        value = mantissa << (8 * (exponent - 3))
+    return value.to_bytes(32, "big")
+
 
 _solver = CtamBlockSolver()
 
@@ -281,3 +406,7 @@ def configure_ctam_block_solver(nodes, urls):
 
 def solve_ctam_block(block):
     _solver.solve(block)
+
+
+def invalidate_ctam_work(block):
+    _solver.invalidate_work(block)
