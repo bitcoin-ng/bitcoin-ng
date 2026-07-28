@@ -11,6 +11,8 @@
 #include <validationinterface.h>
 
 #include <memory>
+#include <atomic>
+#include <vector>
 
 class CBlockIndex;
 class ChainstateManager;
@@ -42,7 +44,7 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
 class CtamNodeSync
 {
 public:
-    explicit CtamNodeSync(const CTAMClientOptions& client_options);
+    CtamNodeSync(ChainstateManager& chainman, const CTAMClientOptions& client_options);
 
     //! One-time startup reconciliation to `target` (normally the active
     //! tip). See EnsureCtamAlignedTo. Must not be called with cs_main held.
@@ -64,8 +66,23 @@ public:
     //! Same fail-closed rationale as CommitConnectedBlock on failure.
     void RewindDisconnectedBlock(const CBlockIndex* pindex) noexcept EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
 
+    //! Atomically consume a disconnected suffix plus the first block adopted
+    //! from the replacement branch. Later adopted blocks use the ordinary
+    //! one-block CommitConnectedBlock path.
+    void CommitReorgPivot(const std::vector<const CBlockIndex*>& disconnected,
+                          const CBlockIndex* first_connected) noexcept EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+
+    //! General lazy-repair entry point used after an asynchronous mutation
+    //! failure or a mined winner that did not become the active tip.
+    void RepairActiveTip() noexcept EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+    bool IsDirty() const { return m_dirty.load(); }
+    bool TrunkIncludes(const CBlockIndex* pindex) noexcept EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+
 private:
-    CtamRestClient m_client;
+    ChainstateManager& m_chainman;
+    std::shared_ptr<CtamRestClient> m_client;
+    std::string m_endpoint;
+    std::atomic<bool> m_dirty{false};
 };
 
 //! Bridges BNG tip movement to CtamNodeSync via the validation-interface
@@ -79,11 +96,15 @@ public:
     explicit CtamChainNotifications(CtamNodeSync& sync) : m_sync{sync} {}
 
 protected:
+    void ActiveTipChange(const CBlockIndex& new_tip, bool is_ibd) override;
+    void UpdatedBlockTip(const CBlockIndex* pindexNew, const CBlockIndex* pindexFork, bool fInitialDownload) override EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
     void BlockConnected(ChainstateRole role, const std::shared_ptr<const CBlock>& block, const CBlockIndex* pindex) override EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
     void BlockDisconnected(const std::shared_ptr<const CBlock>& block, const CBlockIndex* pindex) override EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+    void BlockChecked(const std::shared_ptr<const CBlock>& block, const BlockValidationState& state) override EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
 
 private:
     CtamNodeSync& m_sync;
+    bool m_reorg_repaired{false};
 };
 
 } // namespace node

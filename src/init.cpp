@@ -2000,7 +2000,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // without cs_main held (see node/ctam_sync.h). CTAM is mandatory on
     // every path (harden-ctam-mining.md), so a reconcile failure here is a
     // hard init error rather than starting in a silently misaligned state.
-    node.ctam_sync = std::make_unique<node::CtamNodeSync>(node::GetCtamMiningOptions(args).client_options);
+    node.ctam_sync = std::make_unique<node::CtamNodeSync>(chainman, node::GetCtamMiningOptions(args).client_options);
     if (const CBlockIndex* ctam_target = WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip())) {
         try {
             node.ctam_sync->EnsureAlignedTo(chainman, ctam_target);

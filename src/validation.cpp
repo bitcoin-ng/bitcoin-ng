@@ -110,7 +110,8 @@ bool CheckCtamProofOfWork(const CBlockHeader& block, const CBlockIndex* pindexPr
         LogWarning("CTAM proof-of-work validation failed: previous block index is missing\n");
         return false;
     }
-    return node::CtamMiningBackend{gArgs}.VerifyHeader(block, pindexPrev->nHeight, pindexPrev->GetBlockHash());
+    return node::CtamMiningBackend{gArgs}.VerifyHeader(block, pindexPrev->nHeight, pindexPrev->GetBlockHash(),
+                                                       pindexPrev->nMajorWorkCtxSize, pindexPrev);
 }
 
 } // namespace
@@ -4157,8 +4158,14 @@ std::vector<unsigned char> ChainstateManager::GenerateCoinbaseCommitment(CBlock&
 
 bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams)
 {
+    // BNG headers are proved by stateful CTA-SHA256, not by applying legacy
+    // SHA256d to the serialized header. The headers-message prefilter has no
+    // parent CBlockIndex/CTAM lineage, so it can only reject malformed compact
+    // targets here. ContextualCheckBlockHeader performs the authoritative
+    // branch-aware CTAM replay once each parent is known.
+    const uint256 best_possible_digest{};
     return std::all_of(headers.cbegin(), headers.cend(),
-            [&](const auto& header) { return CheckProofOfWork(header.GetHash(), header.nBits, consensusParams);});
+            [&](const auto& header) { return CheckProofOfWork(best_possible_digest, header.nBits, consensusParams);});
 }
 
 bool IsBlockMutated(const CBlock& block, bool check_witness_root)

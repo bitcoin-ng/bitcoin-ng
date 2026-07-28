@@ -15,6 +15,7 @@
 #include <validation.h>
 
 #include <stdexcept>
+#include <mutex>
 #include <vector>
 
 namespace node {
@@ -91,8 +92,17 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
                status.bng_block_hash && *status.bng_block_hash == target->GetBlockHash().ToString();
     };
 
-    const auto status{client.Status()};
-    if (matches_target(status)) return;
+    auto status{client.Status()};
+    if (matches_target(status)) {
+        if (status.state_in_sync) return;
+        const auto saved{client.AdminSaveState()};
+        if (saved.status != "saved") {
+            throw std::runtime_error("CTAM persistence repair did not report saved status");
+        }
+        status = client.Status();
+        if (matches_target(status) && status.state_in_sync) return;
+        throw std::runtime_error("CTAM persistence remained out of sync after explicit save");
+    }
 
     if (status.bng_height && status.bng_block_hash) {
         const auto ctam_tip_hash{uint256::FromHex(*status.bng_block_hash)};
@@ -105,9 +115,14 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
         if (ancestor != nullptr && ancestor->nHeight > 0) {
             try {
                 if (ancestor != ctam_tip) {
-                    client.Rewind(*status.bng_height, *status.bng_block_hash,
+                    const uint64_t rewind_distance{*status.bng_height - static_cast<uint64_t>(ancestor->nHeight)};
+                    if (rewind_distance > status.rewind_usable_depth) {
+                        throw std::runtime_error(strprintf("CTAM target is %u commits behind the trunk but only %u are rewindable",
+                                                           rewind_distance, status.rewind_usable_depth));
+                    }
+                    client.Rewind(*status.bng_height, *status.bng_block_hash, ctam_tip->nMajorWorkCtxSize,
                                   static_cast<uint64_t>(ancestor->nHeight), ancestor->GetBlockHash().ToString(),
-                                  /*num_of_commits=*/*status.bng_height - static_cast<uint64_t>(ancestor->nHeight));
+                                  ancestor->nMajorWorkCtxSize, rewind_distance);
                 }
                 const auto headers{WITH_LOCK(::cs_main, return CollectHeadersAfter(ancestor, target))};
                 const auto run{BuildReplayRun(headers, ancestor->nHeight)};
@@ -139,25 +154,52 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
     }
 }
 
-CtamNodeSync::CtamNodeSync(const CTAMClientOptions& client_options)
-    : m_client{client_options}
+CtamNodeSync::CtamNodeSync(ChainstateManager& chainman, const CTAMClientOptions& client_options)
+    : m_chainman{chainman},
+      m_client{GetSharedCtamRestClient(client_options)},
+      m_endpoint{client_options.base_url}
 {
 }
 
 void CtamNodeSync::EnsureAlignedTo(ChainstateManager& chainman, const CBlockIndex* target)
 {
     LOCK(GetCtamTrunkMutex());
-    EnsureCtamAlignedTo(chainman, target, m_client);
+    EnsureCtamAlignedTo(chainman, target, *m_client);
+    InvalidateCtamVerificationBranches(m_endpoint);
+    m_dirty = false;
 }
 
 void CtamNodeSync::CommitConnectedBlock(const CBlockIndex* pindex) noexcept
 {
     if (pindex == nullptr) return;
     try {
+        if (!WaitForCtamMiningCancellation()) {
+            throw std::runtime_error("timed out waiting for stale CTAM mining job cancellation");
+        }
+        if (m_dirty) {
+            LOCK(GetCtamTrunkMutex());
+            EnsureCtamAlignedTo(m_chainman, pindex, *m_client);
+            InvalidateCtamVerificationBranches(m_endpoint);
+            m_dirty = false;
+            return;
+        }
+
+        // ProcessNewBlockHeaders holds cs_main across the complete
+        // headers-first batch. Cross it before taking the generation mutex,
+        // then retain the latter through commit so CTAM cannot clear an
+        // ordered verification lineage between two headers in that batch.
+        std::unique_lock<Mutex> generation_lock{GetCtamVerificationGenerationMutex(), std::defer_lock};
+        {
+            LOCK(::cs_main);
+            generation_lock.lock();
+        }
         LOCK(GetCtamTrunkMutex());
+        if (m_dirty) {
+            throw std::runtime_error("CTAM synchronization became dirty while preparing a connect commit");
+        }
         const CBlockHeader header{pindex->GetBlockHeader()};
         const CTAMDifficultyTriple difficulty{BuildCtamDifficulty(header)};
-        const auto status{m_client.EnsureContextSize(difficulty.major_ctam_difficulty_context_size)};
+        const auto status{m_client->EnsureContextSize(difficulty.major_ctam_difficulty_context_size)};
         if (CtamTrunkMatchesBlock(status, pindex->nHeight, pindex->GetBlockHash(), difficulty.major_ctam_difficulty_context_size)) {
             // Already committed -- e.g. a self-mined block that
             // CtamMiningBackend::SolveHeader already committed as the
@@ -171,7 +213,8 @@ void CtamNodeSync::CommitConnectedBlock(const CBlockIndex* pindex) noexcept
             .bng_height = static_cast<uint64_t>(pindex->nHeight),
             .bng_block_hash = pindex->GetBlockHash().ToString(),
         };
-        m_client.ReplayAndCommitRun(std::span{&step, 1});
+        m_client->ReplayAndCommitRun(std::span{&step, 1});
+        InvalidateCtamVerificationBranches(m_endpoint);
     } catch (const std::exception& e) {
         // CTAM is a derived cache, never authoritative (see
         // persistence-n-reconciliation.md Contract #1): a failed commit here
@@ -180,6 +223,7 @@ void CtamNodeSync::CommitConnectedBlock(const CBlockIndex* pindex) noexcept
         // fail block connection itself.
         LogError("CTAM commit-on-connect failed for BNG height %d (%s): %s\n",
                   pindex->nHeight, pindex->GetBlockHash().ToString(), e.what());
+        m_dirty = true;
     }
 }
 
@@ -187,8 +231,11 @@ void CtamNodeSync::RewindDisconnectedBlock(const CBlockIndex* pindex) noexcept
 {
     if (pindex == nullptr || pindex->pprev == nullptr) return;
     try {
+        if (!WaitForCtamMiningCancellation()) {
+            throw std::runtime_error("timed out waiting for stale CTAM mining job cancellation");
+        }
         LOCK(GetCtamTrunkMutex());
-        const auto status{m_client.Status()};
+        const auto status{m_client->Status()};
         if (status.status != "running" ||
             !status.bng_height || *status.bng_height != static_cast<uint64_t>(pindex->nHeight) ||
             !status.bng_block_hash || *status.bng_block_hash != pindex->GetBlockHash().ToString()) {
@@ -200,16 +247,164 @@ void CtamNodeSync::RewindDisconnectedBlock(const CBlockIndex* pindex) noexcept
         if (pindex->nHeight == 1) {
             // Rewind's contract forbids targeting height 0 (the genesis
             // null-metadata boundary); reset is the only way back to it.
-            m_client.AdminReset(status.context_size);
+            m_client->AdminReset(status.context_size);
+            InvalidateCtamVerificationBranches(m_endpoint);
             return;
         }
-        m_client.Rewind(static_cast<uint64_t>(pindex->nHeight), pindex->GetBlockHash().ToString(),
-                        static_cast<uint64_t>(pindex->nHeight - 1), pindex->pprev->GetBlockHash().ToString(),
-                        /*num_of_commits=*/1);
+        m_client->Rewind(static_cast<uint64_t>(pindex->nHeight), pindex->GetBlockHash().ToString(), pindex->nMajorWorkCtxSize,
+                         static_cast<uint64_t>(pindex->nHeight - 1), pindex->pprev->GetBlockHash().ToString(), pindex->pprev->nMajorWorkCtxSize,
+                         /*num_of_commits=*/1);
+        InvalidateCtamVerificationBranches(m_endpoint);
     } catch (const std::exception& e) {
         LogError("CTAM rewind-on-disconnect failed for BNG height %d (%s): %s\n",
                   pindex->nHeight, pindex->GetBlockHash().ToString(), e.what());
+        m_dirty = true;
     }
+}
+
+void CtamNodeSync::CommitReorgPivot(const std::vector<const CBlockIndex*>& disconnected,
+                                    const CBlockIndex* first_connected) noexcept
+{
+    if (disconnected.empty()) {
+        CommitConnectedBlock(first_connected);
+        return;
+    }
+    if (first_connected == nullptr || disconnected.back() == nullptr || disconnected.back()->pprev == nullptr) {
+        m_dirty = true;
+        return;
+    }
+
+    try {
+        if (!WaitForCtamMiningCancellation()) {
+            throw std::runtime_error("timed out waiting for stale CTAM mining job cancellation");
+        }
+        LOCK(GetCtamTrunkMutex());
+        if (m_dirty) {
+            EnsureCtamAlignedTo(m_chainman, first_connected, *m_client);
+            InvalidateCtamVerificationBranches(m_endpoint);
+            m_dirty = false;
+            return;
+        }
+
+        const CBlockIndex* old_tip{disconnected.front()};
+        const CBlockIndex* fork{disconnected.back()->pprev};
+        const auto status{m_client->Status()};
+        if (!CtamTrunkMatchesBlock(status, old_tip->nHeight, old_tip->GetBlockHash(), old_tip->nMajorWorkCtxSize)) {
+            throw std::runtime_error("CTAM trunk is not at the disconnected reorg tip");
+        }
+
+        const uint64_t distance{static_cast<uint64_t>(old_tip->nHeight - fork->nHeight)};
+        if (fork->nHeight == 0 || distance > status.rewind_usable_depth ||
+            first_connected->nMajorWorkCtxSize != fork->nMajorWorkCtxSize) {
+            // Genesis-boundary, history exhaustion, and a pivot that itself
+            // consumes a context resize use the general ordered reconciler.
+            EnsureCtamAlignedTo(m_chainman, first_connected, *m_client);
+            InvalidateCtamVerificationBranches(m_endpoint);
+            m_dirty = false;
+            return;
+        }
+
+        const uint64_t rewind_branch{m_client->CreateBranch(*status.bng_height, *status.bng_block_hash)};
+        const auto rewound{m_client->RewindBranch(
+            rewind_branch,
+            static_cast<uint64_t>(old_tip->nHeight), old_tip->GetBlockHash().ToString(), old_tip->nMajorWorkCtxSize,
+            static_cast<uint64_t>(fork->nHeight), fork->GetBlockHash().ToString(), fork->nMajorWorkCtxSize,
+            distance)};
+        if (rewound.context_size != fork->nMajorWorkCtxSize) {
+            throw std::runtime_error("CTAM reorg pivot returned the wrong fork-point context size");
+        }
+
+        const CBlockHeader header{first_connected->GetBlockHeader()};
+        const auto work{BuildCtamHeaderMiningWork(header)};
+        const auto replacement{m_client->PostCtaSha256Message(
+            work.work_bytes, BuildCtamDifficulty(header), /*keep_branch=*/true, rewind_branch)};
+        if (!replacement.branch_kept || replacement.branch_key == 0) {
+            throw std::runtime_error("CTAM reorg pivot did not retain the replacement branch");
+        }
+        const auto commit{m_client->CommitBranch(
+            replacement.branch_key,
+            static_cast<uint64_t>(first_connected->nHeight),
+            first_connected->GetBlockHash().ToString())};
+        if (commit.status != "committed") {
+            throw std::runtime_error("CTAM replacement commit failed with status: " + commit.status);
+        }
+        if (!CtamTrunkMatchesBlock(m_client->Status(), first_connected->nHeight,
+                                   first_connected->GetBlockHash(), first_connected->nMajorWorkCtxSize)) {
+            throw std::runtime_error("CTAM replacement commit did not converge to the first adopted block");
+        }
+        InvalidateCtamVerificationBranches(m_endpoint);
+        m_dirty = false;
+    } catch (const std::exception& e) {
+        LogError("CTAM atomic reorg pivot failed at BNG height %d (%s): %s\n",
+                 first_connected->nHeight, first_connected->GetBlockHash().ToString(), e.what());
+        m_dirty = true;
+    }
+}
+
+void CtamNodeSync::RepairActiveTip() noexcept
+{
+    try {
+        const CBlockIndex* target{WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip())};
+        if (target == nullptr) return;
+        if (!WaitForCtamMiningCancellation()) {
+            throw std::runtime_error("timed out waiting for stale CTAM mining job cancellation");
+        }
+
+        // When both sides of a reorg are known, atomically consume the
+        // disconnected suffix plus the first adopted block. This preserves a
+        // real-chain checkpoint throughout the pivot and leaves one rewind
+        // operand per subsequently adopted block.
+        const auto status{m_client->Status()};
+        if (status.bng_height && status.bng_block_hash) {
+            const auto old_hash{uint256::FromHex(*status.bng_block_hash)};
+            const CBlockIndex* old_tip{old_hash ? WITH_LOCK(::cs_main, return m_chainman.m_blockman.LookupBlockIndex(*old_hash)) : nullptr};
+            const CBlockIndex* fork{old_tip ? LastCommonAncestor(old_tip, target) : nullptr};
+            if (fork != nullptr && fork != old_tip && fork != target && fork->nHeight > 0) {
+                std::vector<const CBlockIndex*> disconnected;
+                for (const CBlockIndex* walk{old_tip}; walk != fork; walk = walk->pprev) {
+                    disconnected.push_back(walk);
+                }
+                const CBlockIndex* first_connected{target->GetAncestor(fork->nHeight + 1)};
+                CommitReorgPivot(disconnected, first_connected);
+                if (m_dirty) {
+                    throw std::runtime_error("atomic CTAM reorg pivot did not complete");
+                }
+            }
+        }
+
+        LOCK(GetCtamTrunkMutex());
+        EnsureCtamAlignedTo(m_chainman, target, *m_client);
+        InvalidateCtamVerificationBranches(m_endpoint);
+        m_dirty = false;
+    } catch (const std::exception& e) {
+        LogError("CTAM active-tip repair failed: %s\n", e.what());
+        m_dirty = true;
+    }
+}
+
+bool CtamNodeSync::TrunkIncludes(const CBlockIndex* pindex) noexcept
+{
+    if (pindex == nullptr) return false;
+    try {
+        LOCK(GetCtamTrunkMutex());
+        const auto status{m_client->Status()};
+        if (!status.bng_height || !status.bng_block_hash ||
+            *status.bng_height < static_cast<uint64_t>(pindex->nHeight)) {
+            return false;
+        }
+        const auto hash{uint256::FromHex(*status.bng_block_hash)};
+        const CBlockIndex* trunk{hash ? WITH_LOCK(::cs_main, return m_chainman.m_blockman.LookupBlockIndex(*hash)) : nullptr};
+        return trunk != nullptr && trunk->GetAncestor(pindex->nHeight) == pindex;
+    } catch (const std::exception& e) {
+        LogError("CTAM trunk ancestry check failed: %s\n", e.what());
+        m_dirty = true;
+        return false;
+    }
+}
+
+void CtamChainNotifications::ActiveTipChange(const CBlockIndex& new_tip, bool is_ibd)
+{
+    NotifyCtamTipChanged();
 }
 
 void CtamChainNotifications::BlockConnected(ChainstateRole role, const std::shared_ptr<const CBlock>& block, const CBlockIndex* pindex)
@@ -228,12 +423,38 @@ void CtamChainNotifications::BlockConnected(ChainstateRole role, const std::shar
         // persistence-n-reconciliation.md's assumeutxo section.
         return;
     }
+    if (m_reorg_repaired && m_sync.TrunkIncludes(pindex)) {
+        // The first queued disconnect callback already reconciled to the
+        // final active tip. Ignore the subsequently queued connect prefix
+        // that is already represented by that trunk.
+        return;
+    }
+    m_reorg_repaired = false;
     m_sync.CommitConnectedBlock(pindex);
 }
 
 void CtamChainNotifications::BlockDisconnected(const std::shared_ptr<const CBlock>& block, const CBlockIndex* pindex)
 {
-    m_sync.RewindDisconnectedBlock(pindex);
+    // By the time this asynchronous callback runs, ActivateBestChain has
+    // already selected its final active tip. Reconcile to that complete
+    // transition once; later disconnect callbacks are idempotent no-ops.
+    m_sync.RepairActiveTip();
+    m_reorg_repaired = true;
+}
+
+void CtamChainNotifications::UpdatedBlockTip(const CBlockIndex* pindexNew, const CBlockIndex* pindexFork, bool fInitialDownload)
+{
+    if (m_sync.IsDirty()) m_sync.RepairActiveTip();
+}
+
+void CtamChainNotifications::BlockChecked(const std::shared_ptr<const CBlock>& block, const BlockValidationState& state)
+{
+    if (!state.IsValid()) {
+        // A locally mined winner is committed before full body validation.
+        // If that body is rejected no disconnect callback exists, so compare
+        // against and repair to the actual active tip here.
+        m_sync.RepairActiveTip();
+    }
 }
 
 } // namespace node

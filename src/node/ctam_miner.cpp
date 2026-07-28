@@ -8,16 +8,23 @@
 #include <chain.h>
 #include <common/args.h>
 #include <logging.h>
+#include <node/ctam_sync.h>
 #include <util/signalinterrupt.h>
+#include <util/strencodings.h>
 #include <validation.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <limits>
+#include <map>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 namespace node {
 namespace {
@@ -93,7 +100,64 @@ void RequireCtamTrunkState(const CtamRestClient::StatusResult& status, int expec
     }
 }
 
+struct RetainedVerificationBranch {
+    uint64_t branch_key;
+    uint64_t trunk_key;
+    uint32_t context_size;
+};
+
+std::mutex g_verification_branches_mutex;
+std::map<std::pair<std::string, std::string>, RetainedVerificationBranch> g_verification_branches;
+
+std::atomic<uint64_t> g_ctam_tip_generation{0};
+std::mutex g_active_mining_mutex;
+std::condition_variable g_active_mining_cv;
+bool g_active_mining{false};
+
+class ActiveMiningGuard
+{
+public:
+    ActiveMiningGuard()
+    {
+        std::lock_guard lock{g_active_mining_mutex};
+        if (g_active_mining) throw std::runtime_error("BNG attempted to start a second CTAM mining job");
+        g_active_mining = true;
+    }
+
+    ~ActiveMiningGuard()
+    {
+        {
+            std::lock_guard lock{g_active_mining_mutex};
+            g_active_mining = false;
+        }
+        g_active_mining_cv.notify_all();
+    }
+};
+
 } // namespace
+
+void NotifyCtamTipChanged()
+{
+    g_ctam_tip_generation.fetch_add(1, std::memory_order_release);
+}
+
+bool WaitForCtamMiningCancellation()
+{
+    std::unique_lock lock{g_active_mining_mutex};
+    return g_active_mining_cv.wait_for(lock, std::chrono::seconds{30}, [] { return !g_active_mining; });
+}
+
+void InvalidateCtamVerificationBranches(std::string_view endpoint)
+{
+    std::lock_guard lock{g_verification_branches_mutex};
+    for (auto it{g_verification_branches.begin()}; it != g_verification_branches.end();) {
+        if (it->first.first == endpoint) {
+            it = g_verification_branches.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
 
 bool CtamTrunkMatchesBlock(const CtamRestClient::StatusResult& status, int height, const uint256& hash, uint32_t expected_context_size)
 {
@@ -108,6 +172,12 @@ Mutex& GetCtamTrunkMutex()
 {
     static Mutex g_ctam_trunk_mutex;
     return g_ctam_trunk_mutex;
+}
+
+Mutex& GetCtamVerificationGenerationMutex()
+{
+    static Mutex g_ctam_verification_generation_mutex;
+    return g_ctam_verification_generation_mutex;
 }
 
 CtamMiningOptions GetCtamMiningOptions(const ArgsManager& args)
@@ -130,14 +200,15 @@ CTAMDifficultyTriple BuildCtamDifficulty(const CBlockHeader& header)
 }
 
 CtamMiningBackend::CtamMiningBackend(const ArgsManager& args)
-    : m_options{GetCtamMiningOptions(args)}
+    : m_options{GetCtamMiningOptions(args)},
+      m_client{GetSharedCtamRestClient(m_options.client_options)},
+      m_endpoint{m_options.client_options.base_url}
 {
 }
 
 uint32_t CtamMiningBackend::GetLiveContextSize() const
 {
-    CtamRestClient client{m_options.client_options};
-    return client.Status().context_size;
+    return m_client->Status().context_size;
 }
 
 CTAMDifficultyTriple CtamMiningBackend::BuildDifficulty(const CBlockHeader& header) const
@@ -159,18 +230,17 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
         return true;
     }
 
-    CtamRestClient client{m_options.client_options};
+    const uint64_t tip_generation{g_ctam_tip_generation.load(std::memory_order_acquire)};
+    CtamRestClient& client{*m_client};
     const CTAMDifficultyTriple difficulty = BuildCtamDifficulty(header);
     {
-        // A memory retarget makes the candidate header demand a context the
-        // daemon does not have yet; reconcile the daemon (non-destructive
-        // resize) before enforcing the trunk-state precondition. Locked so
-        // this read-then-mutate precondition check can't race a concurrent
-        // tip-movement commit/rewind or reconcile (node/ctam_sync.h).
+        // The template/tip barrier must have set the new epoch size before
+        // entering the mining call. Mining itself never resizes implicitly.
         LOCK(GetCtamTrunkMutex());
-        const auto status = client.EnsureContextSize(difficulty.major_ctam_difficulty_context_size);
+        const auto status = client.Status();
         RequireCtamTrunkState(status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size);
     }
+    if (g_ctam_tip_generation.load(std::memory_order_acquire) != tip_generation) return false;
     const CtamHeaderMiningWork work = BuildHeaderWork(header);
 
     const uint32_t nonce_start = header.nNonce;
@@ -180,12 +250,17 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
     const auto mining_start = std::chrono::steady_clock::now();
     LogDebug(BCLog::CTAM, "CTAM mining start: next_height=%d block_hash=%s nBits=%08x nonce_start=%u nonce_end=%u\n",
              expected_trunk_height + 1, header.GetHash().ToString(), header.nBits, nonce_start, nonce_end);
+    ActiveMiningGuard active_mining;
     CtamRestClient::MiningJob job = client.StartMiningJob(work.work_bytes, work.nonce_offset, nonce_start, nonce_end, difficulty, /*initial_state=*/{}, /*keep_branch=*/true);
     LogDebug(BCLog::CTAM, "CTAM mining job %s started for block_hash=%s\n", job.job_id, header.GetHash().ToString());
     auto poll_interval{CTAM_MINING_INITIAL_POLL_INTERVAL};
     while (!job.IsTerminal()) {
-        if (interrupt) {
-            client.StopMiningJob(job.job_id);
+        if (interrupt || g_ctam_tip_generation.load(std::memory_order_acquire) != tip_generation) {
+            job = client.StopMiningJob(job.job_id);
+            while (!job.IsTerminal()) {
+                std::this_thread::sleep_for(CTAM_MINING_POLL_INTERVAL);
+                job = client.GetMiningJob(job.job_id);
+            }
             return false;
         }
         std::this_thread::sleep_for(poll_interval);
@@ -239,7 +314,13 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
     // until committed below), so only the recheck-through-commit tail needs
     // the shared trunk mutex -- taking it for the whole call would serialize
     // every tip-movement commit/rewind behind an in-progress mining job.
+    std::unique_lock<Mutex> generation_lock{GetCtamVerificationGenerationMutex(), std::defer_lock};
+    {
+        LOCK(::cs_main);
+        generation_lock.lock();
+    }
     LOCK(GetCtamTrunkMutex());
+    if (g_ctam_tip_generation.load(std::memory_order_acquire) != tip_generation) return false;
     const auto final_status = client.Status();
     RequireCtamTrunkState(final_status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size);
 
@@ -261,6 +342,10 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
     if (commit.status != "committed") {
         throw std::runtime_error("CTAM winning branch commit failed with status: " + commit.status);
     }
+    if (!client.Status().state_in_sync) {
+        throw std::runtime_error("CTAM winning branch committed live state but persistence is out of sync");
+    }
+    InvalidateCtamVerificationBranches(m_endpoint);
     header.nNonce = solved_header.nNonce;
     return true;
 }
@@ -269,45 +354,220 @@ bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& h
 {
     int expected_trunk_height{-1};
     uint256 expected_trunk_hash;
+    const CBlockIndex* tip{nullptr};
     {
         LOCK(::cs_main);
-        const CBlockIndex* tip = chainman.ActiveChain().Tip();
+        tip = chainman.ActiveChain().Tip();
         if (tip == nullptr) {
             throw std::runtime_error("Cannot mine with CTAM before BNG active chain has a tip");
         }
         expected_trunk_height = tip->nHeight;
         expected_trunk_hash = tip->GetBlockHash();
     }
+    {
+        // The validation-interface applier is intentionally asynchronous.
+        // Block production is the explicit barrier: converge any lag or dirty
+        // mined-winner state before checking the template's parent.
+        LOCK(GetCtamTrunkMutex());
+        EnsureCtamAlignedTo(chainman, tip, *m_client);
+        const auto status{m_client->EnsureContextSize(header.nMajorWorkCtxSize)};
+        RequireCtamTrunkState(status, tip->nHeight, tip->GetBlockHash(), header.nMajorWorkCtxSize);
+    }
     return SolveHeader(chainman.m_interrupt, header, max_tries, expected_trunk_height, expected_trunk_hash);
 }
 
-bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_trunk_height, const uint256& expected_trunk_hash) const
+bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_parent_height,
+                                     const uint256& expected_parent_hash,
+                                     uint32_t expected_parent_context_size,
+                                     const CBlockIndex* expected_parent_index) const
 {
-    // Deliberately does NOT take GetCtamTrunkMutex(): this runs under cs_main
-    // (via ContextualCheckBlockHeader), and that mutex is sometimes held
-    // while briefly acquiring cs_main (node::EnsureCtamAlignedTo), so taking
-    // it here too would create the opposite nesting and risk deadlock. This
-    // function only reads status and does a keep_branch=false (non-mutating)
-    // replay, so the narrow race with a concurrent commit/rewind can at worst
-    // cause a spurious fail-closed rejection here, not a torn trunk mutation.
-    // See GetCtamTrunkMutex()'s doc comment (node/ctam_miner.h).
+    // Header verification owns only disposable branches. It never resizes or
+    // commits the live trunk, so it is safe under cs_main and does not take
+    // GetCtamTrunkMutex(). POST /branches' paired precondition makes a
+    // concurrent tip movement a typed, fail-closed tip-mismatch.
+    LOCK(GetCtamVerificationGenerationMutex());
+    CtamRestClient& client{*m_client};
+    uint64_t disposable_base{0};
+    uint64_t disposable_result{0};
     try {
-        CtamRestClient client{m_options.client_options};
         const CTAMDifficultyTriple difficulty = BuildCtamDifficulty(header);
-        // Replaying the digest requires the daemon's live context to equal the
-        // header's nMajorWorkCtxSize; resize (non-destructive) on mismatch.
-        const auto status = client.EnsureContextSize(difficulty.major_ctam_difficulty_context_size);
-        if (CtamTrunkMatchesBlock(status, expected_trunk_height + 1, header.GetHash(), difficulty.major_ctam_difficulty_context_size)) {
+        if (expected_parent_context_size == 0) {
+            expected_parent_context_size = difficulty.major_ctam_difficulty_context_size;
+        }
+
+        const auto status = client.Status();
+        if (CtamTrunkMatchesBlock(status, expected_parent_height + 1, header.GetHash(),
+                                  difficulty.major_ctam_difficulty_context_size)) {
             return true;
         }
-        RequireCtamTrunkState(status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size);
-        const CtamHeaderMiningWork work = BuildHeaderWork(header);
-        const auto result = client.PostCtaSha256Message(work.work_bytes, difficulty, /*keep_branch=*/false);
-        if (result.branch_kept) {
-            throw std::runtime_error("CTAM verification replay unexpectedly retained a branch");
+
+        std::optional<RetainedVerificationBranch> parent_branch;
+        {
+            std::lock_guard lock{g_verification_branches_mutex};
+            const auto it{g_verification_branches.find({m_endpoint, expected_parent_hash.ToString()})};
+            if (it != g_verification_branches.end()) {
+                // A commit clears every daemon branch. The changed trunk key
+                // is the generation marker that makes a cached key stale.
+                // Before the async commit lands, however, retain the lineage:
+                // it closes the active-tip/CTAM-lag window for the next
+                // headers-first batch.
+                if (it->second.trunk_key == status.trunk_key) {
+                    parent_branch = it->second;
+                } else {
+                    g_verification_branches.erase(it);
+                }
+            }
         }
-        return DigestMeetsTarget(result.digest, difficulty.energy_difficulty);
+        if (parent_branch) {
+            try {
+                const auto branch_info{client.GetBranch(parent_branch->branch_key)};
+                if (branch_info.context_size != parent_branch->context_size || branch_info.orphan) {
+                    parent_branch.reset();
+                }
+            } catch (const CtamRestError& e) {
+                if (e.IsProblem("branch-not-found") || e.IsProblem("branch-orphaned")) {
+                    parent_branch.reset();
+                } else {
+                    throw;
+                }
+            }
+            if (!parent_branch) {
+                std::lock_guard lock{g_verification_branches_mutex};
+                g_verification_branches.erase({m_endpoint, expected_parent_hash.ToString()});
+            }
+        }
+
+        uint64_t clone_from{0};
+        if (parent_branch) {
+            if (parent_branch->context_size != expected_parent_context_size) {
+                throw std::runtime_error("CTAM retained verification branch has the wrong parent context size");
+            }
+            clone_from = parent_branch->branch_key;
+        } else {
+            const bool parent_is_zero_state{
+                expected_parent_height == 0 && IsCtamZeroBlockState(status)
+            };
+            if ((!status.bng_height || !status.bng_block_hash) && !parent_is_zero_state) {
+                throw std::runtime_error("CTAM trunk has no BNG checkpoint for branch-based verification");
+            }
+
+            const bool parent_is_trunk{
+                parent_is_zero_state ||
+                (*status.bng_height == static_cast<uint64_t>(expected_parent_height) &&
+                 *status.bng_block_hash == expected_parent_hash.ToString())};
+            const bool trunk_is_parent_ancestor{
+                !parent_is_zero_state && !parent_is_trunk && expected_parent_index != nullptr &&
+                *status.bng_height < static_cast<uint64_t>(expected_parent_height) &&
+                expected_parent_index->GetAncestor(static_cast<int>(*status.bng_height)) != nullptr &&
+                expected_parent_index->GetAncestor(static_cast<int>(*status.bng_height))->GetBlockHash().ToString() ==
+                    *status.bng_block_hash};
+
+            disposable_base = parent_is_zero_state
+                ? client.CreateBranch()
+                : client.CreateBranch(*status.bng_height, *status.bng_block_hash);
+            clone_from = disposable_base;
+
+            if (trunk_is_parent_ancestor) {
+                // A commit between two headers messages clears CTAM's branch
+                // registry even though the later message may start at an
+                // already-accepted header ahead of the committed trunk.
+                // Reconstruct that known ancestry oldest-first on a fresh
+                // branch. This is read-only: the rebuilt lineage is retained
+                // only as the candidate header's clone source.
+                std::vector<const CBlockIndex*> lineage;
+                for (const CBlockIndex* walk{expected_parent_index};
+                     walk->nHeight > static_cast<int>(*status.bng_height);
+                     walk = walk->pprev) {
+                    lineage.push_back(walk);
+                }
+                for (auto it{lineage.rbegin()}; it != lineage.rend(); ++it) {
+                    const CBlockHeader known_header{(*it)->GetBlockHeader()};
+                    if (known_header.nMajorWorkCtxSize != status.context_size) {
+                        throw std::runtime_error("CTAM cannot rebuild an ahead-of-trunk lineage across an uncommitted context-size transition");
+                    }
+                    const auto known_work{BuildCtamHeaderMiningWork(known_header)};
+                    const auto known_result{client.PostCtaSha256Message(
+                        known_work.work_bytes, BuildCtamDifficulty(known_header),
+                        /*keep_branch=*/true, clone_from)};
+                    if (!known_result.branch_kept || known_result.branch_key == 0 ||
+                        !DigestMeetsTarget(known_result.digest, known_header.nBits)) {
+                        throw std::runtime_error("CTAM failed to rebuild a previously accepted verification lineage");
+                    }
+                    client.DeleteBranch(clone_from);
+                    clone_from = known_result.branch_key;
+                    disposable_base = clone_from;
+                }
+            } else if (!parent_is_trunk) {
+                if (expected_parent_height <= 0 ||
+                    static_cast<uint64_t>(expected_parent_height) >= *status.bng_height) {
+                    throw std::runtime_error("CTAM has no retained verification lineage for the requested header parent");
+                }
+                const uint64_t distance{*status.bng_height - static_cast<uint64_t>(expected_parent_height)};
+                if (distance > status.rewind_usable_depth) {
+                    throw std::runtime_error("CTAM header parent is outside the live rewind runway");
+                }
+                const auto rewound{client.RewindBranch(
+                    disposable_base,
+                    *status.bng_height, *status.bng_block_hash, status.context_size,
+                    static_cast<uint64_t>(expected_parent_height), expected_parent_hash.ToString(),
+                    expected_parent_context_size, distance)};
+                if (rewound.context_size != expected_parent_context_size) {
+                    throw std::runtime_error("CTAM rewound verification branch returned the wrong historical context size");
+                }
+            }
+        }
+
+        const CtamHeaderMiningWork work = BuildHeaderWork(header);
+        const auto result = client.PostCtaSha256Message(work.work_bytes, difficulty, /*keep_branch=*/true, clone_from);
+        disposable_result = result.branch_key;
+        if (!result.branch_kept || result.branch_key == 0) {
+            throw std::runtime_error("CTAM verification replay did not retain its ordered-run branch");
+        }
+        if (disposable_base != 0) {
+            client.DeleteBranch(disposable_base);
+            disposable_base = 0;
+        }
+
+        if (!DigestMeetsTarget(result.digest, difficulty.energy_difficulty)) {
+            LogWarning("CTAM proof-of-work validation rejected header %s: digest=%s does not meet nBits=%08x\n",
+                       header.GetHash().ToString(), HexStr(result.digest), difficulty.energy_difficulty);
+            client.DeleteBranch(disposable_result);
+            disposable_result = 0;
+            return false;
+        }
+
+        {
+            std::lock_guard lock{g_verification_branches_mutex};
+            g_verification_branches[{m_endpoint, header.GetHash().ToString()}] = {
+                .branch_key = result.branch_key,
+                .trunk_key = status.trunk_key,
+                .context_size = difficulty.major_ctam_difficulty_context_size,
+            };
+        }
+        disposable_result = 0; // retained for a later header's clone_from
+        return true;
+    } catch (const CtamRestError& e) {
+        if (disposable_result != 0) {
+            try { client.DeleteBranch(disposable_result); } catch (...) {}
+        }
+        if (disposable_base != 0) {
+            try { client.DeleteBranch(disposable_base); } catch (...) {}
+        }
+        const std::string category{
+            e.IsProblem("tip-mismatch") ? "trunk moved" :
+            e.IsProblem("rewind-history-unavailable") || e.IsProblem("rewind-history-mismatch") ? "historical branch unavailable" :
+            e.IsProblem("context-size-mismatch") ? "branch context mismatch" :
+            e.ProblemCode().empty() ? "transport/backend failure" : "CTAM protocol failure"};
+        LogWarning("CTAM proof-of-work validation could not evaluate header (%s, code=%s): %s\n",
+                   category, e.ProblemCode(), e.what());
+        return false;
     } catch (const std::exception& e) {
+        if (disposable_result != 0) {
+            try { client.DeleteBranch(disposable_result); } catch (...) {}
+        }
+        if (disposable_base != 0) {
+            try { client.DeleteBranch(disposable_base); } catch (...) {}
+        }
         LogWarning("CTAM proof-of-work validation failed: %s\n", e.what());
         return false;
     }

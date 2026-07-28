@@ -15,11 +15,12 @@ Only one dimension moves per retarget interval; the other is frozen. The node
 runs with ``-test=powretargeting`` (the only test that does — everything else
 runs frozen-difficulty regtest) and mines through the CTAM REST daemon, so a
 memory retarget exercises the full resize orchestration: consensus demands a
-larger ``nMajorWorkCtxSize``, ``SolveHeader``/``VerifyHeader`` resize the
-daemon via ``POST /admin/context-size``, and the daemon's live context follows
-the chain.
+larger ``nMajorWorkCtxSize``, the production barrier resizes the daemon via
+``POST /admin/context-size`` before mining, and the daemon's live context
+follows the chain. Header verification itself remains branch-local and never
+resizes or commits the trunk.
 
-Three phases, choreographed with ``setmocktime`` (no wall-clock waiting):
+Five phases, choreographed with ``setmocktime`` (no wall-clock waiting):
 
   A. Energy week, rising hashrate: blocks 150s apart inside week 0. Every
      4-block boundary tightens ``nBits``; ``major_work_ctx_size`` stays 27.
@@ -27,15 +28,20 @@ Three phases, choreographed with ``setmocktime`` (no wall-clock waiting):
      filler blocks until the parent's median-time-past crosses the boundary.
      No difficulty assertions — the min-difficulty rule may fire on the jump.
   C. Memory week, rising hashrate: fast cadence again. Boundaries now raise
-     ``major_work_ctx_size`` (27 -> 29 -> 31 for pure 150s intervals) while
+     ``major_work_ctx_size`` (27 -> 28 -> 29 for pure 150s intervals) while
      ``nBits`` stays frozen at its value entering the week. The daemon's
      ``context_size`` must track the chain tip — the end-to-end proof of the
      resize orchestration.
+  D. Reject a template-derived header with a non-consensus context size, and
+     separately reject one below the absolute context-size floor.
+  E. Invalidate/reconsider across a resize twice, then rewind beyond CTAM's
+     retained runway and require reset plus ordered replay to reconverge.
 """
 
 from __future__ import annotations
 
 from ctam_mining_flows import CtamMiningFlowsTest
+from test_framework.blocktools import create_block
 from test_framework.util import (
     assert_equal,
     assert_greater_than,
@@ -136,7 +142,7 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
         assert_equal(tip["major_work_ctx_size"], CTX_SIZE_DEFAULT)
 
         # Two full retarget intervals: heights guarantee exactly two boundaries,
-        # each raising the ctx exponent by +1/+2 (clamped span), never lowering.
+        # each raising the ctx exponent by exactly +1 (clamped span).
         headers = []
         for i in range(2 * RETARGET_INTERVAL):
             headers.append(self.mine_block(timestamp + i * FAST_SPACING))
@@ -148,7 +154,7 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
             prev_ctx = header["major_work_ctx_size"]
 
         final_ctx = headers[-1]["major_work_ctx_size"]
-        assert_greater_than_or_equal(final_ctx, 29)
+        assert_equal(final_ctx, 29)
 
         # The daemon followed the chain through the memory retargets: the
         # resize orchestration kept its live context equal to the tip's.
@@ -161,6 +167,82 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
             "  ctx size %d -> %d with bits frozen at %s; daemon context followed",
             CTX_SIZE_DEFAULT, final_ctx, frozen_bits,
         )
+        return headers
+
+    def phase_d_reject_invalid_ctx_size(self):
+        node = self.nodes[0]
+        template = node.getblocktemplate({"rules": ["segwit"]})
+        expected_ctx = template["major_work_ctx_size"]
+
+        self.log.info("Phase D - reject non-consensus and below-floor CTAM context sizes")
+        wrong_ctx = create_block(tmpl=template)
+        wrong_ctx.nMajorWorkCtxSize = expected_ctx + 1
+        assert_equal(node.submitblock(wrong_ctx.serialize().hex()), "bad-ctam-major")
+
+        below_floor = create_block(tmpl=template)
+        below_floor.nMajorWorkCtxSize = CTX_SIZE_DEFAULT - 1
+        assert_equal(node.submitblock(below_floor.serialize().hex()), "bad-major-work-ctx-size")
+
+    def phase_e_reorg_across_resize_and_history_runway(self, ctam, memory_headers):
+        node = self.nodes[0]
+        full_tip = node.getbestblockhash()
+        full_height = node.getblockcount()
+        full_ctx = node.getblockheader(full_tip)["major_work_ctx_size"]
+
+        transition = next(
+            header for header in memory_headers
+            if header["major_work_ctx_size"] > CTX_SIZE_DEFAULT
+        )
+        rewind_tip = transition["previousblockhash"]
+        rewind_header = node.getblockheader(rewind_tip)
+
+        self.log.info("Phase E - invalidate/reconsider across a CTAM resize boundary")
+        for attempt in range(2):
+            node.invalidateblock(transition["hash"])
+            assert_equal(node.getbestblockhash(), rewind_tip)
+            self.wait_until(
+                lambda: (
+                    ctam.status().get("bng_block_hash") == rewind_tip
+                    and ctam.status().get("context_size") == rewind_header["major_work_ctx_size"]
+                )
+            )
+
+            node.reconsiderblock(transition["hash"])
+            self.wait_until(lambda: node.getbestblockhash() == full_tip)
+            self.wait_until(
+                lambda: (
+                    ctam.status().get("bng_block_hash") == full_tip
+                    and ctam.status().get("context_size") == full_ctx
+                )
+            )
+            self.log.info("  resize-boundary flap %d converged in both directions", attempt + 1)
+
+        # Exceed CTAM's default 16-operand rewind runway. The controller must
+        # choose reset + ordered replay instead of issuing a doomed series of
+        # one-block rewinds, then reconstruct the full chain on reconsider.
+        deep_block = node.getblockhash(2)
+        height_one = node.getblockhash(1)
+        node.invalidateblock(deep_block)
+        assert_equal(node.getbestblockhash(), height_one)
+        self.wait_until(
+            lambda: (
+                ctam.status().get("bng_height") == 1
+                and ctam.status().get("bng_block_hash") == height_one
+                and ctam.status().get("context_size") == CTX_SIZE_DEFAULT
+            )
+        )
+
+        node.reconsiderblock(deep_block)
+        self.wait_until(lambda: node.getblockcount() == full_height)
+        assert_equal(node.getbestblockhash(), full_tip)
+        self.wait_until(
+            lambda: (
+                ctam.status().get("bng_height") == full_height
+                and ctam.status().get("bng_block_hash") == full_tip
+                and ctam.status().get("context_size") == full_ctx
+            )
+        )
+        self.log.info("  deep rewind beyond the retained runway reset/replayed and reconverged")
 
     def run_test(self):
         with self.running_ctam_server() as ctam:
@@ -170,7 +252,9 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
 
             self.phase_a_energy_week_raises_nbits()
             timestamp = self.phase_b_cross_into_memory_week()
-            self.phase_c_memory_week_raises_ctx_size(ctam, timestamp)
+            memory_headers = self.phase_c_memory_week_raises_ctx_size(ctam, timestamp)
+            self.phase_d_reject_invalid_ctx_size()
+            self.phase_e_reorg_across_resize_and_history_runway(ctam, memory_headers)
 
             self.stop_node(0)
             # Leave the (possibly shared) daemon at the default context so

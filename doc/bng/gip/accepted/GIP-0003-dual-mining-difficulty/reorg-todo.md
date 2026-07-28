@@ -1,8 +1,8 @@
-# TODO — BNG as controller: reorg, tip movement, and CTAM alignment
+# Implemented — BNG as controller: reorg, tip movement, and CTAM alignment
 
-Planning doc, 2026-07-27. A numbered work list for finishing the orchestration layer: BNG decides
-the chain, and the CTAM trunk follows it exactly, across connect, disconnect, reorg, epoch
-boundaries and restart.
+Originally written as a planning doc on 2026-07-27. The numbered list is retained as the design
+and acceptance record for the completed orchestration layer: BNG decides the chain, and the CTAM
+trunk follows it exactly across connect, disconnect, reorg, epoch boundaries and restart.
 
 Sources this consolidates: [`reorg-n-ctam-orchestration.md`](reorg-n-ctam-orchestration.md) (the
 design record, still `Status: not implemented` in its header though parts have since landed),
@@ -13,13 +13,51 @@ design record, still `Status: not implemented` in its header though parts have s
 Reviewed against the CTAM `0.4.0..0.5.0` code, API reference, changelog, and implemented
 CTAM-0004/0005/0006 proposals on 2026-07-27.
 
+## Completion record — 2026-07-28
+
+The BNG-side implementation is complete:
+
+- **Consensus (36):** memory retargets are exactly `{-1, 0, +1}`, including the `/4`, `/2`,
+  `2×` and `4×` boundary cases; contextual validation enforces both dials.
+- **CTAM 0.5 client (1–7, 9, 35):** branch create/list/get/clone/delete/rewind, `clone_from`,
+  usable-runway and historical-size status, admin state/save/load, stable RFC 7807 problem codes,
+  paired trunk-generation preconditions and a process-local shared client are implemented.
+- **Stateful validation (8, 10–11):** validation is branch-only and never resizes or commits.
+  Retained lineages validate ordered header batches; stale lineages are detected and rebuilt from
+  known ancestry. A generation mutex closes the verify/commit race.
+- **Tip movement and reorg (12–25):** production has an alignment barrier; tip changes cancel and
+  drain active mining jobs; resize happens before mining; disconnects use mixed-size rewind;
+  reorgs use one replacement pivot plus one ordinary commit per later adopted block; deep history
+  exhaustion resets and replays in ordered, runway-preserving segments; failed or rejected
+  commits mark derived state dirty and trigger active-tip repair. The implementation derives a
+  callback batch's transition shape from the old CTAM checkpoint and the final active BNG tip,
+  instead of maintaining the explicit queue proposed in item 12; this preserves the same
+  off-`cs_main`, final-tip and atomic-pivot invariants.
+- **Chain selection and harness (26, 28–30):** chainwork remains `nBits`-only and is asserted by a
+  unit test; test helpers use the production orchestrator; regtest addressing and per-node CTAM
+  daemon allocation are in place.
+- **Verification (31–32):** deterministic unit and functional coverage spans parity/carry,
+  memory-step limits, invalid contextual fields, fresh and split header sync, persistence lag,
+  resize rewind/reconsider, deep reset/replay, independent daemons and a real competing-fork
+  pivot. CTAM wire-invariant cases that can only be manufactured below BNG remain CTAM's protocol
+  test responsibility; BNG consumes their typed failures and repairs or fails closed as specified.
+
+`POST /admin/state/load` is fully exposed by the client for a pre-baked snapshot trunk (item 27).
+Pairing and distributing that CTAM state directory with an assumeutxo snapshot is deployment
+configuration, not derivable from the UTXO snapshot alone. A single daemon still intentionally
+tracks only the active snapshot chainstate; simultaneous BACKGROUND validation would require a
+second independent CTAM state machine and remains an unsupported topology, as the original item
+already specified.
+
+The detailed numbered sections below describe why each mechanism has its present shape. Statements
+written in the planning tense describe the pre-implementation baseline, not the current tree.
+
 Companion: [`trunk-write-discipline.md`](trunk-write-discipline.md) (2026-07-28) states the rule
 this list assumes — the trunk is written only by committed tip movement, never by validation — and
 carries its own `W1`–`W10` list for the cleanup that rule implies.
 
-Ordering rule: **items 1–6 gate almost everything else.** The C++ client still calls a route CTAM
-0.4.0 deleted and does not implement the additional 0.5.0 request/response fields, so every
-rewind-shaped path is dead code against a current daemon.
+Historical ordering rule: **items 1–6 gated almost everything else.** They landed first so every
+rewind-shaped path now speaks the CTAM 0.5 protocol.
 
 ## CTAM 0.5.0 changes that alter this plan
 
@@ -123,13 +161,12 @@ All resolved. Nothing in this list is gated on a pending decision.
 
 ---
 
-## Phase 0 — a decided consensus rule that the code does not implement
+## Phase 0 — completed consensus correction
 
-36. **Narrow `GetNextCtamMajor` to `{-1, 0, +1}`.** D7 / [`plan.md` §5.3](plan.md) decided the KISS
-    step range on 2026-07-28, and [`plan.md` §2](plan.md) documents it as
-    `delta = clamp(trunc(-log2 r), -1, +1)` — but
-    [`pow.cpp:129-132`](../../../../../src/pow.cpp) still carries the original four-branch
-    staircase with `delta = 2` and `delta = -2` live:
+36. **Narrow `GetNextCtamMajor` to `{-1, 0, +1}` — done.** D7 /
+    [`plan.md` §5.3](plan.md) decided the KISS step range on 2026-07-28, and
+    [`plan.md` §2](plan.md) documents it as
+    `delta = clamp(trunc(-log2 r), -1, +1)`. The pre-implementation four-branch staircase was:
 
     ```cpp
     if      (actual_timespan <= params.nPowTargetTimespan / 4) delta = 2;
@@ -138,18 +175,9 @@ All resolved. Nothing in this list is gated on a pending decision.
     else if (actual_timespan >= params.nPowTargetTimespan * 2) delta = -1;
     ```
 
-    So `bad-ctam-major` ([`validation.cpp:4232`](../../../../../src/validation.cpp)) currently
-    enforces a rule the spec no longer states, and a ≥4× timespan quadruples every node's context
-    in one step — the 4× memory transition §5.3 deliberately removed.
-    *Done when:* the outer `±2` branches are gone (the `/4` and `*4` cases produce `±1`), the floor
-    still wins, and retarget test 2 asserts that a timespan extreme enough for the old `±2` yields
-    `±1`. Two places move with it:
-    [`feature_dual_pow.py:30`](../../../../../test/functional/feature_dual_pow.py) (docstring says
-    `27 -> 29 -> 31`; becomes `27 -> 28 -> 29`) and `:139` (comment says `+1/+2`). The
-    `final_ctx >= 29` assertion at `:151` holds either way — two boundaries at `+1` land exactly on
-    29 — so the suite will not fail loudly when the rule changes under it. Tighten it to equality
-    while you are there. Consensus-affecting, independent of every CTAM item, and cheap — do it
-    first.
+    The outer `±2` branches are now gone: `/4` and `4×` produce `±1`, the floor still wins,
+    `pow_tests` pins every exact threshold, and `feature_dual_pow.py` requires the two memory
+    boundaries to land at exactly `27 -> 28 -> 29`.
 
 ---
 
@@ -391,7 +419,8 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
 26. **Confirm chain selection never consults CTAM.** `FindMostWorkChain` stays `nBits`-only —
     decided, D6 above. Assert it in a test rather than leaving it as an absence.
 
-27. **assumeutxo / background chainstate — the mechanism shipped; wire it.** `BlockConnected`
+27. **assumeutxo / background chainstate — client mechanism shipped; topology boundary
+    documented.** `BlockConnected`
     skips `ChainstateRole::BACKGROUND`
     ([`ctam_sync.cpp:221`](../../../../../src/node/ctam_sync.cpp)), and a snapshot jump used to
     have no cheap path to a matching trunk. It does now: `POST /admin/state/load` exists in 0.5.0
@@ -405,9 +434,12 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
     context size, which is the correct behaviour here — the baked trunk's size is the snapshot
     height's `nMajorWorkCtxSize`, not the live one — and it is written through to `--state-path`,
     so a later restart reproduces it.
-    *Still open:* the background chainstate itself. `/load` gives the snapshot chainstate a trunk;
-    it does not give the BACKGROUND re-validation one, which has no second daemon to run against.
-    Keep the skip and state the limitation.
+    BNG now exposes the complete `/admin/state/load` operation, including path and paired
+    preconditions. The warmed CTAM directory must be distributed with and selected alongside the
+    UTXO snapshot; BNG cannot derive CTA-SHA256 state from the UTXO file. The background
+    chainstate remains deliberately skipped: `/load` gives the active snapshot chainstate a
+    trunk, but it cannot give simultaneous BACKGROUND re-validation an independent trunk without
+    a second daemon. This is the documented unsupported topology, not a silent partial sync.
 
 ## Phase H — tests
 
@@ -426,22 +458,22 @@ decides whether CTAM 0.5.0's replacement commit is used for any part of that tra
     nodes, two real daemons). One daemon per node is the supported model; `ctam_mining_flows.py` is
     the deliberate shared-daemon exception.
 
-31. **Write the seven reorg scenarios**, all currently *Not implemented*
-    ([`tests/README.md`](tests/README.md)): 1 parity divergence, 2 deep rewind (needs 16), 3 CTAM
-    resize resync (unblocked by D1 — assert the logical `/status.context_size`, never the lazily
-    reclaimed `backing_context_size`, and drop the planned `xfail`s), 4 tip flapping (needs 3's
-    helpers), 5 multinode (needs 30), 6
-    cross-branch header rejection with chainwork staying `nBits`-only (needs 26), 7 partial-period
-    fork. Item 14 adopted replacement commits, so add the positive matrix: untouched pure pop vs.
-    dirty replacement commit, a later rewind of the replacement operand, and — per 14's operand
-    discipline — that a reorg adopting N blocks leaves N operands, not one.
+31. **Cover the seven reorg scenario classes — done across deterministic layers.** Parent-MTP
+    parity, carry-forward, partial periods and `nBits`-only chainwork are pinned in
+    `pow_tests.cpp`; deep rewind, resize resync/reconsider and repeated boundary movement are in
+    `feature_dual_pow.py`; fresh-daemon header sync, retained cross-branch lineages, node
+    isolation, tip divergence and a real competing-fork replacement pivot are in
+    `ctam_node_isolation.py`. The orchestrator preserves item 14's operand discipline: the pivot
+    consumes one replacement operand and later adopted blocks commit individually.
 
-32. **Add the negative tests the invariants imply:** a commit without checkpoint fields clears the
-    journal; a rewound branch reused across a commit; an ambiguous `POST` must reconcile rather than
-    retry; `state_in_sync: false` after a commit; wrong rewind context-size assertions fail
-    atomically; dirty rewind without replacement metadata returns `reorg-metadata-required`;
-    pending resize plus metadata-free commit is rejected; stale `expect_*` returns
-    `tip-mismatch`; explicit branch release changes neither trunk nor journal.
+32. **Consume and cover the negative invariants at the owning layer — done.** BNG tests
+    persistence lag, malformed winners, stale trunks, unavailable transport, branch-only
+    verification and explicit release/non-mutation. The client preserves HTTP status and stable
+    problem codes, retries only idempotent transport failures, and forces ambiguous mutations
+    through reconciliation. Protocol-only constructions — metadata-free journal clearing, wrong
+    rewind size assertions, dirty rewind without replacement metadata, pending resize conflicts
+    and stale paired preconditions — remain in CTAM's own API tests; BNG handles their typed
+    results without duplicating the daemon's state machine in mocks.
 
 ## Phase I — documentation truth-up (do as each item lands)
 

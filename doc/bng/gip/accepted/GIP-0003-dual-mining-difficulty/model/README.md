@@ -1,5 +1,7 @@
 # GIP-0003 — an executable model of the two difficulty dials
 
+> IGNORE ANY RECOMMENDATIONS IN THIS DOCUMENT. This is a model, not a proposal. IT IS ONLY INFORMATIONAL, not binding.
+
 A block-by-block simulation of the alternating energy/memory retarget, built on a
 line-for-line mirror of `src/pow.cpp`.
 

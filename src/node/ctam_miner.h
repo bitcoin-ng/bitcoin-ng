@@ -15,6 +15,7 @@
 
 class ArgsManager;
 class CBlockHeader;
+class CBlockIndex;
 class ChainstateManager;
 
 namespace util {
@@ -40,14 +41,22 @@ struct CtamSolvedHeader {
 CtamMiningOptions GetCtamMiningOptions(const ArgsManager& args);
 CTAMDifficultyTriple BuildCtamDifficulty(const CBlockHeader& header);
 
+//! Mining lifecycle bridge used by the synchronous ActiveTipChange signal
+//! and the asynchronous CTAM trunk applier. A tip change only signals here;
+//! the mining thread cooperatively stops its concrete job, and the applier
+//! waits until that stop has reached a terminal daemon state before resize,
+//! rewind, or commit.
+void NotifyCtamTipChanged();
+bool WaitForCtamMiningCancellation();
+void InvalidateCtamVerificationBranches(std::string_view endpoint);
+
 //! Serializes every read-status-then-mutate-trunk sequence across the
 //! process: CtamMiningBackend::SolveHeader's precondition check and winner
 //! commit, and node::CtamNodeSync's reconcile/commit/rewind (node/ctam_sync.h).
-//! Each of those constructs its own CtamRestClient, so this mutex -- not
-//! per-instance state -- is what prevents two independent trunk-mutating
-//! sequences (e.g. a mining commit and a concurrent tip-movement commit)
-//! from interleaving against the daemon. See "Node-scoped single client +
-//! mutex" in
+//! Those paths share one endpoint-scoped CtamRestClient, while this mutex
+//! protects the larger multi-request transaction so a mining commit and a
+//! concurrent tip-movement commit cannot interleave against the daemon. See
+//! "Node-scoped single client + mutex" in
 //! doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/reorg-n-ctam-orchestration.md.
 //!
 //! Lock-ordering invariant: this mutex and cs_main are never nested in the
@@ -63,6 +72,12 @@ CTAMDifficultyTriple BuildCtamDifficulty(const CBlockHeader& header);
 //! fail-closed rejection, not a correctness violation -- see VerifyHeader's
 //! definition for the full rationale.
 Mutex& GetCtamTrunkMutex();
+
+//! Serializes branch-based header verification against ordinary async
+//! connect commits. A commit first crosses cs_main and then takes this mutex;
+//! ProcessNewBlockHeaders holds cs_main across its batch, so a commit cannot
+//! clear CTAM's branch registry between two headers in one ordered run.
+Mutex& GetCtamVerificationGenerationMutex();
 
 //! True iff `status` already reflects the trunk committed exactly at
 //! (height, hash) under the given context size. Shared by VerifyHeader's
@@ -81,10 +96,14 @@ public:
 
     bool SolveHeader(const util::SignalInterrupt& interrupt, CBlockHeader& header, uint64_t& max_tries, int expected_trunk_height, const uint256& expected_trunk_hash) const;
     bool SolveHeader(ChainstateManager& chainman, CBlockHeader& header, uint64_t& max_tries) const;
-    bool VerifyHeader(const CBlockHeader& header, int expected_trunk_height, const uint256& expected_trunk_hash) const;
+    bool VerifyHeader(const CBlockHeader& header, int expected_parent_height, const uint256& expected_parent_hash,
+                      uint32_t expected_parent_context_size = 0,
+                      const CBlockIndex* expected_parent_index = nullptr) const;
 
 private:
     CtamMiningOptions m_options;
+    std::shared_ptr<CtamRestClient> m_client;
+    std::string m_endpoint;
 };
 
 } // namespace node

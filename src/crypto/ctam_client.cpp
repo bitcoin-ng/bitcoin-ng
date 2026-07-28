@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -259,6 +260,15 @@ std::optional<uint64_t> ParseOptionalUInt64(const UniValue& response, std::strin
     return static_cast<uint64_t>(value);
 }
 
+std::optional<uint32_t> ParseOptionalUInt32(const UniValue& response, std::string_view field, std::string_view endpoint)
+{
+    const auto value{ParseOptionalUInt64(response, field, endpoint)};
+    if (value && *value > std::numeric_limits<uint32_t>::max()) {
+        throw std::runtime_error("CTAM " + std::string(endpoint) + " returned out-of-range " + std::string(field));
+    }
+    return value ? std::optional<uint32_t>{static_cast<uint32_t>(*value)} : std::nullopt;
+}
+
 std::optional<std::string> ParseOptionalString(const UniValue& response, std::string_view field, std::string_view endpoint)
 {
     const std::string field_name{field};
@@ -352,10 +362,39 @@ CtamRestClient::StatusResult ParseStatus(const UniValue& response, std::string_v
         .ctam_version = RequireJSONString(response, "ctam_version", endpoint),
         .status = RequireJSONString(response, "status", endpoint),
         .context_size = RequireJSONUInt32(response, "context_size", endpoint),
+        .backing_context_size = RequireJSONUInt32(response, "backing_context_size", endpoint),
+        .required_backing_context_size = RequireJSONUInt32(response, "required_backing_context_size", endpoint),
         .trunk_key = RequireJSONUInt64(response, "trunk_key", endpoint),
         .bng_height = ParseOptionalUInt64(response, "bng_height", endpoint),
         .bng_block_hash = ParseOptionalString(response, "bng_block_hash", endpoint),
         .branch_count = RequireJSONUInt64(response, "branch_count", endpoint),
+        .rewind_depth = RequireJSONUInt64(response, "rewind_depth", endpoint),
+        .rewind_usable_depth = RequireJSONUInt64(response, "rewind_usable_depth", endpoint),
+        .rewind_oldest_height = ParseOptionalUInt64(response, "rewind_oldest_height", endpoint),
+        .rewind_oldest_block_hash = ParseOptionalString(response, "rewind_oldest_block_hash", endpoint),
+        .rewind_oldest_context_size = ParseOptionalUInt32(response, "rewind_oldest_context_size", endpoint),
+        .pending_context_resizes = RequireJSONUInt64(response, "pending_context_resizes", endpoint),
+        .persisted_height = ParseOptionalUInt64(response, "persisted_height", endpoint),
+        .persisted_block_hash = ParseOptionalString(response, "persisted_block_hash", endpoint),
+        .state_in_sync = RequireJSONBool(response, "state_in_sync", endpoint),
+    };
+}
+
+CtamRestClient::BranchInfo ParseBranchInfo(const UniValue& response, std::string_view endpoint)
+{
+    if (!response.exists("rewind")) {
+        throw std::runtime_error("CTAM " + std::string(endpoint) + " did not return rewind");
+    }
+    return {
+        .key = RequireJSONUInt64(response, "key", endpoint),
+        .name = ParseOptionalString(response, "name", endpoint),
+        .parent_key = RequireJSONUInt64(response, "parent_key", endpoint),
+        .context_size = RequireJSONUInt32(response, "context_size", endpoint),
+        .orphan = RequireJSONBool(response, "orphan", endpoint),
+        .cxor_count = RequireJSONUInt64(response, "cxor_count", endpoint),
+        .overlay_entries = RequireJSONUInt64(response, "overlay_entries", endpoint),
+        .last_ctx_seed = ParseOptionalUInt64(response, "last_ctx_seed", endpoint),
+        .rewound = !response["rewind"].isNull(),
     };
 }
 
@@ -379,6 +418,11 @@ CtamRestClient::CtaSha256Result ParseCtaSha256Result(const UniValue& response, s
 
 CtamRestError::CtamRestError(std::string message, int error)
     : std::runtime_error{std::move(message)}, m_error{error}
+{
+}
+
+CtamRestError::CtamRestError(std::string message, int http_status, std::string problem_code)
+    : std::runtime_error{std::move(message)}, m_http_status{http_status}, m_problem_code{std::move(problem_code)}
 {
 }
 
@@ -414,6 +458,19 @@ CtamRestClient::CtamRestClient(const CTAMClientOptions& options)
 }
 
 CtamRestClient::~CtamRestClient() = default;
+
+std::shared_ptr<CtamRestClient> GetSharedCtamRestClient(const CTAMClientOptions& options)
+{
+    static std::mutex clients_mutex;
+    static std::map<std::pair<std::string, int>, std::weak_ptr<CtamRestClient>> clients;
+
+    std::lock_guard lock{clients_mutex};
+    const auto key{std::make_pair(options.base_url, options.timeout_ms)};
+    if (const auto existing{clients[key].lock()}) return existing;
+    auto client{std::make_shared<CtamRestClient>(options)};
+    clients[key] = client;
+    return client;
+}
 
 CtamRestClient::Transport& CtamRestClient::EnsureTransport() const
 {
@@ -478,7 +535,19 @@ UniValue CtamRestClient::RequestOnce(int method, const std::string& target, std:
                             response.error};
     }
     if (response.status != HTTP_OK) {
-        throw std::runtime_error("CTAM REST endpoint returned HTTP " + std::to_string(response.status));
+        std::string code;
+        std::string detail;
+        try {
+            const UniValue problem{ParseJSONObject(response.body)};
+            if (problem.exists("code") && problem["code"].isStr()) code = problem["code"].get_str();
+            if (problem.exists("detail") && problem["detail"].isStr()) detail = problem["detail"].get_str();
+        } catch (...) {
+            // Framework-level errors are not guaranteed to be RFC 7807.
+        }
+        std::string message{"CTAM REST endpoint returned HTTP " + std::to_string(response.status)};
+        if (!code.empty()) message += " (" + code + ")";
+        if (!detail.empty()) message += ": " + detail;
+        throw CtamRestError{std::move(message), response.status, std::move(code)};
     }
 
     try {
@@ -505,7 +574,7 @@ UniValue CtamRestClient::RequestJSON(int method, std::string_view path, std::str
         // GETs: a state-changing POST must not be duplicated after an
         // ambiguous failure, and a timeout means the request may still be in
         // flight server-side.
-        if (method != EVHTTP_REQ_GET || !reused_connection || e.IsTimeout()) {
+        if (method != EVHTTP_REQ_GET || !reused_connection || e.IsTimeout() || e.HttpStatus() != 0) {
             throw;
         }
         LogDebug(BCLog::CTAM, "CTAM REST GET %s failed on a reused connection (%s); reconnecting for one retry\n", target, e.what());
@@ -523,9 +592,20 @@ CtamRestClient::StatusResult CtamRestClient::Status() const
     return ParseStatus(RequestJSON(EVHTTP_REQ_GET, "status"), "/status");
 }
 
-CtamRestClient::CtaSha256Result CtamRestClient::PostCtaSha256Message(std::span<const unsigned char> message, const CTAMDifficultyTriple& difficulty, bool keep_branch) const
+CtamRestClient::CtaSha256Result CtamRestClient::PostCtaSha256Message(std::span<const unsigned char> message,
+                                                                    const CTAMDifficultyTriple& difficulty,
+                                                                    bool keep_branch,
+                                                                    std::optional<uint64_t> clone_from,
+                                                                    std::optional<uint64_t> expected_trunk_height,
+                                                                    std::optional<std::string_view> expected_trunk_block_hash) const
 {
     ValidateDifficultyTriple(difficulty);
+    if (expected_trunk_height.has_value() != expected_trunk_block_hash.has_value()) {
+        throw std::runtime_error("CTAM CTA-SHA256 trunk preconditions must be provided together");
+    }
+    if (expected_trunk_block_hash && expected_trunk_block_hash->size() != 64) {
+        throw std::runtime_error("CTAM CTA-SHA256 requires a 64-character expected trunk block hash");
+    }
 
     UniValue payload(UniValue::VOBJ);
     payload.pushKV("payload_hex", HexStr(message));
@@ -533,6 +613,11 @@ CtamRestClient::CtaSha256Result CtamRestClient::PostCtaSha256Message(std::span<c
     payload.pushKV("context_size_difficulty", difficulty.major_ctam_difficulty_context_size);
     payload.pushKV("injection_rounds_difficulty", difficulty.minor_ctam_difficulty_rounds);
     payload.pushKV("keep_branch", keep_branch);
+    if (clone_from) payload.pushKV("clone_from", *clone_from);
+    if (expected_trunk_height) {
+        payload.pushKV("expect_height", *expected_trunk_height);
+        payload.pushKV("expect_block_hash", std::string{*expected_trunk_block_hash});
+    }
 
     const UniValue response = RequestJSON(EVHTTP_REQ_POST, "crypto/cta_sha256", payload.write());
     CtaSha256Result result = ParseCtaSha256Result(response, "/crypto/cta_sha256");
@@ -555,6 +640,121 @@ CtamRestClient::CtaSha256Result CtamRestClient::PostCtaSha256MessageKeepBranch(s
         throw std::runtime_error("CTAM /crypto/cta_sha256 did not keep the replay branch");
     }
     return result;
+}
+
+uint64_t CtamRestClient::CreateBranch(std::optional<uint64_t> expected_trunk_height,
+                                      std::optional<std::string_view> expected_trunk_block_hash) const
+{
+    if (expected_trunk_height.has_value() != expected_trunk_block_hash.has_value()) {
+        throw std::runtime_error("CTAM branch trunk preconditions must be provided together");
+    }
+    if (expected_trunk_block_hash && expected_trunk_block_hash->size() != 64) {
+        throw std::runtime_error("CTAM branch creation requires a 64-character expected trunk block hash");
+    }
+
+    UniValue payload(UniValue::VOBJ);
+    if (expected_trunk_height) {
+        payload.pushKV("expect_height", *expected_trunk_height);
+        payload.pushKV("expect_block_hash", std::string{*expected_trunk_block_hash});
+    }
+    const UniValue response{RequestJSON(EVHTTP_REQ_POST, "branches", payload.write())};
+    return RequireJSONUInt64(response, "new_branch_key", "/branches");
+}
+
+std::vector<CtamRestClient::BranchInfo> CtamRestClient::ListBranches() const
+{
+    const UniValue response{RequestJSON(EVHTTP_REQ_GET, "branches")};
+    if (!response.exists("branches") || !response["branches"].isArray()) {
+        throw std::runtime_error("CTAM /branches did not return an array of branches");
+    }
+    std::vector<BranchInfo> branches;
+    branches.reserve(response["branches"].size());
+    for (const UniValue& branch : response["branches"].getValues()) {
+        if (!branch.isObject()) throw std::runtime_error("CTAM /branches returned a non-object branch");
+        branches.push_back(ParseBranchInfo(branch, "/branches"));
+    }
+    return branches;
+}
+
+CtamRestClient::BranchInfo CtamRestClient::GetBranch(uint64_t branch_key) const
+{
+    if (branch_key == 0) throw std::runtime_error("CTAM branch query requires a non-zero branch key");
+    return ParseBranchInfo(RequestJSON(EVHTTP_REQ_GET, "branches/" + std::to_string(branch_key)),
+                           "/branches/{branch_key}");
+}
+
+uint64_t CtamRestClient::CloneBranch(uint64_t branch_key, std::optional<std::string_view> name) const
+{
+    if (branch_key == 0) throw std::runtime_error("CTAM branch clone requires a non-zero branch key");
+    UniValue payload(UniValue::VOBJ);
+    if (name) payload.pushKV("name", std::string{*name});
+    const UniValue response{RequestJSON(EVHTTP_REQ_POST, "branches/" + std::to_string(branch_key) + "/clone", payload.write())};
+    return RequireJSONUInt64(response, "new_branch_key", "/branches/{branch_key}/clone");
+}
+
+CtamRestClient::DeleteBranchResult CtamRestClient::DeleteBranch(uint64_t branch_key) const
+{
+    if (branch_key == 0) throw std::runtime_error("CTAM branch release requires a non-zero branch key");
+    const UniValue response{RequestJSON(EVHTTP_REQ_DELETE, "branches/" + std::to_string(branch_key))};
+    return {
+        .status = RequireJSONString(response, "status", "/branches/{branch_key}"),
+        .branch_key = RequireJSONUInt64(response, "branch_key", "/branches/{branch_key}"),
+    };
+}
+
+CtamRestClient::DeleteBranchesResult CtamRestClient::DeleteBranches() const
+{
+    const UniValue response{RequestJSON(EVHTTP_REQ_DELETE, "branches")};
+    return {
+        .status = RequireJSONString(response, "status", "/branches"),
+        .deleted = RequireJSONUInt64(response, "deleted", "/branches"),
+    };
+}
+
+CtamRestClient::RewindBranchResult CtamRestClient::RewindBranch(
+    uint64_t branch_key,
+    uint64_t tip_height, std::string_view tip_block_hash, uint32_t tip_context_size,
+    uint64_t back_to_height, std::string_view back_to_block_hash, uint32_t back_to_context_size,
+    std::optional<uint64_t> num_of_commits) const
+{
+    if (branch_key == 0) throw std::runtime_error("CTAM branch rewind requires a non-zero branch key");
+    if (tip_block_hash.size() != 64 || back_to_block_hash.size() != 64) {
+        throw std::runtime_error("CTAM branch rewind requires 64-character BNG block hashes");
+    }
+    if (tip_context_size < CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE ||
+        back_to_context_size < CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) {
+        throw std::runtime_error("CTAM branch rewind context-size assertions are below the BNG consensus minimum");
+    }
+    if (back_to_height >= tip_height) {
+        throw std::runtime_error("CTAM branch rewind target must be below the current tip height");
+    }
+    if (num_of_commits && *num_of_commits != tip_height - back_to_height) {
+        throw std::runtime_error("CTAM branch rewind num_of_commits must equal tip_height - back_to_height");
+    }
+
+    UniValue payload(UniValue::VOBJ);
+    payload.pushKV("tip_height", tip_height);
+    payload.pushKV("tip_block_hash", std::string{tip_block_hash});
+    payload.pushKV("tip_context_size", tip_context_size);
+    payload.pushKV("back_to_height", back_to_height);
+    payload.pushKV("back_to_block_hash", std::string{back_to_block_hash});
+    payload.pushKV("back_to_context_size", back_to_context_size);
+    if (num_of_commits) payload.pushKV("num_of_commits", *num_of_commits);
+
+    const UniValue response{RequestJSON(EVHTTP_REQ_POST, "branches/" + std::to_string(branch_key) + "/rewind", payload.write())};
+    return {
+        .status = RequireJSONString(response, "status", "/branches/{branch_key}/rewind"),
+        .branch_key = RequireJSONUInt64(response, "branch_key", "/branches/{branch_key}/rewind"),
+        .tip_height = RequireJSONUInt64(response, "tip_height", "/branches/{branch_key}/rewind"),
+        .tip_block_hash = RequireJSONString(response, "tip_block_hash", "/branches/{branch_key}/rewind"),
+        .back_to_height = RequireJSONUInt64(response, "back_to_height", "/branches/{branch_key}/rewind"),
+        .back_to_block_hash = RequireJSONString(response, "back_to_block_hash", "/branches/{branch_key}/rewind"),
+        .num_of_commits = RequireJSONUInt64(response, "num_of_commits", "/branches/{branch_key}/rewind"),
+        .overlay_entries = RequireJSONUInt64(response, "overlay_entries", "/branches/{branch_key}/rewind"),
+        .ctx_seed = RequireJSONUInt64(response, "ctx_seed", "/branches/{branch_key}/rewind"),
+        .context_size = RequireJSONUInt32(response, "context_size", "/branches/{branch_key}/rewind"),
+        .rewind_depth = RequireJSONUInt64(response, "rewind_depth", "/branches/{branch_key}/rewind"),
+    };
 }
 
 CtamRestClient::CommitBranchResult CtamRestClient::CommitBranch(uint64_t branch_key, uint64_t bng_height, std::string_view bng_block_hash) const
@@ -660,40 +860,109 @@ CtamRestClient::StatusResult CtamRestClient::EnsureContextSize(uint32_t context_
     return status;
 }
 
-CtamRestClient::RewindResult CtamRestClient::Rewind(uint64_t tip_height, std::string_view tip_block_hash,
-                                                    uint64_t back_to_height, std::string_view back_to_block_hash,
-                                                    std::optional<uint64_t> num_of_commits) const
+CtamRestClient::RewindBranchResult CtamRestClient::Rewind(
+    uint64_t tip_height, std::string_view tip_block_hash, uint32_t tip_context_size,
+    uint64_t back_to_height, std::string_view back_to_block_hash, uint32_t back_to_context_size,
+    std::optional<uint64_t> num_of_commits) const
 {
-    if (tip_block_hash.size() != 64 || back_to_block_hash.size() != 64) {
-        throw std::runtime_error("CTAM rewind requires 64-character BNG block hashes");
+    const uint64_t branch_key{CreateBranch(tip_height, tip_block_hash)};
+    try {
+        RewindBranchResult result{RewindBranch(branch_key,
+                                               tip_height, tip_block_hash, tip_context_size,
+                                               back_to_height, back_to_block_hash, back_to_context_size,
+                                               num_of_commits)};
+        const auto commit{CommitBranch(branch_key)};
+        if (commit.status != "committed") {
+            throw std::runtime_error("CTAM pure-pop rewind commit failed with status: " + commit.status);
+        }
+        if (!Status().state_in_sync) {
+            throw std::runtime_error("CTAM pure-pop rewind committed live state but persistence is out of sync");
+        }
+        return result;
+    } catch (...) {
+        try {
+            DeleteBranch(branch_key);
+        } catch (...) {
+            // Preserve the original failure. Reconciliation may clear a
+            // leftover verification/rewind branch.
+        }
+        throw;
     }
-    if (back_to_height >= tip_height) {
-        throw std::runtime_error("CTAM rewind target must be below the current tip height");
-    }
-    if (num_of_commits && *num_of_commits != tip_height - back_to_height) {
-        throw std::runtime_error("CTAM rewind num_of_commits must equal tip_height - back_to_height");
-    }
+}
 
+CtamRestClient::SaveStateResult CtamRestClient::AdminSaveState(bool fsync) const
+{
     UniValue payload(UniValue::VOBJ);
-    payload.pushKV("tip_height", tip_height);
-    payload.pushKV("tip_block_hash", std::string{tip_block_hash});
-    payload.pushKV("back_to_height", back_to_height);
-    payload.pushKV("back_to_block_hash", std::string{back_to_block_hash});
-    if (num_of_commits) {
-        payload.pushKV("num_of_commits", *num_of_commits);
-    }
-
-    const UniValue response = RequestJSON(EVHTTP_REQ_POST, "admin/trunk/rewind", payload.write());
+    payload.pushKV("fsync", fsync);
+    const UniValue response{RequestJSON(EVHTTP_REQ_POST, "admin/state/save", payload.write())};
     return {
-        .status = RequireJSONString(response, "status", "/admin/trunk/rewind"),
-        .old_height = RequireJSONUInt64(response, "old_height", "/admin/trunk/rewind"),
-        .old_block_hash = RequireJSONString(response, "old_block_hash", "/admin/trunk/rewind"),
-        .new_height = RequireJSONUInt64(response, "new_height", "/admin/trunk/rewind"),
-        .new_block_hash = RequireJSONString(response, "new_block_hash", "/admin/trunk/rewind"),
-        .trunk_key = RequireJSONUInt64(response, "trunk_key", "/admin/trunk/rewind"),
-        .applied_entries = RequireJSONUInt64(response, "applied_entries", "/admin/trunk/rewind"),
-        .num_of_commits = RequireJSONUInt64(response, "num_of_commits", "/admin/trunk/rewind"),
-        .remaining_rewind_depth = RequireJSONUInt64(response, "remaining_rewind_depth", "/admin/trunk/rewind"),
+        .status = RequireJSONString(response, "status", "/admin/state/save"),
+        .generation = RequireJSONUInt64(response, "generation", "/admin/state/save"),
+        .context_size = RequireJSONUInt32(response, "context_size", "/admin/state/save"),
+        .trunk_key = RequireJSONUInt64(response, "trunk_key", "/admin/state/save"),
+        .checkpoint_height = ParseOptionalUInt64(response, "checkpoint_height", "/admin/state/save"),
+        .checkpoint_block_hash = ParseOptionalString(response, "checkpoint_block_hash", "/admin/state/save"),
+        .bytes_written = RequireJSONUInt64(response, "bytes_written", "/admin/state/save"),
+        .fsync = RequireJSONBool(response, "fsync", "/admin/state/save"),
+    };
+}
+
+CtamRestClient::StateInfoResult CtamRestClient::AdminState() const
+{
+    const UniValue response{RequestJSON(EVHTTP_REQ_GET, "admin/state")};
+    return {
+        .present = RequireJSONBool(response, "present", "/admin/state"),
+        .state_path = RequireJSONString(response, "state_path", "/admin/state"),
+        .format_version = ParseOptionalUInt64(response, "format_version", "/admin/state"),
+        .generation = ParseOptionalUInt64(response, "generation", "/admin/state"),
+        .context_size = ParseOptionalUInt32(response, "context_size", "/admin/state"),
+        .trunk_key = ParseOptionalUInt64(response, "trunk_key", "/admin/state"),
+        .checkpoint_height = ParseOptionalUInt64(response, "checkpoint_height", "/admin/state"),
+        .checkpoint_block_hash = ParseOptionalString(response, "checkpoint_block_hash", "/admin/state"),
+        .branch_count = ParseOptionalUInt64(response, "branch_count", "/admin/state"),
+        .rewind_depth = ParseOptionalUInt64(response, "rewind_depth", "/admin/state"),
+        .bytes_on_disk = RequireJSONUInt64(response, "bytes_on_disk", "/admin/state"),
+        .modified_unix = ParseOptionalUInt64(response, "modified_unix", "/admin/state"),
+        .in_sync = RequireJSONBool(response, "in_sync", "/admin/state"),
+        .last_save_error = ParseOptionalString(response, "last_save_error", "/admin/state"),
+    };
+}
+
+CtamRestClient::LoadStateResult CtamRestClient::AdminLoadState(
+    std::optional<std::string_view> path,
+    std::optional<uint64_t> expected_checkpoint_height,
+    std::optional<std::string_view> expected_checkpoint_block_hash,
+    bool force) const
+{
+    if (expected_checkpoint_height.has_value() != expected_checkpoint_block_hash.has_value()) {
+        throw std::runtime_error("CTAM state-load checkpoint preconditions must be provided together");
+    }
+    if (expected_checkpoint_block_hash && expected_checkpoint_block_hash->size() != 64) {
+        throw std::runtime_error("CTAM state load requires a 64-character expected block hash");
+    }
+    UniValue payload(UniValue::VOBJ);
+    if (path) payload.pushKV("path", std::string{*path});
+    if (expected_checkpoint_height) {
+        payload.pushKV("expect_height", *expected_checkpoint_height);
+        payload.pushKV("expect_block_hash", std::string{*expected_checkpoint_block_hash});
+    }
+    payload.pushKV("force", force);
+
+    const UniValue response{RequestJSON(EVHTTP_REQ_POST, "admin/state/load", payload.write())};
+    return {
+        .status = RequireJSONString(response, "status", "/admin/state/load"),
+        .source_path = RequireJSONString(response, "source_path", "/admin/state/load"),
+        .old_context_size = RequireJSONUInt32(response, "old_context_size", "/admin/state/load"),
+        .new_context_size = RequireJSONUInt32(response, "new_context_size", "/admin/state/load"),
+        .context_size_changed = RequireJSONBool(response, "context_size_changed", "/admin/state/load"),
+        .old_height = ParseOptionalUInt64(response, "old_height", "/admin/state/load"),
+        .new_height = ParseOptionalUInt64(response, "new_height", "/admin/state/load"),
+        .old_block_hash = ParseOptionalString(response, "old_block_hash", "/admin/state/load"),
+        .new_block_hash = ParseOptionalString(response, "new_block_hash", "/admin/state/load"),
+        .trunk_key = RequireJSONUInt64(response, "trunk_key", "/admin/state/load"),
+        .branch_count = RequireJSONUInt64(response, "branch_count", "/admin/state/load"),
+        .rewind_depth = RequireJSONUInt64(response, "rewind_depth", "/admin/state/load"),
+        .generation = RequireJSONUInt64(response, "generation", "/admin/state/load"),
     };
 }
 
@@ -705,24 +974,56 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
     }
 
     uint32_t live_context_size{status.context_size};
-    for (const CtamReplayStep& step : run) {
-        if (step.difficulty.major_ctam_difficulty_context_size != live_context_size) {
-            const auto resize = AdminResizeContext(step.difficulty.major_ctam_difficulty_context_size);
+    const size_t granular_tail_start{run.size() > 16 ? run.size() - 16 : 0};
+    size_t begin{0};
+    while (begin < run.size()) {
+        const uint32_t segment_context{run[begin].difficulty.major_ctam_difficulty_context_size};
+        size_t end{begin + 1};
+        const size_t segment_limit{begin < granular_tail_start ? std::min(granular_tail_start, begin + 16) : begin + 1};
+        while (end < segment_limit &&
+               run[end].difficulty.major_ctam_difficulty_context_size == segment_context) {
+            ++end;
+        }
+
+        if (segment_context != live_context_size) {
+            const auto resize = AdminResizeContext(segment_context);
             live_context_size = resize.new_context_size;
         }
 
-        const auto branch = PostCtaSha256Message(step.work_bytes, step.difficulty, /*keep_branch=*/true);
-        if (!branch.branch_kept) {
-            throw std::runtime_error(strprintf("CTAM replay for BNG height %u did not retain a branch", step.bng_height));
-        }
+        uint64_t branch_key{0};
+        try {
+            for (size_t i{begin}; i < end; ++i) {
+                const CtamReplayStep& step{run[i]};
+                const auto branch{PostCtaSha256Message(
+                    step.work_bytes, step.difficulty, /*keep_branch=*/true,
+                    branch_key == 0 ? std::nullopt : std::optional<uint64_t>{branch_key})};
+                if (!branch.branch_kept || branch.branch_key == 0) {
+                    throw std::runtime_error(strprintf("CTAM replay for BNG height %u did not retain a branch", step.bng_height));
+                }
+                if (branch_key != 0) DeleteBranch(branch_key);
+                branch_key = branch.branch_key;
+            }
 
-        const auto commit = CommitBranch(branch.branch_key, step.bng_height, step.bng_block_hash);
-        if (commit.status != "committed") {
-            throw std::runtime_error(strprintf("CTAM commit for BNG height %u failed with status: %s", step.bng_height, commit.status));
+            const CtamReplayStep& checkpoint{run[end - 1]};
+            const auto commit{CommitBranch(branch_key, checkpoint.bng_height, checkpoint.bng_block_hash)};
+            if (commit.status != "committed") {
+                throw std::runtime_error(strprintf("CTAM commit for BNG height %u failed with status: %s",
+                                                   checkpoint.bng_height, commit.status));
+            }
+        } catch (...) {
+            if (branch_key != 0) {
+                try { DeleteBranch(branch_key); } catch (...) {}
+            }
+            throw;
         }
+        begin = end;
     }
 
-    return Status();
+    StatusResult final_status{Status()};
+    if (!final_status.state_in_sync) {
+        throw std::runtime_error("CTAM replay committed live state but persistence is out of sync");
+    }
+    return final_status;
 }
 
 CtamRestClient::StatusResult CtamRestClient::EnsureReadyForMining(const CTAMDifficultyTriple& difficulty) const

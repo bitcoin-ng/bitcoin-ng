@@ -183,22 +183,36 @@ private:
 
 std::string StatusJson(uint64_t bng_height = 0, std::string bng_block_hash = uint256::ONE.ToString(), uint32_t context_size = CTAM_CONTEXT_SIZE)
 {
-    return strprintf(R"({"ctam_version":"0.1.0","status":"running","context_size":%u,"trunk_key":0,"bng_height":%u,"bng_block_hash":"%s","branch_count":0})", context_size, bng_height, bng_block_hash);
+    return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
+                     context_size, context_size, context_size, bng_height, bng_block_hash, bng_height, bng_block_hash);
 }
 
 std::string StatusJsonWithoutBngMetadata()
 {
-    return strprintf(R"({"ctam_version":"0.1.0","status":"running","context_size":%u,"trunk_key":0,"bng_height":null,"bng_block_hash":null,"branch_count":0})", CTAM_CONTEXT_SIZE);
+    return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":null,"bng_block_hash":null,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
+                     CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE);
+}
+
+std::string StatusJsonOutOfSync()
+{
+    std::string status{StatusJsonWithoutBngMetadata()};
+    const std::string healthy{R"("state_in_sync":true)"};
+    const auto position{status.find(healthy)};
+    if (position == std::string::npos) throw std::runtime_error("mock status lacks state_in_sync");
+    status.replace(position, healthy.size(), R"("state_in_sync":false)");
+    return status;
 }
 
 std::string StatusJsonWithoutHeight()
 {
-    return strprintf(R"({"ctam_version":"0.1.0","status":"running","context_size":%u,"trunk_key":0,"bng_block_hash":"%s","branch_count":0})", CTAM_CONTEXT_SIZE, uint256::ONE.ToString());
+    return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
+                     CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, uint256::ONE.ToString());
 }
 
 std::string StatusJsonWithoutBlockHash()
 {
-    return strprintf(R"({"ctam_version":"0.1.0","status":"running","context_size":%u,"trunk_key":0,"bng_height":0,"branch_count":0})", CTAM_CONTEXT_SIZE);
+    return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":0,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"persisted_height":0,"persisted_block_hash":null,"state_in_sync":true})",
+                     CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE);
 }
 
 std::string JobJson(std::string status, bool found, uint64_t branch_key, bool branch_kept, std::string winning_nonce, uint64_t attempts)
@@ -308,6 +322,7 @@ BOOST_AUTO_TEST_CASE(solve_header_commits_winning_branch)
         {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
         {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":43,"branch_kept":false,"injection_rounds_difficulty":16,"rounds":64})"},
         {EVHTTP_REQ_POST, "/branches/42/commit", R"({"status":"committed"})"},
+        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
     }};
 
     CBlockHeader header = Header();
@@ -319,8 +334,8 @@ BOOST_AUTO_TEST_CASE(solve_header_commits_winning_branch)
     BOOST_CHECK_EQUAL(max_tries, 92U);
 
     const auto requests = server.Requests();
-    BOOST_REQUIRE_EQUAL(requests.size(), 6U);
-    BOOST_CHECK_EQUAL(CountRequestPath(requests, "/status"), 2U);
+    BOOST_REQUIRE_EQUAL(requests.size(), 7U);
+    BOOST_CHECK_EQUAL(CountRequestPath(requests, "/status"), 3U);
     BOOST_CHECK_EQUAL(CountRequestPath(requests, "/mining"), 1U);
     BOOST_CHECK_EQUAL(CountRequestPath(requests, "/mining/1"), 1U);
     BOOST_CHECK_EQUAL(CountRequestPath(requests, "/crypto/cta_sha256"), 1U);
@@ -354,6 +369,7 @@ BOOST_AUTO_TEST_CASE(solve_header_retries_same_job_after_poll_timeout)
         {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
         {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":43,"branch_kept":false,"injection_rounds_difficulty":16,"rounds":64})"},
         {EVHTTP_REQ_POST, "/branches/42/commit", R"({"status":"committed"})"},
+        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
     }};
 
     CBlockHeader header = Header();
@@ -367,10 +383,35 @@ BOOST_AUTO_TEST_CASE(solve_header_retries_same_job_after_poll_timeout)
     BOOST_CHECK_EQUAL(max_tries, 92U);
 
     const auto requests = server.Requests();
-    BOOST_REQUIRE_EQUAL(requests.size(), 7U);
+    BOOST_REQUIRE_EQUAL(requests.size(), 8U);
     BOOST_CHECK_EQUAL(CountRequestPath(requests, "/mining"), 1U);
     BOOST_CHECK_EQUAL(CountRequestPath(requests, "/mining/1"), 2U);
     BOOST_CHECK_EQUAL(CountRequestPath(requests, "/branches/42/commit"), 1U);
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
+BOOST_AUTO_TEST_CASE(solve_header_detects_persistence_lag_after_commit)
+{
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_POST, "/mining", JobJson("running", false, 42, false, "null", 0)},
+        {EVHTTP_REQ_GET, "/mining/1", JobJson("completed", true, 42, true, "7", 8)},
+        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":43,"branch_kept":false,"injection_rounds_difficulty":16,"rounds":64})"},
+        {EVHTTP_REQ_POST, "/branches/42/commit", R"({"status":"committed"})"},
+        {EVHTTP_REQ_GET, "/status", StatusJsonOutOfSync()},
+    }};
+
+    CBlockHeader header = Header();
+    uint64_t max_tries{100};
+    ArgsManager args;
+    ConfigureArgs(args, server);
+    BOOST_CHECK_THROW(
+        node::CtamMiningBackend{args}.SolveHeader(
+            m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE),
+        std::runtime_error);
+    BOOST_CHECK_EQUAL(header.nNonce, 0U);
+    BOOST_CHECK(HasRequestPath(server.Requests(), "/branches/42/commit"));
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
@@ -526,11 +567,13 @@ BOOST_AUTO_TEST_CASE(winning_job_rechecks_ctam_trunk_before_replay_and_commit)
     }
 }
 
-BOOST_AUTO_TEST_CASE(verify_header_uses_single_nonce_ctam_request_without_retaining_branch)
+BOOST_AUTO_TEST_CASE(verify_header_uses_disposable_parent_branch_and_retains_lineage)
 {
     MockCtamServer server{{
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
-        {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":9,"branch_kept":false,"injection_rounds_difficulty":16,"rounds":64})"},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
+        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":1})"},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":9,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
+        {EVHTTP_REQ_DELETE, "/branches/1", R"({"status":"deleted","branch_key":1})"},
     }};
 
     const CBlockHeader header = Header();
@@ -539,22 +582,51 @@ BOOST_AUTO_TEST_CASE(verify_header_uses_single_nonce_ctam_request_without_retain
     BOOST_CHECK(node::CtamMiningBackend{args}.VerifyHeader(header, /*expected_trunk_height=*/0, uint256::ONE));
 
     const auto requests = server.Requests();
-    BOOST_REQUIRE_EQUAL(requests.size(), 2U);
-    BOOST_CHECK_EQUAL(requests[1].path, "/crypto/cta_sha256");
-    const UniValue verify_request = ParseBody(requests[1].body);
+    BOOST_REQUIRE_EQUAL(requests.size(), 4U);
+    BOOST_CHECK_EQUAL(requests[1].path, "/branches");
+    BOOST_CHECK_EQUAL(requests[2].path, "/crypto/cta_sha256");
+    BOOST_CHECK_EQUAL(requests[3].path, "/branches/1");
+    const UniValue branch_request = ParseBody(requests[1].body);
+    BOOST_CHECK_EQUAL(branch_request["expect_height"].getInt<int>(), 0);
+    BOOST_CHECK_EQUAL(branch_request["expect_block_hash"].get_str(), uint256::ONE.ToString());
+    const UniValue verify_request = ParseBody(requests[2].body);
     BOOST_CHECK(verify_request.exists("payload_hex"));
     BOOST_CHECK(!verify_request.exists("nonce_start"));
     BOOST_CHECK(!verify_request.exists("nonce_end"));
+    BOOST_CHECK_EQUAL(verify_request["clone_from"].getInt<int>(), 1);
     BOOST_REQUIRE(verify_request["keep_branch"].isBool());
-    BOOST_CHECK(!verify_request["keep_branch"].get_bool());
+    BOOST_CHECK(verify_request["keep_branch"].get_bool());
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
+BOOST_AUTO_TEST_CASE(verify_first_header_maps_genesis_to_ctam_zero_state)
+{
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":2})"},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":10,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
+        {EVHTTP_REQ_DELETE, "/branches/2", R"({"status":"deleted","branch_key":2})"},
+    }};
+
+    const CBlockHeader header = Header();
+    ArgsManager args;
+    ConfigureArgs(args, server);
+    BOOST_CHECK(node::CtamMiningBackend{args}.VerifyHeader(
+        header, /*expected_parent_height=*/0, uint256::ONE, CTAM_CONTEXT_SIZE));
+
+    const auto requests = server.Requests();
+    BOOST_REQUIRE_EQUAL(requests.size(), 4U);
+    const UniValue branch_request = ParseBody(requests[1].body);
+    BOOST_CHECK(!branch_request.exists("expect_height"));
+    BOOST_CHECK(!branch_request.exists("expect_block_hash"));
+    const UniValue verify_request = ParseBody(requests[2].body);
+    BOOST_CHECK_EQUAL(verify_request["clone_from"].getInt<int>(), 2);
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
 BOOST_AUTO_TEST_CASE(verify_header_rejects_stale_ctam_trunk_without_hashing)
 {
     for (const auto& stale_status : {
-             StatusJson(/*bng_height=*/1),
-             StatusJson(/*bng_height=*/0, /*bng_block_hash=*/uint256::ZERO.ToString()),
              StatusJsonWithoutHeight(),
              StatusJsonWithoutBlockHash(),
          }) {

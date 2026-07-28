@@ -23,10 +23,9 @@ The test pins the isolation at four levels:
 4. branch -- a retained CTA-SHA256 verification branch shows up on exactly one
               daemon, and even there does not move the trunk.
 
-Level 4 also pins the rule that makes verification safe to run at all: the
-keep_branch=false replay CtamMiningBackend::VerifyHeader() issues from
-ContextualCheckBlockHeader() leaves trunk state untouched, and even a retained
-branch only becomes chain prefix once it is committed.
+Level 4 also pins the rule that makes verification safe to run at all:
+branch-local replay leaves trunk state untouched, and even a retained ordered
+verification lineage only becomes chain prefix once BNG commits it.
 
 Note the test does *not* assert that two daemons with different trunks digest
 the same message differently. CTA-SHA256 reads only the context cells its
@@ -70,8 +69,8 @@ PROBE_INJECTION_ROUNDS = 16
 # the probe path above crosses many set cells.
 DIVERGENCE_BLOCKS = 20
 
-# The fields of /status that describe where the trunk sits. A keep_branch=false
-# replay must not change any of them.
+# The fields of /status that describe where the trunk sits. A read-only replay
+# must not change any of them.
 TRUNK_FIELDS = ("trunk_key", "bng_height", "bng_block_hash", "branch_count")
 
 
@@ -170,8 +169,8 @@ class CtamNodeIsolationTest(BitcoinTestFramework):
             result = self.probe_cta_sha256(url, keep_branch=False)
             assert_equal(result["branch_kept"], False)
             assert_equal(len(result["digest_hex"]), 64)
-            # The replay ContextualCheckBlockHeader performs is read-only:
-            # only a committed branch is allowed to move the trunk.
+            # Header replay is branch-local: only a committed branch is
+            # allowed to move the trunk.
             assert_equal(self.trunk_of(url), before)
             digests.append(result["digest_hex"])
         # Nodes 1 and 2 still share the genesis zero state, so byte-identical
@@ -206,17 +205,52 @@ class CtamNodeIsolationTest(BitcoinTestFramework):
         for i in (1, 2):
             assert_equal(ctam_status(urls[i])["branch_count"], 0)
 
-        self.log.info("Sequential mining across nodes: every daemon follows its own node")
+        self.log.info("Initial block sync maps each fresh daemon's zero state to BNG genesis")
         self.connect_nodes(0, 1)
         self.connect_nodes(1, 2)
         self.sync_all()
+        shared_height = self.nodes[0].getblockcount()
+        assert_equal(shared_height, DIVERGENCE_BLOCKS)
+        for node, url in zip(self.nodes, urls):
+            self.wait_until(lambda node=node, url=url: (
+                ctam_status(url)["bng_height"] == node.getblockcount()
+                and ctam_status(url)["bng_block_hash"] == node.getbestblockhash()
+            ))
+
+        self.log.info("A two-node competing fork atomically pivots each daemon to the winning chain")
+        self.disconnect_nodes(0, 1)
+        self.disconnect_nodes(1, 2)
+        self.generate(self.nodes[0], 2, sync_fun=self.no_op)
+        self.generate(self.nodes[1], 3, sync_fun=self.no_op)
+        winning_tip = self.nodes[1].getbestblockhash()
+        assert self.nodes[0].getbestblockhash() != winning_tip
+
+        self.connect_nodes(0, 1)
+        self.sync_blocks(self.nodes[:2])
+        assert_equal(self.nodes[0].getbestblockhash(), winning_tip)
+        for i in (0, 1):
+            self.wait_until(lambda i=i: (
+                ctam_status(urls[i])["bng_height"] == self.nodes[i].getblockcount()
+                and ctam_status(urls[i])["bng_block_hash"] == winning_tip
+            ))
+
+        self.connect_nodes(1, 2)
+        self.sync_all()
+        for node, url in zip(self.nodes, urls):
+            self.wait_until(lambda node=node, url=url: (
+                ctam_status(url)["bng_height"] == node.getblockcount()
+                and ctam_status(url)["bng_block_hash"] == node.getbestblockhash()
+            ))
+
+        self.log.info("Sequential mining across nodes: every daemon follows its own node")
         for miner in range(self.num_nodes):
             self.generate(self.nodes[miner], 1)
             for node, url in zip(self.nodes, urls):
-                status = ctam_status(url)
-                assert_equal(status["bng_height"], node.getblockcount())
-                assert_equal(status["bng_block_hash"], node.getbestblockhash())
-        assert_equal(self.nodes[0].getblockcount(), 1 + self.num_nodes)
+                self.wait_until(lambda node=node, url=url: (
+                    ctam_status(url)["bng_height"] == node.getblockcount()
+                    and ctam_status(url)["bng_block_hash"] == node.getbestblockhash()
+                ))
+        assert_equal(self.nodes[0].getblockcount(), shared_height + 3 + self.num_nodes)
 
 
 if __name__ == "__main__":

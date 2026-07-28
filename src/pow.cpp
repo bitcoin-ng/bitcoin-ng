@@ -126,9 +126,7 @@ uint16_t GetNextCtamMajor(const CBlockIndex* pindexPrev, const Consensus::Params
     // Context size is a base-2 exponent. Quantize the clamped timespan ratio
     // into whole exponent steps without floating-point consensus arithmetic.
     int delta{0};
-    if (actual_timespan <= params.nPowTargetTimespan / 4) delta = 2;
-    else if (actual_timespan <= params.nPowTargetTimespan / 2) delta = 1;
-    else if (actual_timespan >= params.nPowTargetTimespan * 4) delta = -2;
+    if (actual_timespan <= params.nPowTargetTimespan / 2) delta = 1;
     else if (actual_timespan >= params.nPowTargetTimespan * 2) delta = -1;
 
     const int adjusted{std::clamp<int>(static_cast<int>(previous) + delta,

@@ -120,14 +120,39 @@ BOOST_AUTO_TEST_CASE(ctam_major_retarget_clamp_and_floor)
 
     auto fast{MakeRetargetChain(consensus, consensus.nPowTargetSpacing / 8, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
     consensus.dual_pow_epoch = fast.back().GetMedianTimePast() - consensus.dual_pow_week_seconds;
-    BOOST_CHECK_EQUAL(GetNextCtamMajor(&fast.back(), consensus), BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 2);
+    BOOST_CHECK_EQUAL(GetNextCtamMajor(&fast.back(), consensus), BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 1);
 
     auto slow{MakeRetargetChain(consensus, consensus.nPowTargetSpacing * 8, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 2)};
     consensus.dual_pow_epoch = slow.back().GetMedianTimePast() - consensus.dual_pow_week_seconds;
-    BOOST_CHECK_EQUAL(GetNextCtamMajor(&slow.back(), consensus), BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
+    BOOST_CHECK_EQUAL(GetNextCtamMajor(&slow.back(), consensus), BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 1);
 
     for (auto& block : slow) block.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT;
     BOOST_CHECK_EQUAL(GetNextCtamMajor(&slow.back(), consensus), BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
+}
+
+BOOST_AUTO_TEST_CASE(ctam_major_retarget_dead_zone_boundaries)
+{
+    auto consensus{CreateChainParams(*m_node.args, ChainType::REGTEST)->GetConsensus()};
+    consensus.fPowNoRetargeting = false;
+
+    const auto adjusted_for = [&](int64_t actual_timespan, uint16_t previous) {
+        auto blocks{MakeRetargetChain(consensus, /*spacing=*/1, previous)};
+        const int64_t denominator{static_cast<int64_t>(blocks.size() - 1)};
+        for (size_t i{0}; i < blocks.size(); ++i) {
+            blocks[i].nTime = actual_timespan * static_cast<int64_t>(i) / denominator;
+        }
+        consensus.dual_pow_epoch = blocks.back().GetMedianTimePast() - consensus.dual_pow_week_seconds;
+        return GetNextCtamMajor(&blocks.back(), consensus);
+    };
+
+    const int64_t target{consensus.nPowTargetTimespan};
+    constexpr uint16_t previous{BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 2};
+    BOOST_CHECK_EQUAL(adjusted_for(target / 4, previous), previous + 1); // outer clamp is still only +1
+    BOOST_CHECK_EQUAL(adjusted_for(target / 2, previous), previous + 1);
+    BOOST_CHECK_EQUAL(adjusted_for(target / 2 + 1, previous), previous);
+    BOOST_CHECK_EQUAL(adjusted_for(target * 2 - 1, previous), previous);
+    BOOST_CHECK_EQUAL(adjusted_for(target * 2, previous), previous - 1);
+    BOOST_CHECK_EQUAL(adjusted_for(target * 4, previous), previous - 1); // outer clamp is still only -1
 }
 
 BOOST_AUTO_TEST_CASE(dual_pow_carries_inactive_difficulty)
@@ -143,6 +168,19 @@ BOOST_AUTO_TEST_CASE(dual_pow_carries_inactive_difficulty)
     CBlockHeader candidate;
     candidate.nTime = parent->nTime + consensus.nPowTargetSpacing;
     BOOST_CHECK_EQUAL(GetNextWorkRequired(parent, &candidate, consensus), parent->nBits);
+}
+
+BOOST_AUTO_TEST_CASE(chainwork_ignores_ctam_memory_difficulty)
+{
+    CBlockIndex low_memory;
+    low_memory.nBits = 0x207fffff;
+    low_memory.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT;
+
+    CBlockIndex high_memory;
+    high_memory.nBits = low_memory.nBits;
+    high_memory.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 8;
+
+    BOOST_CHECK_EQUAL(GetBlockProof(low_memory), GetBlockProof(high_memory));
 }
 
 BOOST_AUTO_TEST_CASE(CheckProofOfWork_test_negative_target)

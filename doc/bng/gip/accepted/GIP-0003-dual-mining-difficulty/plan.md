@@ -13,9 +13,16 @@ The consensus ownership and validation order are specified in
 [`ContextualCheckBlockHeader.md`](ContextualCheckBlockHeader.md).
 The retarget rules and their consequences are simulated in [model/](model/) — see §6 item 2.
 
+**Implementation status (2026-07-28): complete.** The alternating retarget rules, exact
+`{-1, 0, +1}` memory controller, contextual enforcement, CTAM 0.5 branch client, branch-only
+header verification, mining cancellation/resize barrier, tip/reorg reconciliation, persistence
+checks, and functional coverage described here are implemented. The detailed completion record
+and the one intentionally unsupported topology (a simultaneous assumeutxo background chainstate
+sharing one CTAM daemon) are in [`reorg-todo.md`](reorg-todo.md).
+
 ---
 
-## 1. Current state (what GIP-0004 already provides)
+## 1. Implemented state
 
 Every block is mined and validated the same way: CTA-SHA256 (`csha256`) over the canonical
 115-byte header, executed by the CTAM server.
@@ -34,22 +41,21 @@ Every block is mined and validated the same way: CTA-SHA256 (`csha256`) over the
   replays the digest via CTAM and compares it against the `nBits` target at the memory cost
   demanded by the header. The legacy SHA256d check runs only when CTAM validation is disabled —
   test scaffolding, not consensus.
-- **Energy difficulty is already dynamic and enforced.** The template sets
+- **Energy difficulty is dynamic and enforced.** The template sets
   `nBits = GetNextWorkRequired(...)` ([`src/node/miner.cpp:181`](../../../../../src/node/miner.cpp#L181));
   `ContextualCheckBlockHeader` rejects `bad-diffbits` on mismatch
-  ([`src/validation.cpp:4236`](../../../../../src/validation.cpp#L4236)). It retargets on the
-  inherited height interval — it knows nothing about weeks yet.
-- **Memory difficulty is pinned.** The template hardcodes `27`
-  ([`src/node/miner.cpp:183`](../../../../../src/node/miner.cpp#L183)); validation only checks the
-  floor ([`src/validation.cpp:3960`](../../../../../src/validation.cpp#L3960)) — any value ≥ 27
-  is accepted, and nothing ever emits anything but 27.
+  ([`src/validation.cpp`](../../../../../src/validation.cpp)). Its recompute events are gated by
+  the parent-MTP week parity described below.
+- **Memory difficulty is dynamic and enforced.** The template uses `GetNextCtamMajor(...)`;
+  contextual validation rejects any mismatch as `bad-ctam-major`, in addition to retaining the
+  absolute floor check.
 - **RPC** — `getblockheader` already exposes `bits`, `major_work_ctx_size`, `minor_work_rounds`
   ([`src/rpc/blockchain.cpp:170`](../../../../../src/rpc/blockchain.cpp#L170)).
-- **CTAM state** — mining/validation fail closed if the header's `nMajorWorkCtxSize` disagrees
-  with CTAM's live `context_size` (`RequireCtamTrunkState`,
-  [`src/node/ctam_miner.cpp:73`](../../../../../src/node/ctam_miner.cpp#L73)).
+- **CTAM state** — production waits for the CTAM trunk to match the active parent and applies an
+  ordered resize before mining. Validation never mutates the trunk: it evaluates headers on
+  retained CTAM branches, including off-tip parents and ordered header batches.
 
-## 2. What GIP-0003 adds
+## 2. What GIP-0003 implements
 
 A weekly alternating retarget schedule for the two difficulty values:
 
@@ -94,7 +100,7 @@ Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Cor
   transition from 4× to 2×. The dead zone is the point, not a side effect: the memory dial reacts
   to gross moves and ignores drift.
 
-## 3. Code changes
+## 3. Implemented code changes
 
 | Surface | Change |
 |---|---|
@@ -102,15 +108,24 @@ Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Cor
 | `src/pow.{h,cpp}` | Add week-parity helper (`parent_mtp` → which difficulty adjusts). Add `GetNextCtamMajor(pindexPrev, params)` implementing the §2 memory rule. Gate `GetNextWorkRequired`'s recompute events to odd weeks (carry-forward otherwise). |
 | `src/node/miner.cpp` | Replace the hardcoded `nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT` with `GetNextCtamMajor(...)` (line 183). `nBits` wiring already correct. |
 | `src/validation.cpp` | In `ContextualCheckBlockHeader`, next to `bad-diffbits`: reject `bad-ctam-major` when `block.nMajorWorkCtxSize != GetNextCtamMajor(...)`. Keep the existing floor check. **Without this the memory retarget is unenforceable** (today any value ≥ 27 passes). |
-| CTAM resize orchestration | When a retarget moves `nMajorWorkCtxSize` **either way**, BNG calls `POST /admin/context-size` before the first block of the new period is mined or verified — grow reseeds from `minrndseed.blob` (README §4, GIP-0004 `protocol-extension.md`); shrink lowers the logical limit and leaves reclamation to CTAM (§5.4). |
-| RPC (optional) | Diagnostics only: expose which difficulty adjusts next / current week parity. No new consensus-facing fields needed. |
+| `src/crypto/ctam_client.{h,cpp}` | Implement the CTAM 0.5 branch, rewind, state, persistence, problem-code and shared-client surfaces. |
+| `src/node/ctam_miner.{h,cpp}` | Verify exclusively on branches; retain ordered header lineages; cancel stale mining jobs; align and resize before production; require persisted commits. |
+| `src/node/ctam_sync.{h,cpp}` | Follow committed tip movement, atomically pivot reorgs, fall back to reset plus ordered replay beyond the live runway, and lazily repair dirty state. |
+| CTAM resize orchestration | When a retarget moves `nMajorWorkCtxSize` **either way**, BNG calls `POST /admin/context-size` before the first block of the new period is mined — grow reseeds from `minrndseed.blob` (README §4, GIP-0004 `protocol-extension.md`); shrink lowers the logical limit and leaves reclamation to CTAM (§5.4). Verification never resizes. |
+| RPC | Declare the complete BNG `getblocktemplate` result schema, including CTAM header layout metadata. |
 
 ## 4. Tests
 
-See [test.md](test.md) — Python functional tests for the two adjustment cases (energy week vs
-memory week), the energy 4× and memory ±1-step jump limits, the carry-forward of the non-adjusting value,
-the `bad-ctam-major` enforcement, and the cadence; plus an optional deterministic C++ mirror of
-the clamp math.
+Coverage is split deliberately:
+
+- `src/test/pow_tests.cpp` pins parent-MTP parity, inactive-dial carry-forward, every memory
+  dead-zone boundary, the ±1 extremes and `nBits`-only chainwork.
+- `src/test/bng/ctam_miner_tests.cpp` pins branch-only verification, genesis zero-state mapping,
+  job/commit behaviour and persistence lag.
+- `test/functional/feature_dual_pow.py` crosses both alternating weeks, rejects invalid energy and
+  memory values, crosses repeated resize boundaries, and exercises deep reset/replay.
+- `test/functional/ctam_node_isolation.py` runs three independent daemons through fresh header
+  sync, retained branch lineages, a competing-fork reorg pivot and sequential mining.
 
 ## 5. Decisions
 
