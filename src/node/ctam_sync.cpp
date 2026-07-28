@@ -317,14 +317,22 @@ void CtamNodeSync::CommitReorgPivot(const std::vector<const CBlockIndex*>& disco
             static_cast<uint64_t>(old_tip->nHeight), old_tip->GetBlockHash().ToString(), old_tip->nMajorWorkCtxSize,
             static_cast<uint64_t>(fork->nHeight), fork->GetBlockHash().ToString(), fork->nMajorWorkCtxSize,
             distance)};
-        if (rewound.context_size != fork->nMajorWorkCtxSize) {
-            throw std::runtime_error("CTAM reorg pivot returned the wrong fork-point context size");
+        if (rewound.status != "rewound" ||
+            rewound.branch_key != rewind_branch ||
+            rewound.tip_height != static_cast<uint64_t>(old_tip->nHeight) ||
+            rewound.tip_block_hash != old_tip->GetBlockHash().ToString() ||
+            rewound.back_to_height != static_cast<uint64_t>(fork->nHeight) ||
+            rewound.back_to_block_hash != fork->GetBlockHash().ToString() ||
+            rewound.num_of_commits != distance ||
+            rewound.context_size != fork->nMajorWorkCtxSize) {
+            throw std::runtime_error("CTAM reorg pivot returned metadata for the wrong fork-point state");
         }
 
         const CBlockHeader header{first_connected->GetBlockHeader()};
         const auto work{BuildCtamHeaderMiningWork(header)};
         const auto replacement{m_client->PostCtaSha256Message(
-            work.work_bytes, BuildCtamDifficulty(header), /*keep_branch=*/true, rewind_branch)};
+            work.work_bytes, BuildCtamDifficulty(header), /*keep_branch=*/true, rewind_branch,
+            *status.bng_height, *status.bng_block_hash)};
         if (!replacement.branch_kept || replacement.branch_key == 0) {
             throw std::runtime_error("CTAM reorg pivot did not retain the replacement branch");
         }
@@ -386,6 +394,15 @@ void CtamNodeSync::RepairActiveTip() noexcept
     } catch (const std::exception& e) {
         LogError("CTAM active-tip repair failed: %s\n", e.what());
         m_dirty = true;
+    }
+}
+
+void CtamNodeSync::EnsureProducerReady()
+{
+    AssertLockNotHeld(::cs_main);
+    RepairActiveTip();
+    if (m_dirty) {
+        throw std::runtime_error("CTAM producer barrier could not align the trunk to the active BNG tip");
     }
 }
 

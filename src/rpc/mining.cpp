@@ -24,6 +24,7 @@
 #include <net.h>
 #include <node/context.h>
 #include <node/ctam_miner.h>
+#include <node/ctam_sync.h>
 #include <node/miner.h>
 #include <node/warnings.h>
 #include <policy/ephemeral_policy.h>
@@ -170,10 +171,25 @@ static bool GenerateBlock(ChainstateManager& chainman, CtamMiningBackend& backen
     return true;
 }
 
-static UniValue generateBlocks(ChainstateManager& chainman, Mining& miner, CtamMiningBackend& backend, const CScript& coinbase_output_script, int nGenerate, uint64_t nMaxTries)
+static void EnsureCtamProducerReady(NodeContext& node)
+{
+    AssertLockNotHeld(cs_main);
+    try {
+        // CTAM tip movement is applied on the validation-interface worker.
+        // Drain every transition queued before this producer request, then
+        // reconcile once more to close dirty and unsubmitted-winner gaps.
+        Assert(node.validation_signals)->SyncWithValidationInterfaceQueue();
+        Assert(node.ctam_sync)->EnsureProducerReady();
+    } catch (const std::exception& e) {
+        throw JSONRPCError(RPC_INTERNAL_ERROR, strprintf("CTAM producer barrier failed: %s", e.what()));
+    }
+}
+
+static UniValue generateBlocks(NodeContext& node, ChainstateManager& chainman, Mining& miner, CtamMiningBackend& backend, const CScript& coinbase_output_script, int nGenerate, uint64_t nMaxTries)
 {
     UniValue blockHashes(UniValue::VARR);
     while (nGenerate > 0 && !chainman.m_interrupt) {
+        EnsureCtamProducerReady(node);
         std::unique_ptr<BlockTemplate> block_template(miner.createNewBlock({ .coinbase_output_script = coinbase_output_script }));
         CHECK_NONFATAL(block_template);
 
@@ -258,7 +274,7 @@ static RPCHelpMan generatetodescriptor()
     Mining& miner = EnsureMining(node);
     ChainstateManager& chainman = EnsureChainman(node);
 
-    return generateBlocks(chainman, miner, *Assert(node.ctam_mining), coinbase_output_script, num_blocks, max_tries);
+    return generateBlocks(node, chainman, miner, *Assert(node.ctam_mining), coinbase_output_script, num_blocks, max_tries);
 },
     };
 }
@@ -306,7 +322,7 @@ static RPCHelpMan generatetoaddress()
 
     CScript coinbase_output_script = GetScriptForDestination(destination);
 
-    return generateBlocks(chainman, miner, *Assert(node.ctam_mining), coinbase_output_script, num_blocks, max_tries);
+    return generateBlocks(node, chainman, miner, *Assert(node.ctam_mining), coinbase_output_script, num_blocks, max_tries);
 },
     };
 }
@@ -382,6 +398,7 @@ static RPCHelpMan generateblock()
     CBlock block;
 
     ChainstateManager& chainman = EnsureChainman(node);
+    EnsureCtamProducerReady(node);
     {
         LOCK(chainman.GetMutex());
         {
@@ -868,6 +885,12 @@ static RPCHelpMan getblocktemplate()
     if (setClientRules.count("segwit") != 1) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "getblocktemplate must be called with the segwit rule set (call with {\"rules\": [\"segwit\"]})");
     }
+
+    {
+        REVERSE_LOCK(cs_main_lock, cs_main);
+        EnsureCtamProducerReady(node);
+    }
+    tip = CHECK_NONFATAL(miner.getTip()).value().hash;
 
     // Update block
     static CBlockIndex* pindexPrev;

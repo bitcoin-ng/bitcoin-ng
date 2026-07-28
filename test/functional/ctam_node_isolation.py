@@ -12,7 +12,7 @@ accepted or rejected depending on which node last mined. Several whole
 classes of functional-test failure would be explained by such a leak, so the
 isolation is worth asserting directly instead of inferring it.
 
-The test pins the isolation at four levels:
+The test pins the isolation and producer repair at five levels:
 
 1. config  -- each node's bitcoin.conf names a different -ctamresturl;
 2. process -- each of those URLs is served by a distinct live process with its
@@ -21,7 +21,9 @@ The test pins the isolation at four levels:
               even though every daemon is running the same software on the
               same host;
 4. branch -- a retained CTA-SHA256 verification branch shows up on exactly one
-              daemon, and even there does not move the trunk.
+              daemon, and even there does not move the trunk;
+5. repair  -- an unsubmitted mined winner is removed by the producer barrier
+              before the next template is returned.
 
 Level 4 also pins the rule that makes verification safe to run at all:
 branch-local replay leaves trunk state untouched, and even a retained ordered
@@ -216,6 +218,26 @@ class CtamNodeIsolationTest(BitcoinTestFramework):
                 ctam_status(url)["bng_height"] == node.getblockcount()
                 and ctam_status(url)["bng_block_hash"] == node.getbestblockhash()
             ))
+
+        self.log.info("The producer barrier repairs an unsubmitted mined winner before templating")
+        active_tip = self.nodes[0].getbestblockhash()
+        active_height = self.nodes[0].getblockcount()
+        unsubmitted = self.generateblock(
+            self.nodes[0],
+            output="raw(55)",
+            transactions=[],
+            submit=False,
+            sync_fun=self.no_op,
+        )
+        assert_equal(self.nodes[0].getbestblockhash(), active_tip)
+        assert_equal(self.nodes[0].getblockcount(), active_height)
+        assert_equal(ctam_status(urls[0])["bng_height"], active_height + 1)
+        assert_equal(ctam_status(urls[0])["bng_block_hash"], unsubmitted["hash"])
+
+        template = self.nodes[0].getblocktemplate({"rules": ["segwit"]})
+        assert_equal(template["previousblockhash"], active_tip)
+        assert_equal(ctam_status(urls[0])["bng_height"], active_height)
+        assert_equal(ctam_status(urls[0])["bng_block_hash"], active_tip)
 
         self.log.info("A two-node competing fork atomically pivots each daemon to the winning chain")
         self.disconnect_nodes(0, 1)

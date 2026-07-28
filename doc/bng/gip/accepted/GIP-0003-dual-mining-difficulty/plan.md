@@ -115,7 +115,7 @@ Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Cor
 | `src/node/ctam_miner.{h,cpp}` | Verify exclusively on branches; retain ordered header lineages; send paired trunk-generation preconditions; rebuild once after a typed tip mismatch; cancel stale mining jobs; align and resize before production; require persisted commits. |
 | `src/node/ctam_sync.{h,cpp}` | Reuse the node-owned client; follow committed tip movement, atomically pivot reorgs, fall back to reset plus ordered replay beyond the live runway, and lazily repair dirty state. |
 | CTAM resize orchestration | When a retarget moves `nMajorWorkCtxSize` **either way**, BNG calls `POST /admin/context-size` before the first block of the new period is mined — grow reseeds from `minrndseed.blob` (README §4, GIP-0004 `protocol-extension.md`); shrink lowers the logical limit and leaves reclamation to CTAM (§5.4). Verification never resizes. |
-| RPC | Declare the complete BNG `getblocktemplate` result schema, including CTAM header layout metadata. |
+| RPC | Declare the complete BNG `getblocktemplate` result schema, including CTAM header layout metadata; drain queued tip movement and reconcile CTAM before `getblocktemplate` / `generate*` build a template. |
 
 ## 4. Tests
 
@@ -131,7 +131,8 @@ Coverage is split deliberately:
 - `test/functional/feature_dual_pow.py` crosses both alternating weeks, rejects invalid energy and
   memory values, crosses repeated resize boundaries, and exercises deep reset/replay.
 - `test/functional/ctam_node_isolation.py` runs three independent daemons through fresh header
-  sync, retained branch lineages, a competing-fork reorg pivot and sequential mining.
+  sync, retained branch lineages, producer-barrier repair of an unsubmitted mined winner, a
+  competing-fork replacement pivot and sequential mining.
 
 ## 5. Decisions
 

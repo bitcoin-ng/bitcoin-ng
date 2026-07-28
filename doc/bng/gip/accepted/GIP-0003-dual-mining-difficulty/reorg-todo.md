@@ -255,84 +255,67 @@ and stable problem-code propagation.
     rewind response validation, a two-header retained lineage, explicit base release, and the
     absence of every forbidden validation mutation.
 
-## Phase D — tip movement and reorg (the ActivateBestChain path)
+## Phase D — tip movement and reorg (the ActivateBestChain path) — complete
 
 The Core sequence is `ActivateBestChain()` → `FindMostWorkChain()` → `ActivateBestChainStep()` →
 `DisconnectTip()` × N, `ConnectTip()` × M, `MaybeUpdateMempoolForReorg()`
 ([`validation.cpp:3443`, `:3244`, `:3321`, `:3029`, `:3140`, `:325`](../../../../../src/validation.cpp)).
-CTAM must mirror the selected chain transition. The existing staged model pure-pops back to the
-fork point, then connects forward oldest-first with one checkpointed commit per block. Item 14
-decides whether CTAM 0.5.0's replacement commit is used for any part of that transition.
+CTAM mirrors the selected transition off-lock on the validation-interface worker. A reorg uses one
+CTAM 0.5 replacement commit for the disconnected suffix plus first adopted block, then connects
+the rest oldest-first with one checkpointed commit per block.
 
-12. **Capture the transition shape; keep the application asynchronous (D3).** Today's
-    `BlockConnected` / `BlockDisconnected` callbacks run on the validation-interface background
-    thread, *after* the tip has already moved under `cs_main`. That is what makes a blocking REST
-    call legal there — but it means the trunk **lags the tip by an unbounded interval**, nothing
-    waits for it, and the callbacks arrive as a flat event stream with the reorg's shape already
-    discarded. Record the shape (fork point, disconnect list, connect list) into a BNG-owned ordered
-    queue where it is known, drain it off-lock. No I/O under the lock; full shape available to the
-    applier and to item 14. See `W6` in [`trunk-write-discipline.md`](trunk-write-discipline.md).
+12. **Capture the transition shape; keep the application asynchronous (D3) — done.** The
+    validation-interface worker remains the sole steady-state writer, so no CTAM I/O runs under
+    `cs_main`. Instead of adding a second explicit queue, the first queued disconnect callback
+    compares CTAM's old checkpoint with BNG's already-settled active tip, derives the fork,
+    disconnected suffix and first adopted block, and repairs the whole transition. Later queued
+    callbacks are ancestry-checked idempotent no-ops. This is the accepted equivalent of the
+    originally proposed capture queue.
 
-13. **Close the lag window before anything that requires trunk == tip.** `SolveHeader` asserts
-    `RequireCtamTrunkState(tip)` and throws when the trunk has not caught up
-    ([`ctam_miner.cpp:170-172`](../../../../../src/node/ctam_miner.cpp)), so a template built after
-    a reorg but before the VI queue drains fails that precondition. Add an explicit barrier — drain
-    the queue, or reconcile on demand — at template build and at `getblocktemplate` / `generate*`.
+13. **Close the lag window before anything that requires trunk == tip — done.** Every
+    `generate*` block and `getblocktemplate` template build first drains validation-interface
+    callbacks, then runs the blocking `EnsureProducerReady()` reconcile off `cs_main`. Failure is
+    surfaced as an RPC internal error. `SolveHeader` retains its own alignment check as the final
+    race-closing preflight before a mining job starts.
 
-14. **Reorg transition shape — use CTAM 0.5.0's replacement commit. Decided 2026-07-28.**
-    `ActivateBestChainStep` disconnects to the fork point and then connects forward, but it can
-    return early and be re-entered ([`:3321`–`:3397`](../../../../../src/validation.cpp)), so CTAM
-    sees the sequence in slices. The staged shape — pure-pop to the common ancestor, then commit
-    forward one block at a time — leaves the trunk parked on the fork point between two
-    independent calls, which is the state a partially-applied reorg gets stuck in.
-
-    A mutated rewind branch supplied with `bng_height` + `bng_block_hash` collapses that pair into
-    one atomic operation. Use it, with this operand discipline:
+14. **Use CTAM 0.5.0's replacement commit for the reorg pivot — done.** One retained branch is
+    cloned from the observed trunk, rewound across the disconnected suffix, replayed with the
+    first adopted block, and committed with replacement height/hash metadata. Every echoed rewind
+    identity field is checked and replay carries paired observed-trunk preconditions. Later
+    adopted blocks remain ordinary one-block commits:
 
     > **One replacement commit consumes the disconnect run plus the first adopted block. Every
     > subsequent adopted block is an ordinary one-block commit.**
 
-    That keeps item 15's invariant intact above the fork — one operand per block, so a later
-    single-block disconnect is still a single-operand rewind — while making the actual pivot
-    atomic. Do **not** collapse an N-block suffix into one operand; the atomicity worth having is
-    at the fork point, not across the whole adopted run. Each re-entered slice that begins with a
-    disconnect starts a new replacement commit.
+    Genesis, exhausted runway and a context-size-changing pivot use the general reconciler. Any
+    partial failure marks the trunk dirty, leaves BNG authoritative, and is repaired from the
+    active tip rather than compounded.
 
-    Missing metadata on a dirty rewind branch is `409 reorg-metadata-required` — a caller bug, not
-    a fallback path. Confirm a partially-applied reorg leaves the trunk on a real block of some
-    chain and the next slice repairs rather than compounds.
+15. **`DisconnectTip`: exactly one rewind operand per disconnected block — done.** Ordinary
+    disconnects assert both historical context sizes and rewind one commit. Height 1 uses a
+    durable reset because CTAM height zero is the null-metadata state. Reorg pivots preserve this
+    operand discipline above the fork.
 
-15. **`DisconnectTip`: exactly one rewind operand per disconnected block.** Depends on item 1.
-    Height 1 is a reset, not a rewind — the height-zero boundary is the daemon's null-metadata state
-    ([`ctam_sync.cpp:200`](../../../../../src/node/ctam_sync.cpp) already encodes this). Send the
-    disconnected tip and parent context sizes, and pure-pop an untouched branch without commit
-    metadata.
+16. **`InvalidateBlock` / `reconsiderblock` deep operational rewind — done.**
+    `EnsureCtamAlignedTo()` compares the required distance with `rewind_usable_depth`; an
+    unavailable common checkpoint goes directly to durable reset plus oldest-first segmented
+    replay. Functional coverage invalidates past the retained runway and then reconsiders across
+    resize boundaries.
 
-16. **`InvalidateBlock` / `reconsiderblock` (deep operational rewind).**
-    [`validation.cpp:3643`](../../../../../src/validation.cpp) disconnects to an arbitrary depth in
-    a loop — routinely past the 16-operand runway. This path must detect the overrun and go straight
-    to reset + replay rather than issuing N failing rewinds. Blocks reorg test 2.
+17. **Repair failed commit-on-connect while the node remains live — done.** Every asynchronous
+    mutation failure sets `m_dirty`; `UpdatedBlockTip` and the producer barrier lazily reconcile
+    to the active tip. The original typed `CtamRestError` diagnostic is logged before repair, and
+    an unavailable daemon makes the producer RPC fail loudly.
 
-17. **Define the repair trigger for a failed commit-on-connect.** `CommitConnectedBlock` catches and
-    logs, deliberately never failing block connection
-    ([`ctam_sync.cpp:175-183`](../../../../../src/node/ctam_sync.cpp)). Correct — CTAM is derived
-    state — but the trunk is then silently behind until the *next restart* runs `EnsureAlignedTo`.
-    Add a dirty flag plus lazy reconcile so a running node repairs itself. Preserve CTAM problem
-    codes in the diagnostic so `tip-mismatch`, persistence lag, and invalid client input do not
-    collapse into the same repair reason — D4's line applies here too: repair what is genuinely
-    recoverable, and let a dead or unreachable daemon be loud rather than silently retried.
+18. **Repair a mined winner that never becomes active — done.** `BlockChecked` repairs rejected
+    bodies. The producer barrier also covers an otherwise invisible unsubmitted winner: the
+    functional test mines with `generateblock submit=false`, proves CTAM is one block ahead, then
+    proves `getblocktemplate` restores the active BNG checkpoint before returning.
 
-18. **Repair the trunk when a mined winner is later rejected.** Mining commits the winner before
-    full body validation ([`ctam_miner.cpp:260`](../../../../../src/node/ctam_miner.cpp)), so a body
-    rejection leaves the trunk one block ahead of a block that never connects — and no
-    `BlockDisconnected` fires for a block that was never connected. Item 17's reconcile is the
-    natural home; make it an explicit test case.
-
-19. **Mempool: state the non-interaction, and the ordering.** CTAM holds no transaction state, so
-    `MaybeUpdateMempoolForReorg` needs no CTAM call. But the mempool is repaired *synchronously
-    under `cs_main`* while the trunk is repaired *asynchronously*, so a template built from a
-    repaired mempool can meet an unrepaired trunk. That is item 13, and it is the only real
-    coupling — write it down so it is not rediscovered as a bug.
+19. **Mempool non-interaction and ordering — done.** CTAM contains no transaction state, so
+    `MaybeUpdateMempoolForReorg` makes no CTAM call. Its synchronous repair may finish before the
+    asynchronous trunk writer; the producer barrier is the sole coupling and guarantees a
+    template never intentionally crosses that gap.
 
 ## Phase E — epoch boundaries and context resize (OUC-005)
 
