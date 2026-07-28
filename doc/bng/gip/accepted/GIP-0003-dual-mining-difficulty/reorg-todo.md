@@ -219,30 +219,25 @@ Focused mock-daemon tests in `src/test/bng/ctam_miner_tests.cpp` pin the full ro
 wire payloads, mixed-size rewind, persistence/reset/resize DTOs, full-width unsigned identifiers,
 and stable problem-code propagation.
 
-## Phase B — one client per node, and a lock discipline that survives it
+## Phase B — one client per node, and a lock discipline that survives it — complete
 
-7. **Stop constructing a fresh `CtamRestClient` per header validation.**
-   [`validation.cpp:113`](../../../../../src/validation.cpp) builds a whole
-   `node::CtamMiningBackend{gArgs}` — and therefore a new REST connection — for *every*
-   `CheckCtamProofOfWork` call. Route validation through the node-scoped client that
-   [`context.h:93`](../../../../../src/node/context.h) already holds.
+7. **One backend/client per node — done.** `NodeContext` owns a single
+   `CtamMiningBackend`, attaches it to each `ChainstateManager`, and passes the same client to
+   startup/tip synchronization and RPC mining. Header validation retrieves that backend from its
+   chainstate manager; it no longer constructs a REST client for every header.
 
-8. **Revisit the `VerifyHeader` lock exemption once 7 lands.** It deliberately does not take
-   `GetCtamTrunkMutex()` ([`ctam_miner.cpp:286-293`](../../../../../src/node/ctam_miner.cpp)):
-   it runs under `cs_main`, and the reconciler takes the mutex and then briefly takes `cs_main` —
-   the opposite nesting. Today's cost is a spurious fail-closed rejection when a commit lands
-   mid-verify. Send CTAM 0.5.0's paired `expect_height` / `expect_block_hash` on trunk-derived
-   work so the race is at least a typed `409 tip-mismatch`, then either invert the reconciler's
-   nesting or make the retry/rebuild path explicit and tested. Per D4, send the preconditions
-   always, not selectively. Note that item 10 shrinks this item's scope considerably: once
-   verification runs on a branch instead of trunk-derived work, most of what races here has no
-   trunk dependency left to race against.
+8. **Race-safe verification without lock inversion — done.** Validation keeps the deliberate
+   `cs_main` → verification-generation-mutex ordering and never takes `GetCtamTrunkMutex()`.
+   Every trunk-derived branch/hash request sends the observed paired `expect_height` /
+   `expect_block_hash`. A typed `409 tip-mismatch` invalidates retained lineages and causes one
+   explicit rebuild from fresh status; a second mismatch is returned as `TRUNK_MOVED`. Focused
+   tests pin both recovery and the bounded retry.
 
-9. **Give `CheckCtamProofOfWork` a failure taxonomy.** It collapses every exception into
-   `LogWarning` + `return false`, so a daemon timeout, a `422` size mismatch and a genuinely bad
-   digest are indistinguishable — and all three reject the block. Parse the RFC 7807 `code`
-   field and separate "this header is invalid", "our selected branch/size is wrong", "the trunk
-   moved", and "we could not evaluate it".
+9. **Typed validation failures — done.** `VerifyHeader` distinguishes `INVALID_HEADER`,
+   `BRANCH_STATE_MISMATCH`, `TRUNK_MOVED`, and `BACKEND_UNAVAILABLE`, retaining stable RFC 7807
+   problem codes. `ContextualCheckBlockHeader` maps only a bad digest to permanent
+   `BLOCK_INVALID_HEADER`; daemon/state/race failures use `BlockValidationState::Error`, so a
+   transient inability to evaluate a header is not cached as consensus invalidity.
 
 ## Phase C — the stateful verifier (OUC-001), the missing half of validation
 

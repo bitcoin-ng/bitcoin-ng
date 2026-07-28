@@ -403,6 +403,7 @@ struct SnapshotTestSetup : TestChain100Setup {
             // new one.
             m_node.chainman.reset();
             m_node.chainman = std::make_unique<ChainstateManager>(*Assert(m_node.shutdown_signal), chainman_opts, blockman_opts);
+            m_node.chainman->SetCtamMiningBackend(m_node.ctam_mining);
         }
         return *Assert(m_node.chainman);
     }

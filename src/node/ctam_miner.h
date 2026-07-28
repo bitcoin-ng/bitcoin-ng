@@ -12,6 +12,7 @@
 #include <uint256.h>
 
 #include <cstdint>
+#include <string>
 
 class ArgsManager;
 class CBlockHeader;
@@ -38,6 +39,22 @@ struct CtamSolvedHeader {
     uint256 digest;
 };
 
+enum class CtamVerificationStatus {
+    VALID,
+    INVALID_HEADER,
+    BRANCH_STATE_MISMATCH,
+    TRUNK_MOVED,
+    BACKEND_UNAVAILABLE,
+};
+
+struct CtamVerificationResult {
+    CtamVerificationStatus status;
+    std::string problem_code;
+    std::string detail;
+
+    explicit operator bool() const { return status == CtamVerificationStatus::VALID; }
+};
+
 CtamMiningOptions GetCtamMiningOptions(const ArgsManager& args);
 CTAMDifficultyTriple BuildCtamDifficulty(const CBlockHeader& header);
 
@@ -59,18 +76,13 @@ void InvalidateCtamVerificationBranches(std::string_view endpoint);
 //! "Node-scoped single client + mutex" in
 //! doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/reorg-n-ctam-orchestration.md.
 //!
-//! Lock-ordering invariant: this mutex and cs_main are never nested in the
-//! same thread in the cs_main-then-trunk-mutex direction. node::
-//! EnsureCtamAlignedTo (the only caller that touches cs_main while holding
-//! this mutex) relies on that: it briefly takes-and-releases cs_main for
-//! block-index reads while holding this mutex, which is only deadlock-free
-//! because nothing ever does the reverse. VerifyHeader below deliberately
-//! does NOT take this mutex -- it already runs with cs_main held (via
-//! ContextualCheckBlockHeader) and taking it there would create exactly
-//! that reverse nesting. It's a read-only, non-mutating trunk check, so the
-//! narrow race with a concurrent commit/rewind is a possible spurious
-//! fail-closed rejection, not a correctness violation -- see VerifyHeader's
-//! definition for the full rationale.
+//! Lock-ordering invariant: validation may hold cs_main and then the
+//! verification-generation mutex, but never takes this trunk mutex.
+//! Reconciliation may take this mutex and briefly inspect immutable block
+//! index ancestry under cs_main. The paths therefore never form a
+//! cs_main -> trunk-mutex edge. Branch verification detects a concurrent
+//! generation change through paired CTAM tip preconditions and rebuilds once
+//! from a fresh status instead of permanently rejecting the header.
 Mutex& GetCtamTrunkMutex();
 
 //! Serializes branch-based header verification against ordinary async
@@ -96,11 +108,19 @@ public:
 
     bool SolveHeader(const util::SignalInterrupt& interrupt, CBlockHeader& header, uint64_t& max_tries, int expected_trunk_height, const uint256& expected_trunk_hash) const;
     bool SolveHeader(ChainstateManager& chainman, CBlockHeader& header, uint64_t& max_tries) const;
-    bool VerifyHeader(const CBlockHeader& header, int expected_parent_height, const uint256& expected_parent_hash,
-                      uint32_t expected_parent_context_size = 0,
-                      const CBlockIndex* expected_parent_index = nullptr) const;
+    CtamVerificationResult VerifyHeader(const CBlockHeader& header, int expected_parent_height, const uint256& expected_parent_hash,
+                                        uint32_t expected_parent_context_size = 0,
+                                        const CBlockIndex* expected_parent_index = nullptr) const;
+
+    const std::shared_ptr<CtamRestClient>& SharedClient() const { return m_client; }
+    const std::string& Endpoint() const { return m_endpoint; }
 
 private:
+    CtamVerificationResult VerifyHeaderOnce(const CBlockHeader& header, int expected_parent_height,
+                                            const uint256& expected_parent_hash,
+                                            uint32_t expected_parent_context_size,
+                                            const CBlockIndex* expected_parent_index) const;
+
     CtamMiningOptions m_options;
     std::shared_ptr<CtamRestClient> m_client;
     std::string m_endpoint;

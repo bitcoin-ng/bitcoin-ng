@@ -275,6 +275,7 @@ ChainTestingSetup::ChainTestingSetup(const ChainType chainType, TestOpts opts)
     m_node.warnings = std::make_unique<node::Warnings>();
 
     m_node.notifications = std::make_unique<KernelNotifications>(Assert(m_node.shutdown_request), m_node.exit_status, *Assert(m_node.warnings));
+    m_node.ctam_mining = std::make_shared<node::CtamMiningBackend>(m_args);
 
     m_make_chainman = [this, &chainparams, opts] {
         Assert(!m_node.chainman);
@@ -303,6 +304,7 @@ ChainTestingSetup::ChainTestingSetup(const ChainType chainType, TestOpts opts)
             },
         };
         m_node.chainman = std::make_unique<ChainstateManager>(*Assert(m_node.shutdown_signal), chainman_opts, blockman_opts);
+        m_node.chainman->SetCtamMiningBackend(m_node.ctam_mining);
     };
     m_make_chainman();
 }
@@ -319,6 +321,7 @@ ChainTestingSetup::~ChainTestingSetup()
     m_node.mempool.reset();
     Assert(!m_node.fee_estimator); // Each test must create a local object, if they wish to use the fee_estimator
     m_node.chainman.reset();
+    m_node.ctam_mining.reset();
     m_node.validation_signals.reset();
     m_node.scheduler.reset();
 }
@@ -445,7 +448,7 @@ CBlock TestChain100Setup::CreateBlock(
     const CBlockIndex* tip{WITH_LOCK(::cs_main, return Assert(m_node.chainman)->ActiveChain().Tip())};
     SyncCtamToActiveChain(tip);
     uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-    if (!node::CtamMiningBackend{gArgs}.SolveHeader(*Assert(m_node.chainman), block, max_tries)) {
+    if (!Assert(m_node.ctam_mining)->SolveHeader(*Assert(m_node.chainman), block, max_tries)) {
         throw std::runtime_error("CTAM failed to solve test block");
     }
 
@@ -461,9 +464,8 @@ void TestChain100Setup::SyncCtamToActiveChain(const CBlockIndex* pindex)
         throw std::runtime_error("Cannot sync CTAM to a non-active-chain index");
     }
 
-    const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
-    CtamRestClient client{options.client_options};
-    node::EnsureCtamAlignedTo(*m_node.chainman, pindex, client);
+    LOCK(node::GetCtamTrunkMutex());
+    node::EnsureCtamAlignedTo(*m_node.chainman, pindex, *Assert(m_node.ctam_mining)->SharedClient());
 }
 
 CBlock TestChain100Setup::CreateAndProcessBlock(

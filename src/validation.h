@@ -58,6 +58,7 @@ struct PrecomputedTransactionData;
 struct LockPoints;
 struct AssumeutxoData;
 namespace node {
+class CtamMiningBackend;
 class SnapshotMetadata;
 } // namespace node
 namespace Consensus {
@@ -900,6 +901,10 @@ enum class SnapshotCompletionResult {
 class ChainstateManager
 {
 private:
+    //! One node-owned CTAM backend shared by validation, RPC mining and trunk
+    //! synchronization. Set once immediately after manager construction.
+    std::shared_ptr<node::CtamMiningBackend> m_ctam_mining_backend;
+
     //! The chainstate used under normal operation (i.e. "regular" IBD) or, if
     //! a snapshot is in use, for background validation.
     //!
@@ -1012,6 +1017,11 @@ public:
     const arith_uint256& MinimumChainWork() const { return *Assert(m_options.minimum_chain_work); }
     const uint256& AssumedValidBlock() const { return *Assert(m_options.assumed_valid_block); }
     kernel::Notifications& GetNotifications() const { return m_options.notifications; };
+    void SetCtamMiningBackend(std::shared_ptr<node::CtamMiningBackend> backend)
+    {
+        m_ctam_mining_backend = std::move(backend);
+    }
+    node::CtamMiningBackend* GetCtamMiningBackend() const { return m_ctam_mining_backend.get(); }
 
     /**
      * Make various assertions about the state of the block index.

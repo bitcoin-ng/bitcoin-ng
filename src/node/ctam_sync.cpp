@@ -16,6 +16,7 @@
 
 #include <stdexcept>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 namespace node {
@@ -156,11 +157,12 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
     }
 }
 
-CtamNodeSync::CtamNodeSync(ChainstateManager& chainman, const CTAMClientOptions& client_options)
+CtamNodeSync::CtamNodeSync(ChainstateManager& chainman, std::shared_ptr<CtamRestClient> client, std::string endpoint)
     : m_chainman{chainman},
-      m_client{GetSharedCtamRestClient(client_options)},
-      m_endpoint{client_options.base_url}
+      m_client{std::move(client)},
+      m_endpoint{std::move(endpoint)}
 {
+    if (!m_client) throw std::runtime_error("CTAM node synchronization requires the node-owned client");
 }
 
 void CtamNodeSync::EnsureAlignedTo(ChainstateManager& chainman, const CBlockIndex* target)

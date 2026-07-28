@@ -39,6 +39,12 @@ struct MinerTestingSetup : public RegTestingSetup {
 
 BOOST_FIXTURE_TEST_SUITE(validation_block_tests, MinerTestingSetup)
 
+BOOST_AUTO_TEST_CASE(ctam_backend_is_node_scoped)
+{
+    BOOST_REQUIRE(m_node.ctam_mining);
+    BOOST_CHECK_EQUAL(m_node.chainman->GetCtamMiningBackend(), m_node.ctam_mining.get());
+}
+
 struct TestSubscriber final : public CValidationInterface {
     uint256 m_expected_tip;
 
@@ -102,9 +108,8 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const uint256& prev_hash)
 void MinerTestingSetup::SyncCtamToHeaderChain(const CBlockIndex* target)
 {
     BOOST_REQUIRE(target != nullptr);
-    const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
-    CtamRestClient client{options.client_options};
-    node::EnsureCtamAlignedTo(*m_node.chainman, target, client);
+    LOCK(node::GetCtamTrunkMutex());
+    node::EnsureCtamAlignedTo(*m_node.chainman, target, *Assert(m_node.ctam_mining)->SharedClient());
 }
 
 std::shared_ptr<CBlock> MinerTestingSetup::FinalizeBlock(std::shared_ptr<CBlock> pblock)
@@ -118,8 +123,8 @@ std::shared_ptr<CBlock> MinerTestingSetup::FinalizeBlock(std::shared_ptr<CBlock>
     // parent, which may be on any branch of the tree this suite builds.
     SyncCtamToHeaderChain(prev_block);
     uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-    BOOST_REQUIRE(node::CtamMiningBackend{gArgs}.SolveHeader(m_node.chainman->m_interrupt, *pblock, max_tries,
-                                                             prev_block->nHeight, prev_block->GetBlockHash()));
+    BOOST_REQUIRE(Assert(m_node.ctam_mining)->SolveHeader(m_node.chainman->m_interrupt, *pblock, max_tries,
+                                                          prev_block->nHeight, prev_block->GetBlockHash()));
 
     // submit block header, so that miner can get the block height from the
     // global state and the node has the topology of the chain

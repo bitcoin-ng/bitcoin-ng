@@ -778,6 +778,8 @@ BOOST_AUTO_TEST_CASE(verify_header_uses_disposable_parent_branch_and_retains_lin
     BOOST_CHECK(!verify_request.exists("nonce_start"));
     BOOST_CHECK(!verify_request.exists("nonce_end"));
     BOOST_CHECK_EQUAL(verify_request["clone_from"].getInt<int>(), 1);
+    BOOST_CHECK_EQUAL(verify_request["expect_height"].getInt<int>(), 0);
+    BOOST_CHECK_EQUAL(verify_request["expect_block_hash"].get_str(), uint256::ONE.ToString());
     BOOST_REQUIRE(verify_request["keep_branch"].isBool());
     BOOST_CHECK(verify_request["keep_branch"].get_bool());
     BOOST_CHECK(!server.SawUnexpectedRequest());
@@ -805,7 +807,116 @@ BOOST_AUTO_TEST_CASE(verify_first_header_maps_genesis_to_ctam_zero_state)
     BOOST_CHECK(!branch_request.exists("expect_block_hash"));
     const UniValue verify_request = ParseBody(requests[2].body);
     BOOST_CHECK_EQUAL(verify_request["clone_from"].getInt<int>(), 2);
+    BOOST_CHECK(!verify_request.exists("expect_height"));
+    BOOST_CHECK(!verify_request.exists("expect_block_hash"));
     BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
+BOOST_AUTO_TEST_CASE(verify_header_rebuilds_once_after_tip_mismatch)
+{
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
+        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":1})"},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256",
+         R"({"type":"about:blank","title":"Conflict","status":409,"code":"tip-mismatch","detail":"trunk generation changed"})", 409},
+        {EVHTTP_REQ_DELETE, "/branches/1", R"({"status":"deleted","branch_key":1})"},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
+        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":2})"},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":10,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
+        {EVHTTP_REQ_DELETE, "/branches/2", R"({"status":"deleted","branch_key":2})"},
+    }};
+
+    const CBlockHeader header = Header();
+    ArgsManager args;
+    ConfigureArgs(args, server);
+    const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+        header, /*expected_parent_height=*/0, uint256::ONE)};
+    BOOST_CHECK(result);
+    BOOST_CHECK(result.status == node::CtamVerificationStatus::VALID);
+
+    const auto requests{server.Requests()};
+    BOOST_REQUIRE_EQUAL(requests.size(), 8U);
+    BOOST_CHECK_EQUAL(CountRequestPath(requests, "/status"), 2U);
+    BOOST_CHECK_EQUAL(CountRequestPath(requests, "/branches"), 2U);
+    BOOST_CHECK_EQUAL(CountRequestPath(requests, "/crypto/cta_sha256"), 2U);
+    for (const size_t request_index : {size_t{2}, size_t{6}}) {
+        const UniValue body{ParseBody(requests[request_index].body)};
+        BOOST_CHECK_EQUAL(body["expect_height"].getInt<int>(), 0);
+        BOOST_CHECK_EQUAL(body["expect_block_hash"].get_str(), uint256::ONE.ToString());
+    }
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
+BOOST_AUTO_TEST_CASE(verify_header_failure_taxonomy)
+{
+    {
+        MockCtamServer server{{
+            {EVHTTP_REQ_GET, "/status", StatusJson()},
+            {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":1})"},
+            {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff","branch_key":9,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
+            {EVHTTP_REQ_DELETE, "/branches/1", R"({"status":"deleted","branch_key":1})"},
+            {EVHTTP_REQ_DELETE, "/branches/9", R"({"status":"deleted","branch_key":9})"},
+        }};
+        ArgsManager args;
+        ConfigureArgs(args, server);
+        const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+            Header(), /*expected_parent_height=*/0, uint256::ONE)};
+        BOOST_CHECK(result.status == node::CtamVerificationStatus::INVALID_HEADER);
+        BOOST_CHECK(result.problem_code.empty());
+        BOOST_CHECK(!server.SawUnexpectedRequest());
+    }
+
+    {
+        MockCtamServer server{{
+            {EVHTTP_REQ_GET, "/status", StatusJson()},
+            {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":1})"},
+            {EVHTTP_REQ_POST, "/crypto/cta_sha256",
+             R"({"type":"about:blank","title":"Unprocessable Entity","status":422,"code":"context-size-mismatch","detail":"selected branch has another size"})", 422},
+            {EVHTTP_REQ_DELETE, "/branches/1", R"({"status":"deleted","branch_key":1})"},
+        }};
+        ArgsManager args;
+        ConfigureArgs(args, server);
+        const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+            Header(), /*expected_parent_height=*/0, uint256::ONE)};
+        BOOST_CHECK(result.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH);
+        BOOST_CHECK_EQUAL(result.problem_code, "context-size-mismatch");
+        BOOST_CHECK(!server.SawUnexpectedRequest());
+    }
+
+    std::string unavailable_url;
+    {
+        MockCtamServer server{{}};
+        unavailable_url = server.Url();
+    }
+    ArgsManager unavailable_args;
+    unavailable_args.ForceSetArg("-ctamresturl", unavailable_url);
+    unavailable_args.ForceSetArg("-ctamtimeoutms", "1");
+    const auto unavailable{node::CtamMiningBackend{unavailable_args}.VerifyHeader(
+        Header(), /*expected_parent_height=*/0, uint256::ONE)};
+    BOOST_CHECK(unavailable.status == node::CtamVerificationStatus::BACKEND_UNAVAILABLE);
+
+    {
+        MockCtamServer server{{
+            {EVHTTP_REQ_GET, "/status", StatusJson()},
+            {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":1})"},
+            {EVHTTP_REQ_POST, "/crypto/cta_sha256",
+             R"({"type":"about:blank","title":"Conflict","status":409,"code":"tip-mismatch","detail":"trunk generation changed"})", 409},
+            {EVHTTP_REQ_DELETE, "/branches/1", R"({"status":"deleted","branch_key":1})"},
+            {EVHTTP_REQ_GET, "/status", StatusJson()},
+            {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":2})"},
+            {EVHTTP_REQ_POST, "/crypto/cta_sha256",
+             R"({"type":"about:blank","title":"Conflict","status":409,"code":"tip-mismatch","detail":"trunk generation changed again"})", 409},
+            {EVHTTP_REQ_DELETE, "/branches/2", R"({"status":"deleted","branch_key":2})"},
+        }};
+        ArgsManager args;
+        ConfigureArgs(args, server);
+        const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+            Header(), /*expected_parent_height=*/0, uint256::ONE)};
+        BOOST_CHECK(result.status == node::CtamVerificationStatus::TRUNK_MOVED);
+        BOOST_CHECK_EQUAL(result.problem_code, "tip-mismatch");
+        BOOST_CHECK_EQUAL(CountRequestPath(server.Requests(), "/status"), 2U);
+        BOOST_CHECK(!server.SawUnexpectedRequest());
+    }
 }
 
 BOOST_AUTO_TEST_CASE(verify_header_rejects_stale_ctam_trunk_without_hashing)
@@ -821,7 +932,9 @@ BOOST_AUTO_TEST_CASE(verify_header_rejects_stale_ctam_trunk_without_hashing)
         const CBlockHeader header = Header();
         ArgsManager args;
         ConfigureArgs(args, server);
-        BOOST_CHECK(!node::CtamMiningBackend{args}.VerifyHeader(header, /*expected_trunk_height=*/0, uint256::ONE));
+        const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+            header, /*expected_trunk_height=*/0, uint256::ONE)};
+        BOOST_CHECK(result.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH);
 
         const auto requests = server.Requests();
         BOOST_REQUIRE_EQUAL(requests.size(), 1U);

@@ -37,14 +37,16 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
 
 //! Node-scoped CTAM trunk owner: one CtamRestClient instance, used by the
 //! startup reconcile and by the steady-state tip-movement hooks below. All
-//! trunk-mutating call sites across the process (this class, and
-//! CtamMiningBackend::SolveHeader/VerifyHeader in node/ctam_miner.cpp) share
-//! one mutex (GetCtamTrunkMutex(), node/ctam_miner.h) so their
+//! trunk-mutating call sites across the process (this class and
+//! CtamMiningBackend::SolveHeader in node/ctam_miner.cpp) share one mutex
+//! (GetCtamTrunkMutex(), node/ctam_miner.h) so their
 //! read-status-then-mutate sequences cannot interleave against the daemon.
+//! VerifyHeader never takes the trunk mutex while validation holds cs_main;
+//! it uses branch-only work with paired tip preconditions and one rebuild.
 class CtamNodeSync
 {
 public:
-    CtamNodeSync(ChainstateManager& chainman, const CTAMClientOptions& client_options);
+    CtamNodeSync(ChainstateManager& chainman, std::shared_ptr<CtamRestClient> client, std::string endpoint);
 
     //! One-time startup reconciliation to `target` (normally the active
     //! tip). See EnsureCtamAlignedTo. Must not be called with cs_main held.

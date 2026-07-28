@@ -37,9 +37,11 @@ Every block is mined and validated the same way: CTA-SHA256 (`csha256`) over the
 - **Mining** — `src/node/ctam_miner.cpp` drives CTAM's `/mining` job API through
   [`src/crypto/ctam_client.{h,cpp}`](../../../../../src/crypto/ctam_client.h); job difficulty is
   read from the template header fields ([`src/node/ctam_miner.cpp:122`](../../../../../src/node/ctam_miner.cpp#L122)).
-- **Validation** — `CheckCtamProofOfWork` ([`src/validation.cpp:111`](../../../../../src/validation.cpp#L111))
-  replays the digest via CTAM and compares it against the `nBits` target at the memory cost
-  demanded by the header. The legacy SHA256d check runs only when CTAM validation is disabled —
+- **Validation** — `CheckCtamProofOfWork` ([`src/validation.cpp`](../../../../../src/validation.cpp))
+  uses the node-owned CTAM backend to replay the digest and compare it against the `nBits` target
+  at the memory cost demanded by the header. It reports invalid proof, branch state mismatch,
+  trunk movement and backend unavailability separately; only an invalid digest is cached as a
+  consensus-invalid header. The legacy SHA256d check runs only when CTAM validation is disabled —
   test scaffolding, not consensus.
 - **Energy difficulty is dynamic and enforced.** The template sets
   `nBits = GetNextWorkRequired(...)` ([`src/node/miner.cpp:181`](../../../../../src/node/miner.cpp#L181));
@@ -109,8 +111,9 @@ Both adjustments use the **same observed-timespan clamp as inherited Bitcoin Cor
 | `src/node/miner.cpp` | Replace the hardcoded `nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT` with `GetNextCtamMajor(...)` (line 183). `nBits` wiring already correct. |
 | `src/validation.cpp` | In `ContextualCheckBlockHeader`, next to `bad-diffbits`: reject `bad-ctam-major` when `block.nMajorWorkCtxSize != GetNextCtamMajor(...)`. Keep the existing floor check. **Without this the memory retarget is unenforceable** (today any value ≥ 27 passes). |
 | `src/crypto/ctam_client.{h,cpp}` | Implement the CTAM 0.5 branch lifecycle and three-call rewind; full live/backing/runway status; reset/state/save/load persistence; `clone_from`; full-width identifiers; typed problem codes; idempotent transport retry; and the shared-client surface. |
-| `src/node/ctam_miner.{h,cpp}` | Verify exclusively on branches; retain ordered header lineages; cancel stale mining jobs; align and resize before production; require persisted commits. |
-| `src/node/ctam_sync.{h,cpp}` | Follow committed tip movement, atomically pivot reorgs, fall back to reset plus ordered replay beyond the live runway, and lazily repair dirty state. |
+| `src/node/context.h`, `src/validation.{h,cpp}` | Own one CTAM backend/client per node and route consensus validation through it. Preserve typed invalid-header, branch-state, trunk-moved and backend-unavailable outcomes. |
+| `src/node/ctam_miner.{h,cpp}` | Verify exclusively on branches; retain ordered header lineages; send paired trunk-generation preconditions; rebuild once after a typed tip mismatch; cancel stale mining jobs; align and resize before production; require persisted commits. |
+| `src/node/ctam_sync.{h,cpp}` | Reuse the node-owned client; follow committed tip movement, atomically pivot reorgs, fall back to reset plus ordered replay beyond the live runway, and lazily repair dirty state. |
 | CTAM resize orchestration | When a retarget moves `nMajorWorkCtxSize` **either way**, BNG calls `POST /admin/context-size` before the first block of the new period is mined — grow reseeds from `minrndseed.blob` (README §4, GIP-0004 `protocol-extension.md`); shrink lowers the logical limit and leaves reclamation to CTAM (§5.4). Verification never resizes. |
 | RPC | Declare the complete BNG `getblocktemplate` result schema, including CTAM header layout metadata. |
 
@@ -121,8 +124,9 @@ Coverage is split deliberately:
 - `src/test/pow_tests.cpp` pins parent-MTP parity, inactive-dial carry-forward, every memory
   dead-zone boundary, the ±1 extremes and `nBits`-only chainwork.
 - `src/test/bng/ctam_miner_tests.cpp` pins the CTAM 0.5 client route/DTO contract, mixed-size
-  three-call rewind, stable error codes, branch-only verification, genesis zero-state mapping,
-  job/commit behaviour and persistence lag.
+  three-call rewind, stable error codes and validation taxonomy, branch-only verification,
+  paired trunk-generation preconditions, bounded tip-mismatch rebuild, genesis zero-state
+  mapping, job/commit behaviour and persistence lag.
 - `test/functional/feature_dual_pow.py` crosses both alternating weeks, rejects invalid energy and
   memory values, crosses repeated resize boundaries, and exercises deep reset/replay.
 - `test/functional/ctam_node_isolation.py` runs three independent daemons through fresh header

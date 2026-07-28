@@ -106,6 +106,21 @@ struct RetainedVerificationBranch {
     uint32_t context_size;
 };
 
+class VerificationStateError : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
+bool IsBranchStateProblem(const CtamRestError& error)
+{
+    return error.IsProblem("context-size-mismatch") ||
+           error.IsProblem("rewind-history-unavailable") ||
+           error.IsProblem("rewind-history-mismatch") ||
+           error.IsProblem("rewind-provenance-invalid") ||
+           error.IsProblem("reorg-metadata-required");
+}
+
 std::mutex g_verification_branches_mutex;
 std::map<std::pair<std::string, std::string>, RetainedVerificationBranch> g_verification_branches;
 
@@ -376,10 +391,35 @@ bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& h
     return SolveHeader(chainman.m_interrupt, header, max_tries, expected_trunk_height, expected_trunk_hash);
 }
 
-bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_parent_height,
-                                     const uint256& expected_parent_hash,
-                                     uint32_t expected_parent_context_size,
-                                     const CBlockIndex* expected_parent_index) const
+CtamVerificationResult CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_parent_height,
+                                                       const uint256& expected_parent_hash,
+                                                       uint32_t expected_parent_context_size,
+                                                       const CBlockIndex* expected_parent_index) const
+{
+    for (int attempt{0}; attempt < 2; ++attempt) {
+        CtamVerificationResult result{VerifyHeaderOnce(
+            header, expected_parent_height, expected_parent_hash,
+            expected_parent_context_size, expected_parent_index)};
+        if (result.status != CtamVerificationStatus::TRUNK_MOVED || attempt != 0) {
+            return result;
+        }
+
+        // A branch generation changed between Status() and a paired CTAM
+        // precondition. Discard every retained key for that generation and
+        // rebuild exactly once from a fresh status. A second mismatch is
+        // surfaced to validation as a transient local-state error.
+        InvalidateCtamVerificationBranches(m_endpoint);
+        LogDebug(BCLog::CTAM, "CTAM trunk moved while verifying header %s; rebuilding verification state once\n",
+                 header.GetHash().ToString());
+    }
+    throw std::logic_error("unreachable CTAM verification retry state");
+}
+
+CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
+    const CBlockHeader& header, int expected_parent_height,
+    const uint256& expected_parent_hash,
+    uint32_t expected_parent_context_size,
+    const CBlockIndex* expected_parent_index) const
 {
     // Header verification owns only disposable branches. It never resizes or
     // commits the live trunk, so it is safe under cs_main and does not take
@@ -398,8 +438,25 @@ bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_pa
         const auto status = client.Status();
         if (CtamTrunkMatchesBlock(status, expected_parent_height + 1, header.GetHash(),
                                   difficulty.major_ctam_difficulty_context_size)) {
-            return true;
+            return {
+                .status = CtamVerificationStatus::VALID,
+                .problem_code = {},
+                .detail = {},
+            };
         }
+
+        const auto post_on_observed_generation =
+            [&](std::span<const unsigned char> work_bytes,
+                const CTAMDifficultyTriple& work_difficulty,
+                uint64_t clone_from) {
+                if (status.bng_height && status.bng_block_hash) {
+                    return client.PostCtaSha256Message(
+                        work_bytes, work_difficulty, /*keep_branch=*/true, clone_from,
+                        *status.bng_height, *status.bng_block_hash);
+                }
+                return client.PostCtaSha256Message(
+                    work_bytes, work_difficulty, /*keep_branch=*/true, clone_from);
+            };
 
         std::optional<RetainedVerificationBranch> parent_branch;
         {
@@ -440,7 +497,7 @@ bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_pa
         uint64_t clone_from{0};
         if (parent_branch) {
             if (parent_branch->context_size != expected_parent_context_size) {
-                throw std::runtime_error("CTAM retained verification branch has the wrong parent context size");
+                throw VerificationStateError("CTAM retained verification branch has the wrong parent context size");
             }
             clone_from = parent_branch->branch_key;
         } else {
@@ -448,7 +505,7 @@ bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_pa
                 expected_parent_height == 0 && IsCtamZeroBlockState(status)
             };
             if ((!status.bng_height || !status.bng_block_hash) && !parent_is_zero_state) {
-                throw std::runtime_error("CTAM trunk has no BNG checkpoint for branch-based verification");
+                throw VerificationStateError("CTAM trunk has no BNG checkpoint for branch-based verification");
             }
 
             const bool parent_is_trunk{
@@ -483,15 +540,14 @@ bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_pa
                 for (auto it{lineage.rbegin()}; it != lineage.rend(); ++it) {
                     const CBlockHeader known_header{(*it)->GetBlockHeader()};
                     if (known_header.nMajorWorkCtxSize != status.context_size) {
-                        throw std::runtime_error("CTAM cannot rebuild an ahead-of-trunk lineage across an uncommitted context-size transition");
+                        throw VerificationStateError("CTAM cannot rebuild an ahead-of-trunk lineage across an uncommitted context-size transition");
                     }
                     const auto known_work{BuildCtamHeaderMiningWork(known_header)};
-                    const auto known_result{client.PostCtaSha256Message(
-                        known_work.work_bytes, BuildCtamDifficulty(known_header),
-                        /*keep_branch=*/true, clone_from)};
+                    const auto known_result{post_on_observed_generation(
+                        known_work.work_bytes, BuildCtamDifficulty(known_header), clone_from)};
                     if (!known_result.branch_kept || known_result.branch_key == 0 ||
                         !DigestMeetsTarget(known_result.digest, known_header.nBits)) {
-                        throw std::runtime_error("CTAM failed to rebuild a previously accepted verification lineage");
+                        throw VerificationStateError("CTAM failed to rebuild a previously accepted verification lineage");
                     }
                     client.DeleteBranch(clone_from);
                     clone_from = known_result.branch_key;
@@ -500,11 +556,11 @@ bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_pa
             } else if (!parent_is_trunk) {
                 if (expected_parent_height <= 0 ||
                     static_cast<uint64_t>(expected_parent_height) >= *status.bng_height) {
-                    throw std::runtime_error("CTAM has no retained verification lineage for the requested header parent");
+                    throw VerificationStateError("CTAM has no retained verification lineage for the requested header parent");
                 }
                 const uint64_t distance{*status.bng_height - static_cast<uint64_t>(expected_parent_height)};
                 if (distance > status.rewind_usable_depth) {
-                    throw std::runtime_error("CTAM header parent is outside the live rewind runway");
+                    throw VerificationStateError("CTAM header parent is outside the live rewind runway");
                 }
                 const auto rewound{client.RewindBranch(
                     disposable_base,
@@ -512,16 +568,16 @@ bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_pa
                     static_cast<uint64_t>(expected_parent_height), expected_parent_hash.ToString(),
                     expected_parent_context_size, distance)};
                 if (rewound.context_size != expected_parent_context_size) {
-                    throw std::runtime_error("CTAM rewound verification branch returned the wrong historical context size");
+                    throw VerificationStateError("CTAM rewound verification branch returned the wrong historical context size");
                 }
             }
         }
 
         const CtamHeaderMiningWork work = BuildHeaderWork(header);
-        const auto result = client.PostCtaSha256Message(work.work_bytes, difficulty, /*keep_branch=*/true, clone_from);
+        const auto result{post_on_observed_generation(work.work_bytes, difficulty, clone_from)};
         disposable_result = result.branch_key;
         if (!result.branch_kept || result.branch_key == 0) {
-            throw std::runtime_error("CTAM verification replay did not retain its ordered-run branch");
+            throw VerificationStateError("CTAM verification replay did not retain its ordered-run branch");
         }
         if (disposable_base != 0) {
             client.DeleteBranch(disposable_base);
@@ -533,7 +589,11 @@ bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_pa
                        header.GetHash().ToString(), HexStr(result.digest), difficulty.energy_difficulty);
             client.DeleteBranch(disposable_result);
             disposable_result = 0;
-            return false;
+            return {
+                .status = CtamVerificationStatus::INVALID_HEADER,
+                .problem_code = {},
+                .detail = "CTA-SHA256 digest does not meet the header target",
+            };
         }
 
         {
@@ -545,7 +605,11 @@ bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_pa
             };
         }
         disposable_result = 0; // retained for a later header's clone_from
-        return true;
+        return {
+            .status = CtamVerificationStatus::VALID,
+            .problem_code = {},
+            .detail = {},
+        };
     } catch (const CtamRestError& e) {
         if (disposable_result != 0) {
             try { client.DeleteBranch(disposable_result); } catch (...) {}
@@ -553,14 +617,31 @@ bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_pa
         if (disposable_base != 0) {
             try { client.DeleteBranch(disposable_base); } catch (...) {}
         }
-        const std::string category{
-            e.IsProblem("tip-mismatch") ? "trunk moved" :
-            e.IsProblem("rewind-history-unavailable") || e.IsProblem("rewind-history-mismatch") ? "historical branch unavailable" :
-            e.IsProblem("context-size-mismatch") ? "branch context mismatch" :
-            e.ProblemCode().empty() ? "transport/backend failure" : "CTAM protocol failure"};
-        LogWarning("CTAM proof-of-work validation could not evaluate header (%s, code=%s): %s\n",
-                   category, e.ProblemCode(), e.what());
-        return false;
+        const CtamVerificationStatus status{
+            e.IsProblem("tip-mismatch") ||
+                    e.IsProblem("branch-not-found") ||
+                    e.IsProblem("branch-orphaned")
+                ? CtamVerificationStatus::TRUNK_MOVED
+                : IsBranchStateProblem(e)
+                    ? CtamVerificationStatus::BRANCH_STATE_MISMATCH
+                    : CtamVerificationStatus::BACKEND_UNAVAILABLE};
+        return {
+            .status = status,
+            .problem_code = e.ProblemCode(),
+            .detail = e.what(),
+        };
+    } catch (const VerificationStateError& e) {
+        if (disposable_result != 0) {
+            try { client.DeleteBranch(disposable_result); } catch (...) {}
+        }
+        if (disposable_base != 0) {
+            try { client.DeleteBranch(disposable_base); } catch (...) {}
+        }
+        return {
+            .status = CtamVerificationStatus::BRANCH_STATE_MISMATCH,
+            .problem_code = {},
+            .detail = e.what(),
+        };
     } catch (const std::exception& e) {
         if (disposable_result != 0) {
             try { client.DeleteBranch(disposable_result); } catch (...) {}
@@ -568,8 +649,11 @@ bool CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_pa
         if (disposable_base != 0) {
             try { client.DeleteBranch(disposable_base); } catch (...) {}
         }
-        LogWarning("CTAM proof-of-work validation failed: %s\n", e.what());
-        return false;
+        return {
+            .status = CtamVerificationStatus::BACKEND_UNAVAILABLE,
+            .problem_code = {},
+            .detail = e.what(),
+        };
     }
 }
 

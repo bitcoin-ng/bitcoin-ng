@@ -13,6 +13,7 @@
 #include <net.h>
 #include <net_processing.h>
 #include <netgroup.h>
+#include <node/ctam_miner.h>
 #include <node/ctam_sync.h>
 #include <node/kernel_notifications.h>
 #include <node/warnings.h>

@@ -104,14 +104,27 @@ std::optional<unsigned int> CtamTestDiffBitsOverride()
     return static_cast<unsigned int>(bits);
 }
 
-bool CheckCtamProofOfWork(const CBlockHeader& block, const CBlockIndex* pindexPrev)
+node::CtamVerificationResult CheckCtamProofOfWork(const CBlockHeader& block,
+                                                  const CBlockIndex* pindexPrev,
+                                                  const ChainstateManager& chainman)
 {
     if (pindexPrev == nullptr) {
-        LogWarning("CTAM proof-of-work validation failed: previous block index is missing\n");
-        return false;
+        return {
+            .status = node::CtamVerificationStatus::BRANCH_STATE_MISMATCH,
+            .problem_code = {},
+            .detail = "previous block index is missing",
+        };
     }
-    return node::CtamMiningBackend{gArgs}.VerifyHeader(block, pindexPrev->nHeight, pindexPrev->GetBlockHash(),
-                                                       pindexPrev->nMajorWorkCtxSize, pindexPrev);
+    node::CtamMiningBackend* backend{chainman.GetCtamMiningBackend()};
+    if (backend == nullptr) {
+        return {
+            .status = node::CtamVerificationStatus::BACKEND_UNAVAILABLE,
+            .problem_code = {},
+            .detail = "node-scoped CTAM backend is not initialized",
+        };
+    }
+    return backend->VerifyHeader(block, pindexPrev->nHeight, pindexPrev->GetBlockHash(),
+                                 pindexPrev->nMajorWorkCtxSize, pindexPrev);
 }
 
 } // namespace
@@ -4239,8 +4252,26 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-ctam-major", "incorrect CTAM major work context size");
     }
 
-    if (fCheckPOW && !CheckCtamProofOfWork(block, pindexPrev)) {
-        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", "proof of work failed");
+    if (fCheckPOW) {
+        const node::CtamVerificationResult ctam_result{CheckCtamProofOfWork(block, pindexPrev, chainman)};
+        switch (ctam_result.status) {
+        case node::CtamVerificationStatus::VALID:
+            break;
+        case node::CtamVerificationStatus::INVALID_HEADER:
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", ctam_result.detail);
+        case node::CtamVerificationStatus::BRANCH_STATE_MISMATCH:
+            LogWarning("CTAM proof-of-work validation state mismatch (code=%s): %s\n",
+                       ctam_result.problem_code, ctam_result.detail);
+            return state.Error("ctam-state-mismatch: " + ctam_result.detail);
+        case node::CtamVerificationStatus::TRUNK_MOVED:
+            LogWarning("CTAM proof-of-work validation trunk moved after retry (code=%s): %s\n",
+                       ctam_result.problem_code, ctam_result.detail);
+            return state.Error("ctam-trunk-moved: " + ctam_result.detail);
+        case node::CtamVerificationStatus::BACKEND_UNAVAILABLE:
+            LogWarning("CTAM proof-of-work validation backend unavailable (code=%s): %s\n",
+                       ctam_result.problem_code, ctam_result.detail);
+            return state.Error("ctam-unavailable: " + ctam_result.detail);
+        }
     }
 
     // Check timestamp against prev

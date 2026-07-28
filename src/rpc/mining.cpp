@@ -140,22 +140,21 @@ static RPCHelpMan getnetworkhashps()
     };
 }
 
-static bool GenerateCtamBlock(ChainstateManager& chainman, const ArgsManager& args, CBlock& block, uint64_t& max_tries)
+static bool GenerateCtamBlock(ChainstateManager& chainman, CtamMiningBackend& backend, CBlock& block, uint64_t& max_tries)
 {
     try {
-        CtamMiningBackend backend{args};
         return backend.SolveHeader(chainman, block, max_tries);
     } catch (const std::exception& e) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, e.what());
     }
 }
 
-static bool GenerateBlock(ChainstateManager& chainman, const ArgsManager& args, CBlock&& block, uint64_t& max_tries, std::shared_ptr<const CBlock>& block_out, bool process_new_block)
+static bool GenerateBlock(ChainstateManager& chainman, CtamMiningBackend& backend, CBlock&& block, uint64_t& max_tries, std::shared_ptr<const CBlock>& block_out, bool process_new_block)
 {
     block_out.reset();
     block.hashMerkleRoot = BlockMerkleRoot(block);
 
-    const bool solved = GenerateCtamBlock(chainman, args, block, max_tries);
+    const bool solved = GenerateCtamBlock(chainman, backend, block, max_tries);
     if (!solved) {
         return false;
     }
@@ -171,7 +170,7 @@ static bool GenerateBlock(ChainstateManager& chainman, const ArgsManager& args, 
     return true;
 }
 
-static UniValue generateBlocks(ChainstateManager& chainman, Mining& miner, const ArgsManager& args, const CScript& coinbase_output_script, int nGenerate, uint64_t nMaxTries)
+static UniValue generateBlocks(ChainstateManager& chainman, Mining& miner, CtamMiningBackend& backend, const CScript& coinbase_output_script, int nGenerate, uint64_t nMaxTries)
 {
     UniValue blockHashes(UniValue::VARR);
     while (nGenerate > 0 && !chainman.m_interrupt) {
@@ -179,7 +178,7 @@ static UniValue generateBlocks(ChainstateManager& chainman, Mining& miner, const
         CHECK_NONFATAL(block_template);
 
         std::shared_ptr<const CBlock> block_out;
-        if (!GenerateBlock(chainman, args, block_template->getBlock(), nMaxTries, block_out, /*process_new_block=*/true)) {
+        if (!GenerateBlock(chainman, backend, block_template->getBlock(), nMaxTries, block_out, /*process_new_block=*/true)) {
             break;
         }
 
@@ -259,7 +258,7 @@ static RPCHelpMan generatetodescriptor()
     Mining& miner = EnsureMining(node);
     ChainstateManager& chainman = EnsureChainman(node);
 
-    return generateBlocks(chainman, miner, *node.args, coinbase_output_script, num_blocks, max_tries);
+    return generateBlocks(chainman, miner, *Assert(node.ctam_mining), coinbase_output_script, num_blocks, max_tries);
 },
     };
 }
@@ -307,7 +306,7 @@ static RPCHelpMan generatetoaddress()
 
     CScript coinbase_output_script = GetScriptForDestination(destination);
 
-    return generateBlocks(chainman, miner, *node.args, coinbase_output_script, num_blocks, max_tries);
+    return generateBlocks(chainman, miner, *Assert(node.ctam_mining), coinbase_output_script, num_blocks, max_tries);
 },
     };
 }
@@ -406,7 +405,7 @@ static RPCHelpMan generateblock()
     std::shared_ptr<const CBlock> block_out;
     uint64_t max_tries{DEFAULT_MAX_TRIES};
 
-    if (!GenerateBlock(chainman, *node.args, std::move(block), max_tries, block_out, process_new_block) || !block_out) {
+    if (!GenerateBlock(chainman, *Assert(node.ctam_mining), std::move(block), max_tries, block_out, process_new_block) || !block_out) {
         throw JSONRPCError(RPC_MISC_ERROR, "Failed to make block.");
     }
 
