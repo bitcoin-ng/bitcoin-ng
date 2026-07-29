@@ -408,9 +408,51 @@ exactly that way and now passes.
 
 ## Group 3 — node stops answering RPC (7 tests)
 
-An RPC exceeds the 30 s timeout. Always a call that waits on chain state while
-CTAM work is in progress. Worth checking whether CTAM mining/verification holds
-`cs_main` (or the CTAM trunk mutex) across a REST round-trip.
+An RPC exceeds the 30 s timeout (`HTTP_TIMEOUT` in
+[authproxy.py:47](test/functional/test_framework/authproxy.py#L47)). Always a
+call that waits on chain state while CTAM work is in progress.
+
+**No root cause established yet. Read
+[`trunk-write-discipline.md`](doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/trunk-write-discipline.md)
+before theorising — an earlier revision of this section asserted a lock-contention
+cause that was both unmeasured and already documented there.**
+
+*Mining does not hold a lock across its round-trip.*
+`CtamMiningBackend::SolveHeader` ([ctam_miner.cpp:243](src/node/ctam_miner.cpp#L243))
+takes `cs_main` only to read the tip ([:386-394](src/node/ctam_miner.cpp#L386))
+and the trunk mutex only around the status check
+([:255-261](src/node/ctam_miner.cpp#L255)). The job-polling loop holds neither.
+
+*Verification does not hold the trunk lock either, by design and in the code.*
+GIP-0003's Corollary B — *"throwaway work needs no lock"* — says branch work
+needs optimistic concurrency (the `expect_height`/`expect_block_hash`
+precondition plus a rebuild on `409 tip-mismatch`), not mutual exclusion,
+because a branch never mutates the trunk. `VerifyHeaderOnce`
+([ctam_miner.cpp:434](src/node/ctam_miner.cpp#L434)) states and honours this:
+branch-based, never commits, never resizes, no `GetCtamTrunkMutex()`.
+
+The `trunk-write-discipline.md` work items are further along than that document
+claims: **W1** (no trunk writes in verification), **W2** (branch-based verify,
+retained lineages + `clone_from`), and **W3** (node-scoped client —
+`chainman.GetCtamMiningBackend()` at [validation.cpp:118](src/validation.cpp#L118),
+not a `CtamMiningBackend` per call) have all landed, and the typed
+`VALID / INVALID_HEADER / BRANCH_STATE_MISMATCH / TRUNK_MOVED / BACKEND_UNAVAILABLE`
+taxonomy plus `IsTimeout()` handling covers much of **W4**. The doc's §3
+deletion table and §6 ordering note are stale and should be trued up (`W10`).
+
+What genuinely remains is the one cost that document already books as **W4** and
+declines to call a bug: `ContextualCheckBlockHeader` is
+`EXCLUSIVE_LOCKS_REQUIRED(::cs_main)`, the digest cannot be computed in-process,
+so a synchronous round-trip inside the `cs_main` window survives. W4's open
+question — *"whether the check can be hoisted out of the lock-held path at all"* —
+is the design decision, and it is recorded there, not here.
+
+**What to do first is measure, not patch.** The one piece of evidence in hand
+points away from a lock: `rpc_rawtransaction` (item 5) is listed here as
+`generatetoaddress > 30 s` yet **passed twice** in small batches this session,
+and the run that produced this list OOM-ed a 24 GB machine at 4 jobs. So re-run
+the group at `--jobs 1` and see what survives before attributing anything to
+contention.
 
 1. [ ] p2p_node_network_limited --v1transport — `getpeerinfo` > 30 s
 2. [ ] p2p_node_network_limited --v2transport — `getpeerinfo` > 30 s
@@ -476,14 +518,97 @@ to a malformed header.
        neither verdict there depends on the work, so it no longer solves.
 2. [x] interface_http — **passes**. The 4 MB filler body parses as a header
        with `nMajorWorkCtxSize` 0, so `bad-major-work-ctx-size`, not `high-hash`.
-3. [ ] mining_mainnet — `not(bad-diffbits == None)`
-4. [ ] mining_basic — `TestBlockValidity failed: time-too-new` (block timestamp)
-5. [ ] rpc_blockchain --v1transport / --v2transport — same `time-too-new`
-6. [ ] wallet_create_tx — same `time-too-new`
+3. [ ] mining_mainnet — `not(bad-diffbits == None)`. **Needs redesign, and then
+       hits the same wall as `tool_signet_miner`.** Not a fixture-format problem:
+       `data/mainnet_alt.json` holds only `timestamps` and `nonces` arrays (2016
+       each) and the test builds BNG `CBlock`s itself, so the blocks deserialize
+       fine. Three separate mismatches, in increasing order of severity:
 
-4–6 share one cause: `create_block()` defaults `nTime` to `time.time() + 600`,
-and a CTAM solve now takes long enough that the block ages past the 2 h window
-in some paths. Check before treating them as consensus problems.
+       1. **It starts at Bitcoin's difficulty.**
+          [mining_mainnet.py:62](test/functional/mining_mainnet.py#L62) sets
+          `nBits = DIFF_1_N_BITS` (`0x1d00ffff`) for every block below 2016. BNG
+          mainnet's `powLimit` is `0000ffff…` = `0x1f00ffff`
+          ([chainparams.cpp:152](src/kernel/chainparams.cpp#L152)), and its
+          genesis is mined at that value
+          ([:197](src/kernel/chainparams.cpp#L197)). With no retarget before
+          2016, the expected `nBits` at height 1 is `0x1f00ffff`, so the very
+          first `submitblock` returns `bad-diffbits` — which is the reported
+          failure, at height 1, not at the retarget boundary.
+       2. **Its retarget narrative is Bitcoin's, not GIP-0003's.** The test's
+          point is DIFF_1 → DIFF_4 at height 2016 (`next.bits`, `next.difficulty`
+          at [:103-106](test/functional/mining_mainnet.py#L103)). Under GIP-0003
+          retargets *alternate* between the energy field and
+          `nMajorWorkCtxSize` on a schedule derived from parent median time past,
+          so at a boundary that falls in a memory week `nBits` carries forward
+          and the adjustment lands on the other field entirely. The assertion
+          would then be checking the wrong field, not merely the wrong number.
+       3. **The nonces are SHA256d artifacts.** All 2016 were ground against
+          Core's PoW. BNG has no SHA256d work check, but it does have a CTAM one
+          (`CheckCtamProofOfWork` under `fCheckPOW`), and these nonces do not
+          satisfy it — so every block fails even once 1 and 2 are fixed. The
+          chain would have to be re-ground through CTAM.
+
+       And that is where it becomes a decision rather than work. Re-grinding
+       2016 blocks at `0x1f00ffff`, using the ~500 hashes/s measured for
+       `tool_signet_miner` in group 9:
+
+       | target | ratio vs regtest | expected attempts | time at 500/s |
+       |---|---|---|---|
+       | regtest `0x207fffff` | 1 | 2 | instant |
+       | BNG mainnet `0x1f00ffff` | ~32768× harder | ~65 k | ~130 s **per block** |
+       | × 2016 blocks | | | **~73 hours** |
+
+       (Arithmetic from the compact-target ratio
+       `(0x7fffff·2^232)/(0xffff·2^224) ≈ 32768`, against group 9's measured
+       rate — not re-measured here.) So `mining_mainnet` belongs with
+       `tool_signet_miner`: it cannot pass as written on any machine, and the
+       real question is whether BNG wants a CTAM-feasible mainnet difficulty for
+       tests (a `-ctamtestdiffbits`-style override already exists at
+       [validation.cpp:98](src/validation.cpp#L98)) or whether this test should
+       assert the GIP-0003 retarget schedule directly from
+       `GetNextWorkRequired`/`GetNextCtamMajor` without replaying 2016 blocks.
+       The latter is almost certainly the right shape and would test more than
+       the original did.
+4. [~] mining_basic — `TestBlockValidity failed: time-too-new` (block timestamp)
+5. [~] rpc_blockchain --v1transport / --v2transport — same `time-too-new`
+6. [~] wallet_create_tx — same `time-too-new`
+
+**Cause found; fix applied but UNVERIFIED** (the test runner could not be
+invoked at the end of this session — tooling outage, not a test failure). Re-run
+`./run-all-tests.sh --jobs 1 wallet_create_tx.py mining_basic.py rpc_blockchain.py`
+to confirm before ticking these.
+
+The old diagnosis above — `create_block()` defaulting `nTime` to
+`time.time() + 600` — was **wrong**. That default is only reached when neither
+`ntime` nor a template `curtime` is given, and +10 min against a node running at
+real time is well inside the 2 h window.
+
+The actual cause is a single framework constant:
+
+```
+# test/functional/test_framework/blocktools.py
+TIME_GENESIS_BLOCK = 1296688602   # <- Bitcoin's regtest genesis (2011-02-02)
+```
+
+BNG's regtest genesis is **1598880000** (2020-08-31,
+[chainparams.cpp:640](src/kernel/chainparams.cpp#L640)). All three tests do
+`setmocktime(TIME_GENESIS_BLOCK)` and then mine — `wallet_create_tx.py:30`,
+`mining_basic.py:72`, `rpc_blockchain.py:110`. With Core's value the node's
+clock sits ~9 years *before* its own genesis, while a new block's timestamp
+still has to exceed the genesis median-time-past, so every block is
+`time-too-new`. Changed to BNG's value.
+
+This is the same failure this session already hit and *empirically confirmed*
+in `rpc_getblockstats`: its fixture mocktime of 1525107225 (2018) produced
+exactly `time-too-new`, and moving it past the regtest genesis fixed it.
+1296688602 is earlier still, so the mechanism is established even though these
+three tests have not yet been re-run.
+
+Reach is wider than this group: `TIME_GENESIS_BLOCK` is also used by
+`wallet_listdescriptors.py` as the expected descriptor `timestamp` (a wallet
+born on a fresh chain is stamped with the genesis time, so those six assertions
+were wrong too) and by `feature_cltv.py:64` as a past locktime (still past
+under the new value, so unaffected).
 
 ---
 
@@ -496,6 +621,57 @@ in some paths. Check before treating them as consensus problems.
 
 All four are "chain height is 0 after a restart that should have rebuilt it" —
 CTAM trunk reconciliation on reindex.
+
+### Startup ordering on `-reindex` (verified by reading `init.cpp`)
+
+`ctam_sync.{h,cpp}` contain **zero** references to reindex — CTAM sync has no
+reindex awareness at all. The init sequence is:
+
+| [`init.cpp`](src/init.cpp) | what happens |
+|---|---|
+| [:1933](src/init.cpp#L1933) | `initload` thread starts `ImportBlocks(...)` — **asynchronous**. On reindex this is what rebuilds the index and calls `ActivateBestChain()` to reconnect every block. |
+| [:1969-1974](src/init.cpp#L1969) | init waits for **the genesis block only** (`TipBlock()` non-null). The comment at [:1958-1968](src/init.cpp#L1958) states that on reindex / reindex-chainstate the tip is connected by `ActivateBestChain()` on that thread. |
+| [:1987](src/init.cpp#L1987) | `chain_active_height` is read from whatever is connected at that instant. |
+| [:2012](src/init.cpp#L2012) | `node.ctam_sync->EnsureAlignedTo(chainman, ActiveTip())` — **aligns the CTAM trunk to that possibly-partial tip**. |
+| [:2018](src/init.cpp#L2018) | `RegisterValidationInterface(node.ctam_notifications.get())` — **after** `ImportBlocks` has been running for a while. |
+
+The comment at [:2002-2007](src/init.cpp#L2002) justifies this placement as
+"after chainstate load, before `connman->Start()`". That premise holds on a
+normal start and is **false exactly on reindex**, where chainstate load is still
+in flight on the initload thread. So the failing group is the one case the
+placement did not account for.
+
+Two distinct consequences, both from the ordering above:
+
+- **A. Alignment races the import.** `EnsureAlignedTo` can snapshot a chain that
+  is still being rebuilt — plausibly height 0 — and align the trunk to that.
+- **B. Connect notifications are dropped.** Every `BlockConnected` fired by
+  `ImportBlocks` before `:2018` reaches no subscriber, so the trunk never learns
+  about those blocks. This is not reindex-specific: it applies to `-loadblock`
+  too (`feature_loadblock` is in the never-reported list).
+
+**This race also exists in Core, but is benign there.** Core has no trunk to
+keep aligned, so a partially-connected chain at the moment of the height capture
+costs nothing, and by the time the test's `getblockcount()` RPC lands
+`ImportBlocks` has finished. BNG made the same race consequential by hanging
+trunk alignment and a notification subscription off it.
+
+**Still a hypothesis for the failures themselves.** The ordering is verified; that
+it *produces* these four results is not. Confirm from a failing node's
+`debug.log`: look for alignment to a low height followed by `ctam-state-mismatch`
+/ `ctam-unavailable` on subsequent connects, or a trunk that never advances. For
+item 4 specifically, check whether the `InitError` at
+[:2014](src/init.cpp#L2014) (`Failed to align CTAM trunk state to the active
+chain: …`) is firing *instead of* the `Corrupted block database detected` message
+the test waits for — that would explain the wrong-error timeout directly.
+
+Fix shape (node-side, not attempted here — it is an init-ordering change on a
+path that cannot be validated without running the suite): register
+`CtamChainNotifications` **before** the initload thread starts, so no connect
+event is lost, and move trunk alignment to after import completes (or make it
+idempotent and re-run it when the import finishes). Both belong with `W8`
+("repair, not prevention") in
+[`open-work-items-post-reorg.md`](doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/open-work-items-post-reorg.md).
 
 ---
 

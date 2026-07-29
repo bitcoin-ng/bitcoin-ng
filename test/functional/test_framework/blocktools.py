@@ -52,8 +52,12 @@ MAX_BLOCK_SIGOPS_WEIGHT = MAX_BLOCK_SIGOPS * WITNESS_SCALE_FACTOR
 MAX_STANDARD_TX_SIGOPS = 4000
 MAX_STANDARD_TX_WEIGHT = 400000
 
-# Genesis block time (regtest)
-TIME_GENESIS_BLOCK = 1296688602
+# Genesis block time (regtest). BNG's regtest genesis is 1598880000
+# (src/kernel/chainparams.cpp), not Core's 1296688602. Tests set mocktime to
+# this and then mine; with Core's value the node's clock sits ~9 years before
+# its own genesis, so every mined block comes back "time-too-new" because the
+# block timestamp still has to exceed the real genesis median-time-past.
+TIME_GENESIS_BLOCK = 1598880000
 
 MAX_FUTURE_BLOCK_TIME = 2 * 60 * 60
 

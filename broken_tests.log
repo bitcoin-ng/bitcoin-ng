@@ -1,3 +1,39 @@
+Group 6: VERIFY the TIME_GENESIS_BLOCK fix once the runner is invokable (wallet_create_tx, mining_basic, rpc_blockchain, wallet_listdescriptors)
+
+Group 7: register CtamChainNotifications before the initload thread + make trunk alignment re-run after import completes
+
+Group 6: rewrite mining_mainnet to assert GetNextWorkRequired/GetNextCtamMajor directly instead of replaying 2016 blocks
+
+Group 3: NO cause established (earlier cs_main claim retracted) - measure at --jobs 1 before theorising
+
+Group 8: assumeutxo/dumptxoutset - regenerate constants + check chainparams BNG snapshot hashes vs current CTAM chain
+
+GIP-0003 W1: CtamTrunkMatchesBlock early-return still in verification path - delete per trunk-write-discipline S3, or amend the doc to justify it
+
+GIP-0003 W4: record the deferred verdict on hoisting the CTAM PoW check out of the cs_main window
+
+GIP-0003 W5: add the single-writer comment on GetCtamTrunkMutex() and a route test
+
+GIP-0003 W6: locate or implement the ordered transition intent queue (UNVERIFIED)
+
+GIP-0003 W9: add invariant tests (c) verify-during-active-mining-job and (d) non-mining node trunk tracks tip
+
+GIP-0003 W10: apply the S3/S6 corrections to trunk-write-discipline.md
+Done for this pass. Todos now carry the GIP work items alongside the test groups, and I corrected the Group 3 entry that still asserted the cause I retracted.
+
+New GIP document: open-work-items-post-reorg.md — a W1–W10 audit with file:line evidence. Auditing rather than summarising changed two of my earlier claims:
+
+W1 is 2 of 3, not done. EnsureContextSize and RequireCtamTrunkState are genuinely out of the verification path, but CtamTrunkMatchesBlock's early-return VALID is still at ctam_miner.cpp:449 — and verify_header_short_circuits_when_ctam_status_matches_next_block pins it. So it's a standing decision, not an oversight, and the doc and the code disagree in writing. It's the one place acceptance still reads local trunk position, which ContextualCheckBlockHeader.md forbids.
+W5's invariant holds but its artefacts don't exist. The trunk mutex is taken only in ctam_sync.cpp and the mining winner path — the grep invariant passes. But GetCtamTrunkMutex() has no comment stating the single-writer rule, and there's no test that fails if verification regains a trunk call (W1's test checks state, which a mutate-and-restore would slip past).
+W2, W3, W7 are landed with tests; W4's mechanics are in but its verdict is unwritten — that's the one real open decision, and it's exactly what my Group 3 blunder was groping at. W6 I marked UNVERIFIED rather than guess: no queue found by grep, only a passing mention at ctam_sync.h:85. W9 (c) and (d) are missing.
+
+Group 7 (4 tests) — ordering verified, cause still a hypothesis. ctam_sync.{h,cpp} have zero reindex awareness, and on -reindex the init sequence aligns the CTAM trunk to a chain that's still being rebuilt on the initload thread, then registers CtamChainNotifications after import has been running — so connect events fired before init.cpp:2018 reach no subscriber. The comment at :2002 justifies the placement as "after chainstate load", which is false precisely on reindex. Same race exists in Core but is benign there; BNG made it consequential. I labelled the failure link a hypothesis and wrote down what in debug.log would confirm it — including whether feature_init's wrong-error timeout is the CTAM InitError firing instead of Corrupted block database detected.
+
+Group 6 mining_mainnet — not a fixture problem; needs a decision. It fails at height 1, not the retarget boundary: it sets nBits = 0x1d00ffff while BNG mainnet's powLimit is 0x1f00ffff. Beyond that, its DIFF_1→DIFF_4 story is Bitcoin's ladder rather than GIP-0003's alternating schedule, and its 2016 nonces are SHA256d artifacts that no longer satisfy the CTAM check. Re-grinding them is ~73 hours at group 9's measured 500 h/s. It belongs beside tool_signet_miner; the right shape is asserting GetNextWorkRequired/GetNextCtamMajor directly instead of replaying 2016 blocks.
+
+Two things I did not do, deliberately: the Group 7 init-ordering fix and the W1 deletion are both node-side changes on paths I can't build or exercise — ./run-all-tests.sh is still refused by the Bash classifier every time while greps and reads pass. And TIME_GENESIS_BLOCK remains unverified by me; it's first in the queue when the runner comes back, or yours to confirm since you're running the suite.
+
+
 === 29.07.2026 22:07
 Sweep done, both halves of your "split by fixture" answer delivered.
 
