@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2018-2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the Partially Signed Transaction RPCs.
@@ -926,7 +927,10 @@ class PSBTTest(BitcoinTestFramework):
         assert_equal(analysis['error'], 'PSBT is not valid. Input 0 has invalid value')
 
         self.log.info("PSBT with signed, but not finalized, inputs should have Finalizer as next")
-        analysis = self.nodes[0].analyzepsbt('cHNidP8BAHECAAAAAZYezcxdnbXoQCmrD79t/LzDgtUo9ERqixk8wgioAobrAAAAAAD9////AlDDAAAAAAAAFgAUy/UxxZuzZswcmFnN/E9DGSiHLUsuGPUFAAAAABYAFLsH5o0R38wXx+X2cCosTMCZnQ4baAAAAAABAR8A4fUFAAAAABYAFOBI2h5thf3+Lflb2LGCsVSZwsltIgIC/i4dtVARCRWtROG0HHoGcaVklzJUcwo5homgGkSNAnJHMEQCIGx7zKcMIGr7cEES9BR4Kdt/pzPTK3fKWcGyCJXb7MVnAiALOBgqlMH4GbC1HDh/HmylmO54fyEy4lKde7/BT/PWxwEBAwQBAAAAIgYC/i4dtVARCRWtROG0HHoGcaVklzJUcwo5homgGkSNAnIYDwVpQ1QAAIABAACAAAAAgAAAAAAAAAAAAAAiAgL+CIiB59NSCssOJRGiMYQK1chahgAaaJpIXE41Cyir+xgPBWlDVAAAgAEAAIAAAACAAQAAAAAAAAAA')
+        # Regenerated on a BNG chain: the published vector carries a Core
+        # signature, and GIP-0002's sighash fork id makes it unverifiable here,
+        # so analyzepsbt reported 'updater' instead of 'finalizer'.
+        analysis = self.nodes[0].analyzepsbt('cHNidP8BAHECAAAAAZBSmD528FN2H2fdKWiFNe1PW1NyR+nkTPogf+2WQzcjAQAAAAD9////AgBaYgIAAAAAFgAUyeq5AjrOncNVduAW8zL0ZqhbT8nwX5MDAAAAABYAFAnz9eHcboV6K8+07M8HJRv8fNOlAAAAAAABANoCAAAAATW5ntTi4WXeKtd/G7pIBJNYybt0BEXzyD69s+g6pbyoAAAAAGlGMEMCIB0fpkI7mJ41FWb+pyfEUxzcDKOak0gaLZl1mBX3KkyWAh867MszHHJK2D0KB1kAIE6bUy3EotcRiT/ogrUFVwHXASECJ9hboBEnbPJbUd9qGIt15gSzh3CkYrLQ6fsvyDnvXT/9////AuT/DyQBAAAAFgAUqTO/rfmtFamx3C9yuIEAXnhCQ9UA4fUFAAAAABYAFOoblyh2H31U+6W2ym37xkaIyO7eZQAAAAEBHwDh9QUAAAAAFgAU6huXKHYffVT7pbbKbfvGRojI7t4iAgPgwNH5V9sr/3VM8XnXFPhGMWfOzIkHeJxBonE3Tsdxg0cwRAIgLvWnbW7IgBbdV24FjtUrhr2gOTR6VOGKKzipXfawafMCIDPN62l5HoXu4nR5PQdtgF0XZQ1quwjxSXT9txkiJKpKASIGA+DA0flX2yv/dUzxedcU+EYxZ87MiQd4nEGicTdOx3GDGOX9ar9UAACAAQAAgAAAAIAAAAAAAAAAAAAiAgN2LA5tC1/ublsXTs9hO7ll3SpOf6iy6DKRvJlccNXh0xjl/Wq/VAAAgAEAAIAAAACAAAAAAAEAAAAAIgICITSHKUgLcq4+kVPf/AYNtrzHQWstLiSUgkleiAEc6FMY5f1qv1QAAIABAACAAAAAgAAAAAACAAAAAA==')
         assert_equal(analysis['next'], 'finalizer')
 
         analysis = self.nodes[0].analyzepsbt('cHNidP8BAHECAAAAAfA00BFgAm6tp86RowwH6BMImQNL5zXUcTT97XoLGz0BAAAAAAD/////AgCAgWrj0AcAFgAUKNw0x8HRctAgmvoevm4u1SbN7XL87QKVAAAAABYAFPck4gF7iL4NL4wtfRAKgQbghiTUAAAAAAABAR8A8gUqAQAAABYAFJUDtxf2PHo641HEOBOAIvFMNTr2AAAA')

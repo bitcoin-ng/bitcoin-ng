@@ -183,23 +183,57 @@ stays `bc1…` on purpose: it tests a foreign HRP.
 
 ### Not actually this group
 
-- [ ] **rpc_validateaddress** — its vectors are *mainnet* BIP-173 reference
-      addresses (`bc1…`), and BNG's mainnet HRP is `bng` (`tbng` for testnet,
-      `bngr` for regtest — [chainparams.cpp:216](src/kernel/chainparams.cpp#L216)).
-      So every vector is a foreign HRP and collapses to the generic
-      "Invalid or unsupported Segwit (Bech32) or Base58 encoding."
-      Needs the same careful treatment as `rpc_invalid_address_message` but
-      against `bng`, **and** a decision first: these are BIP-173's published
-      reference vectors, and re-encoding them means the test no longer checks
-      the reference vectors it claims to.
+- [x] **rpc_validateaddress** — **passes**. Its vectors were *mainnet* BIP-173
+      reference addresses (`bc1…`), and BNG's mainnet HRP is `bng` (`tbng` for
+      testnet, `bngr` for regtest —
+      [chainparams.cpp:216](src/kernel/chainparams.cpp#L216)), so every vector
+      was a foreign HRP and collapsed to the generic "Invalid or unsupported
+      Segwit (Bech32) or Base58 encoding."
 
-- [ ] **rpc_psbt** — the address fix landed; it now fails at
-      [rpc_psbt.py:799](test/functional/rpc_psbt.py#L799) comparing a *signed*
-      PSBT against a fixture. Cause found and it is not bech32: BNG mixes
+      Decision taken: the `bc1` vectors are re-encoded under `bng`, keeping the
+      witness version and program byte for byte, recomputing the checksum with
+      the same variant (bech32 vs bech32m) the reference vector used, and
+      reproducing each vector's deliberate defect exactly (corrupt checksum,
+      mixed case, out-of-charset character, oversized program, bad padding, …).
+      Every re-encoded vector was verified to yield the *same* validateaddress
+      error string as the reference vector it came from; only the
+      `error_locations` offsets shift, because `bng` is one character longer
+      than `bc`. The `tc1`/`tb1` vectors are kept verbatim — their defect *is*
+      the HRP, and they are still foreign on BNG.
+
+      To answer the "no longer checks the published vectors" objection, the
+      untouched BIP-173/350 vectors are kept in a new `BITCOIN_MAINNET_DATA`
+      list, asserting the one thing they can still assert on BNG: a Bitcoin
+      mainnet address is never valid here. The rationale is written into the
+      test's module docstring.
+
+- [x] **rpc_psbt** — **passes**. Cause was as diagnosed: BNG mixes
       `BNG_REPLAY_PROTECTION_FORKID = 0x00474E42` into the sighash
       ([interperter.h:41](src/script/interpreter.h#L41), GIP-0002), so every
-      signature in a Core-derived fixture is wrong here. The BIP-174 signer and
-      combiner vectors in `data/rpc_psbt.json` must be regenerated on BNG.
+      signature in a Core-derived fixture is wrong here. Regenerated on a BNG
+      regtest chain, by exact string replacement so the file's formatting and
+      all unrelated vectors stay byte-identical (9 lines changed):
+
+      - `signer[0].result`, `signer[1].result` — re-signed. `signer[2..5]`
+        needed no change (those vectors do not produce signatures).
+      - `combiner[0]` — its `combine` inputs *are* the two signer results, so
+        the substitution carries, and its `result` was recomputed.
+        `combiner[1]` verified unchanged — combining is a pure merge, so the
+        note's claim that the combiner vectors were broken was wrong.
+      - `finalizer[0]` / `extractor[0]` — these *were* broken, which the note
+        missed: finalization has to assemble a scriptSig from signatures that
+        verify, and Core's do not. Rebuilt from the regenerated signatures, so
+        the BIP-174 sign → combine → finalize → extract chain stays intact.
+        Note the finalizer input now equals the combiner output; they differed
+        before only because the published vector came from a different signer,
+        and Core's deterministic (RFC6979) nonces make them identical here.
+      - `creator[0]` verified unchanged (pure tx construction).
+
+      One hardcoded literal in `rpc_psbt.py` itself had the same problem: the
+      signed-but-not-finalized PSBT at the `analyzepsbt` "Finalizer as next"
+      check reported `updater`, because its Core signature does not verify.
+      Replaced with an equivalent PSBT minted on a BNG chain (one signed,
+      unfinalized P2WPKH input, two outputs).
 
 ---
 
@@ -214,18 +248,111 @@ separate test datadirs, and it is exactly what `interface_rpc` received).
 
 1. [x] interface_rpc — **passes**
 2. [x] wallet_importdescriptors — **passes**
-3. [ ] rpc_getblockstats — genesis fixed, but see below
+3. [x] rpc_getblockstats — **passes**, see below
 4. [ ] p2p_headers_sync_with_minchainwork — genesis fixed, now `getbestblockhash` > 120 s (group 3)
 
-- [ ] **rpc_getblockstats** — the deeper problem is `data/rpc_getblockstats.json`:
-      a fixture of pre-mined *blocks* generated under Core's rules. `submitblock`
-      rejects them on BNG, so the tip never leaves 0 and every later assertion
-      fails with `Target block height 101 after current tip 0 (-8)`. The test has
-      a `--gen-test-data` mode; the fixture needs regenerating on a BNG chain.
+- [x] **rpc_getblockstats** — **passes**. The deeper problem was
+      `data/rpc_getblockstats.json`: a fixture of pre-mined *blocks* generated
+      under Core's rules. `submitblock` rejected them on BNG (BNG's header
+      carries GIP-0003's extra field, so they do not even parse), the tip never
+      left 0, and every later assertion failed with `Target block height 101
+      after current tip 0 (-8)`. Regenerated on a BNG regtest chain.
 
-Worth a sweep for other Core-derived constants baked into tests (genesis hashes,
-chain params, pre-signed transactions, pre-mined blocks) — this and the group 1
-JSON fixtures suggest there are more.
+      Two constants in the test had to follow the new tip block:
+      `utxo_size_inc` 441 → 435 and `utxo_size_inc_actual` 300 → 294.
+      `utxo_increase` (6), `utxo_increase_actual` (4) and every genesis
+      assertion were verified unchanged, and block 102's stats came out
+      identical to Core's fixture in every field except hash and time.
+
+      Three things the stock `--gen-test-data` mode cannot do any more, worked
+      around in a throwaway driver rather than by editing the test:
+
+      1. It calls `createwallet` but the test never marks itself as using a
+         wallet, so the node comes up with `-disablewallet` and the RPC is
+         missing. The driver reuses the framework's own deterministic-coinbase
+         wallet instead.
+      2. Its `mocktime` (1525107225, 2018-04-30) predates BNG's regtest genesis
+         (1598880000, 2020-08-31), so every mined block came out
+         `time-too-new`. The fixture now uses 1769169600 — BNG's mainnet
+         genesis timestamp.
+      3. It calls `settxfee`, which this Core baseline has deprecated behind
+         `-deprecatedrpc=settxfee`.
+
+      **Left for a decision:** regenerating with the current wallet defaults
+      makes change follow the *recipient's* address type, so with these legacy
+      sends nothing is segwit and the fixture's `swtxs` / `swtotal_size` /
+      `swtotal_weight` all go to 0 — silently dropping that coverage. The
+      fixture was therefore generated with `-changetype=bech32`, which restores
+      it (`swtxs` 2, vs 4 in Core's, the remainder being coin-selection drift).
+      That flag lives only in the throwaway driver, so a future
+      `--gen-test-data` run will *not* reproduce this fixture.
+
+---
+
+## Group 1b — Core-derived signatures and pre-mined blocks — SWEPT
+
+The sweep this section used to ask for, now done. Every functional test carrying
+a long hex/base64 literal was checked, and the result splits cleanly in two.
+
+**Signatures — clean.** Only `rpc_psbt` was ever affected, and it is fixed
+above. Three other candidates carry Core-signed transactions but **pass**,
+because nothing in them ever verifies a signature — the literals are only
+decoded or echoed back:
+
+| test | literals | why it is fine |
+|---|---|---|
+| `rpc_decodescript` | signatures, imposter pushes, 4 raw txs | `decodescript`/`decoderawtransaction` parse only |
+| `rpc_rawtransaction` | 2 raw txs, a coinbase | decode-only |
+| `wallet_signrawtransactionwithwallet` | BIP-143 raw tx, a witness stack | the witness is echoed in an `errors` field, never verified |
+
+These are worth leaving alone: script *parsing* is inherited from Core
+unchanged, so the published vectors still test something real, and re-signing
+them would trade external vectors for a snapshot of ourselves.
+
+**Pre-mined blocks — two latent failures, neither running today.** BNG's header
+carries GIP-0003's `nMajorWorkCtxSize`/`nMinorWorkRounds`, so Core block hex
+does not even deserialize here (`from_hex(CBlock(), ...)` yields `ntx = 0`,
+exactly as with `rpc_getblockstats.json` before it was regenerated):
+
+- [ ] **feature_signet** — `signet_blocks` is 10 pre-mined Core signet blocks.
+      Confirmed unparseable as BNG blocks, so `submitblock` would reject them.
+      Currently *masked*: the test dies earlier at
+      [feature_signet.py:90](test/functional/feature_signet.py#L90) with
+      `'generatetoaddress' RPC took longer than 30 seconds`, which is a CTAM
+      mining timeout (group 3), not a fixture problem. Regenerating this fixture
+      also needs a signet challenge signer, so it is a separate job — and it
+      cannot be verified until the mining timeout is fixed.
+- [ ] **tool_bitcoin_chainstate** — `block_one` is Bitcoin *mainnet* block 1
+      (prev hash is Bitcoin's genesis). Same parse failure. Currently *masked*:
+      the test skips entirely via `skip_if_no_bitcoin_chainstate()` because the
+      `bitcoin-chainstate` binary is not built here, so this cannot be verified
+      either.
+
+---
+
+## Group 1c — replay protection was never asserted (new test)
+
+Found while doing the sweep, and arguably the reason the Core-signed fixtures
+survived so long: **nothing tested that a Core signature fails on BNG.**
+`src/test/bng/replay_protection_tests.cpp` covers only the positive direction —
+that signatures committing to `BNG_REPLAY_PROTECTION_FORKID` verify.
+
+- [x] **feature_bng_replay_protection** — new, **passes**. Asserts the negative
+      direction, which is the property replay protection actually rests on:
+
+      1. Legacy P2PKH and SegWit v0 P2WPKH spends signed with Core's preimage
+         (the framework's existing `sign_input_legacy_old` /
+         `sign_input_segwitv0_old`) are rejected by the mempool with
+         `script-verify-flag-failed`, while the *same* transaction signed with
+         BNG's preimage is accepted and relayed. Testing both directions means
+         the test cannot pass by rejecting everything.
+      2. A genuine Core artifact — the fully-signed BIP-174 PSBT that
+         `data/rpc_psbt.json` carried until it was regenerated — still decodes
+         (GIP-0002 changes the sighash, not the encoding) but cannot be
+         finalized, and `analyzepsbt` does not report `finalizer`.
+
+      Verified non-vacuous by mutation: substituting a BNG signature for the
+      Core one makes the tx accepted (`allowed=True`) and the test fail.
 
 ---
 
