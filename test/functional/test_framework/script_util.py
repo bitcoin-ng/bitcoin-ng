@@ -36,6 +36,10 @@ from test_framework.script import (
     hash160,
 )
 
+from test_framework.segwit_addr import (
+    REGTEST_BECH32_HRP,
+    encode_segwit_address,
+)
 from test_framework.util import assert_equal
 
 # Maximum number of potentially executed legacy signature operations in validating a transaction.
@@ -66,7 +70,10 @@ DUMMY_MIN_OP_RETURN_SCRIPT = CScript([OP_RETURN] + ([OP_0] * (MIN_PADDING - 1)))
 assert len(DUMMY_MIN_OP_RETURN_SCRIPT) == MIN_PADDING
 
 PAY_TO_ANCHOR = CScript([OP_1, bytes.fromhex("4e73")])
-ANCHOR_ADDRESS = "bcrt1pfeesnyr2tx"
+# Derived rather than written out: the same witness program renders as
+# bcrt1pfeesnyr2tx on Core's regtest and bngr1pfeesmhajpw on BNG's, and only
+# the HRP differs.
+ANCHOR_ADDRESS = encode_segwit_address(REGTEST_BECH32_HRP, 1, bytes.fromhex("4e73"))
 
 def key_to_p2pk_script(key):
     key = check_key(key)

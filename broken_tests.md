@@ -137,29 +137,104 @@ update its status here. Groups are ordered by (tests cleared ÷ effort).
 
 ---
 
-## Group 1 — bech32 HRP: `bcrt1` vs `bngr1` (10 tests)
+## Group 1 — bech32 HRP: `bcrt1` vs `bngr1` (10 tests) — DONE
 
-BNG regtest's HRP is `bngr`, but `test_framework` and many fixtures still carry
-Core's hardcoded `bcrt1`. Purely a test-side constant problem — no node change.
-Two sub-cases: literal address mismatches, and Bech32 *error wording*.
+BNG regtest's HRP is `bngr`, but the framework and its fixtures still carried
+Core's `bcrt1`. Test-side only; no node change. Every literal was converted by
+decoding it and re-encoding under `REGTEST_BECH32_HRP`, so the payloads are
+untouched and only the HRP and checksum differ. The converter reproduced, from
+Core's addresses alone, exactly the `bngr` strings the failures had reported —
+which is what makes this a mechanical change rather than a guess.
 
-Addresses:
-1. [ ] rpc_decodescript — `not(bcrt1pfeesnyr2tx == bngr1pfeesmhajpw)`
-2. [ ] rpc_deriveaddresses — `not(['bngr1qjqmx…'] == ['bcrt1qjqmx…'])`
-3. [ ] rpc_generate — `not(bngr1qw508… == bcrt1qw508…)`
-4. [ ] rpc_psbt — `Invalid Bitcoin address: bcrt1qmpwzkuw… (-5)`
-5. [ ] wallet_hd — `Invalid Bitcoin address: bcrt1qmevj8zf… (-5)`
-6. [ ] wallet_importdescriptors — `Invalid or unsupported Segwit (Bech32) or Base58 encoding. (-5)`
-7. [ ] wallet_signer — `not(bngr1qm90ugl… == bcrt1qm90ugl…)`
-8. [ ] wallet_taproot — `not(bngr1p6rqemm… == bcrt1p6rqemm…)`
+1. [x] rpc_decodescript
+2. [x] rpc_deriveaddresses (both parameterizations)
+3. [x] rpc_invalid_address_message
+4. [x] wallet_hd
+5. [x] wallet_importdescriptors
+6. [x] wallet_labels
+7. [x] wallet_signer
+8. [x] wallet_taproot
+9. [x] interface_rpc
+10. [x] rpc_generate — bech32 part fixed; now fails elsewhere, see group 3a
 
-Error wording (the node collapses distinct Bech32 errors into one message):
-9. [ ] rpc_validateaddress — expected `Invalid Bech32 checksum`, got `Invalid or unsupported Segwit (Bech32) or Base58 encoding.`
-10. [ ] rpc_invalid_address_message — expected `Invalid Bech32 address program size (41 bytes)`, same generic message
+Structural changes worth knowing:
 
-See [[bng-regtest-bech32-hrp-mismatch]]. Note 9/10 may be a *node* regression
-rather than a test one: decide whether BNG intends to keep Core's specific
-Bech32 diagnostics before editing the expectations.
+- `REGTEST_BECH32_HRP` moved from `address.py` down into
+  [segwit_addr.py](test/functional/test_framework/segwit_addr.py), the lowest
+  bech32 module, and is re-exported from `address.py`. `script_util.py` needs
+  it but `address.py` imports `script_util`, so the constant had to live below
+  both.
+- `ANCHOR_ADDRESS` in [script_util.py](test/functional/test_framework/script_util.py)
+  is now derived from the HRP rather than written out.
+- [wallet_taproot.py](test/functional/wallet_taproot.py) hardcoded `"bcrt"` in
+  a call to `encode_segwit_address`.
+- The JSON fixtures `data/rpc_decodescript.json` and `data/rpc_psbt.json` also
+  held addresses. Changing an address inside `addr(...)` invalidates the
+  descriptor's `#checksum`, so those were recomputed with `descsum_create`.
+
+**`rpc_invalid_address_message` needed care and did not just get a substitution.**
+Its constants split three ways: 8 have valid checksums and are invalid only by
+segwit rules (re-encoded, defect preserved); 4 are *deliberately corrupted* at
+fixed character positions and assert exact `error_locations`. For those, the
+valid original was recovered by brute-forcing the corrupt positions, converted
+to `bngr`, then re-corrupted at the same indices — `bcrt` and `bngr` are both
+4 characters, so the asserted locations still hold. `BECH32_INVALID_PREFIX`
+stays `bc1…` on purpose: it tests a foreign HRP.
+
+### Not actually this group
+
+- [ ] **rpc_validateaddress** — its vectors are *mainnet* BIP-173 reference
+      addresses (`bc1…`), and BNG's mainnet HRP is `bng` (`tbng` for testnet,
+      `bngr` for regtest — [chainparams.cpp:216](src/kernel/chainparams.cpp#L216)).
+      So every vector is a foreign HRP and collapses to the generic
+      "Invalid or unsupported Segwit (Bech32) or Base58 encoding."
+      Needs the same careful treatment as `rpc_invalid_address_message` but
+      against `bng`, **and** a decision first: these are BIP-173's published
+      reference vectors, and re-encoding them means the test no longer checks
+      the reference vectors it claims to.
+
+- [ ] **rpc_psbt** — the address fix landed; it now fails at
+      [rpc_psbt.py:799](test/functional/rpc_psbt.py#L799) comparing a *signed*
+      PSBT against a fixture. Cause found and it is not bech32: BNG mixes
+      `BNG_REPLAY_PROTECTION_FORKID = 0x00474E42` into the sighash
+      ([interperter.h:41](src/script/interpreter.h#L41), GIP-0002), so every
+      signature in a Core-derived fixture is wrong here. The BIP-174 signer and
+      combiner vectors in `data/rpc_psbt.json` must be regenerated on BNG.
+
+---
+
+## Group 1a — Bitcoin Core's regtest genesis hash, hardcoded (4 tests) — DONE
+
+Found while working group 1. Core's regtest genesis
+`0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206` was written
+into four tests; BNG's is
+`fa25ba7dcf8eabb73aea26187ec7747d75ce9a6ccf33f70b188a752549f09312` (confirmed
+three ways: node `debug.log` at "Initializing chainstate", consistency across
+separate test datadirs, and it is exactly what `interface_rpc` received).
+
+1. [x] interface_rpc — **passes**
+2. [x] wallet_importdescriptors — **passes**
+3. [ ] rpc_getblockstats — genesis fixed, but see below
+4. [ ] p2p_headers_sync_with_minchainwork — genesis fixed, now `getbestblockhash` > 120 s (group 3)
+
+- [ ] **rpc_getblockstats** — the deeper problem is `data/rpc_getblockstats.json`:
+      a fixture of pre-mined *blocks* generated under Core's rules. `submitblock`
+      rejects them on BNG, so the tip never leaves 0 and every later assertion
+      fails with `Target block height 101 after current tip 0 (-8)`. The test has
+      a `--gen-test-data` mode; the fixture needs regenerating on a BNG chain.
+
+Worth a sweep for other Core-derived constants baked into tests (genesis hashes,
+chain params, pre-signed transactions, pre-mined blocks) — this and the group 1
+JSON fixtures suggest there are more.
+
+---
+
+## Group 3a — one CTAM mining job at a time (1 test, new)
+
+- [ ] **rpc_generate** — `BNG attempted to start a second CTAM mining job (-32603)`.
+      Surfaced only after the bech32 fix let the test get this far. A node-side
+      concurrency problem, not a test one: two mining requests overlap where the
+      backend allows only one. Related in spirit to group 3's RPC hangs.
 
 ---
 
@@ -339,15 +414,15 @@ Snapshot metadata and hashes are pinned to Core's chain; BNG's differ.
 2. [ ] tool_utils — bare `AssertionError`; `bitcoin-tx` json output mismatch against `test/util/data` fixtures
 3. [ ] rpc_createmultisig — bare `AssertionError`
 4. [ ] wallet_anchor — `not(False == True)`
-5. [ ] wallet_labels — `not(False == True)`
+5. [x] wallet_labels — **passes** (bech32, group 1)
 6. [ ] p2p_blockfilters — `Block sync timed out after 60s`
 7. [ ] wallet_groups — `Block sync timed out after 60s`
-8. [ ] p2p_headers_sync_with_minchainwork — bare `AssertionError`
+8. [x] p2p_headers_sync_with_minchainwork — moved: Core genesis hash (group 1a), now an RPC hang (group 3)
 9. [ ] feature_csv_activation — `Predicate ''''`
 10. [ ] p2p_v2_encrypted — `Predicate ''''`
-11. [ ] interface_rpc — batch JSON-RPC response shape mismatch
+11. [x] interface_rpc — **passes** (Core genesis hash, group 1a)
 12. [ ] rpc_scanblocks — `not(474612 == 490274)`
-13. [ ] rpc_getblockstats — `Target block height 101 after current tip 0 (-8)`
+13. [ ] rpc_getblockstats — moved to group 1a: Core-mined block fixture
 14. [ ] feature_config_args — still CTAM-connect-refused: the test overwrites `bitcoin.conf` via `util.write_config()`, wiping the injected `ctamresturl`. Needs a test-specific re-provision.
 
 ---

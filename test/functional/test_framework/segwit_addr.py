@@ -10,6 +10,12 @@ CHARSET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l"
 BECH32_CONST = 1
 BECH32M_CONST = 0x2bc830a3
 
+# BNG's regtest human-readable part, where Bitcoin Core uses "bcrt". It lives
+# here, in the lowest-level bech32 module, so that anything needing to encode a
+# regtest address can reach it -- `address.py` re-exports it, but that module
+# imports script_util, so script_util cannot import back from it.
+REGTEST_BECH32_HRP = "bngr"
+
 class Encoding(Enum):
     """Enumeration type to list the various supported encodings."""
     BECH32 = 1

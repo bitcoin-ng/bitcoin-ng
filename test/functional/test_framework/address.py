@@ -27,12 +27,14 @@ from test_framework.script_util import (
     scripthash_to_p2sh_script,
 )
 from test_framework.segwit_addr import (
+    REGTEST_BECH32_HRP,
     decode_segwit_address,
     encode_segwit_address,
 )
 
 
-REGTEST_BECH32_HRP = "bngr"
+# REGTEST_BECH32_HRP is defined in segwit_addr and re-exported here, where most
+# callers already look for address constants.
 
 # Keep the upstream names to avoid churn at call sites, but encode addresses for
 # BNG's regtest network rather than Bitcoin Core's "bcrt" regtest network.
