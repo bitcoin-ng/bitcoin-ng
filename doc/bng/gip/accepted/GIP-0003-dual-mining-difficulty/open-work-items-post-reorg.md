@@ -110,6 +110,10 @@ item's "done when". The §3 row naming
 
 This is the real remaining item, and it is a *decision*, not a defect.
 
+> Told as a deck of diagrams — the two call stacks side by side, what the lock
+> actually protects, and the split the code already points at:
+> [`doc/bng/diagrams/lock-analysis/w4-lock-scope/`](../../../diagrams/lock-analysis/w4-lock-scope/README.md).
+
 Landed: connection reuse (via `W3`); a per-call timeout
 ([`ctam_client.h:26`](../../../../../src/crypto/ctam_client.h) `timeout_ms`,
 `:348` `m_timeout_ms`); and the failure taxonomy that separates "invalid header"

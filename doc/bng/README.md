@@ -15,4 +15,15 @@ Initial *generation* release version is `v0.1.0` following semantic versioning s
 
 ## Improvement Proposals
 
-Changes proposed by BNG are tracked as [Generation Improvement Proposals (GIPs)](doc/bng/gip/README.md).
+Changes proposed by BNG are tracked as [Generation Improvement Proposals (GIPs)](gip/README.md).
+
+## Consensus
+
+[`consensus-rules.md`](consensus-rules.md) — which consensus operations require a
+lock and which do not, on both the BNG node and the CTAM daemon, plus a complete
+inventory of every lock in the picture and why it exists.
+
+[`diagrams/lock-analysis/`](diagrams/lock-analysis/README.md) — the `cs_main`
+census behind it: per-file classification, ranked lock-scope openers, call trees
+from a `headers` message down to the blocking socket, and the scripts to
+reproduce all of it.
