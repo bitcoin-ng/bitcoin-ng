@@ -1,0 +1,37 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  settled: { style: { fill: "#bbf7d0"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  open: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; stroke-dash: 4; font-color: "#422006" } }
+  wrong: { style: { fill: "#fecaca"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+  group: { style: { fill: "#f8fafc"; stroke: "#64748b"; font-color: "#0f172a"; bold: true } }
+}
+
+t: "9 — W4 on one canvas: what is settled, what is not, what was never true" { class: title }
+
+s: "SETTLED — mechanics landed" {
+  class: group
+  s1: "connection reuse (W3)" { class: settled }
+  s2: "per-call timeout, ctam_client.h:26" { class: settled }
+  s3: "five-way CtamVerificationStatus:\ninvalid header vs. could-not-evaluate" { class: settled }
+  s4: "the cs_main -> generation-mutex gate\nkeeps a batch's lineage alive (slide 7)" { class: settled }
+}
+
+o: "OPEN — the decision W4 actually asks for" {
+  class: group
+  o1: "stateless Flow 1: hoist to the pre-lock\nprefilter slot, or leave it under the lock?" { class: open }
+  o2: "keep the retained-branch cache\n(O(1) batch hashing, lock-coupled)\nor drop it (lock-free, re-hash per header)?" { class: open }
+  o3: "Flow 2: snapshot-then-replay,\nor stay fully under cs_main?" { class: open }
+}
+
+n: "NEVER ESTABLISHED — the claim that started this" {
+  class: group
+  n1: "that the round-trip causes observable RPC\ncontention. Asserted without measurement,\nsince retracted. One group-3 test passes\nat low parallelism." { class: wrong }
+  n2: "So this is a decision about shape and\nconsistency, not a fix for a measured bug." { class: wrong }
+}
+
+n2: "The reason to write the verdict down is slide 1: the shape is indefensible on its face even with no\nmeasurement, because the destructive path is already lock-free and the harmless one is not. Absent a\nrecorded decision, that asymmetry keeps getting rediscovered as a suspected bug — which is how W4 started." { class: note }

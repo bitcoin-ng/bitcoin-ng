@@ -1,0 +1,41 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  fn: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  needs: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a" } }
+  passenger: { style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 3; stroke-dash: 4; font-color: "#2e1065"; bold: true } }
+  idx: { shape: cylinder; style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  daemon: { shape: hexagon; style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+}
+
+t: "4 — Why the lock is there: it was inherited, and the CTAM call is a passenger" { class: title }
+
+f: "ContextualCheckBlockHeader()  —  AssertLockHeld(::cs_main)" {
+  class: fn
+
+  legit: "genuinely needs the block index" {
+    class: needs
+    a: "GetNextWorkRequired(pindexPrev)\n:4247" { class: needs }
+    b: "GetNextCtamMajor(pindexPrev)\n:4252" { class: needs }
+    c: "pindexPrev->GetMedianTimePast()\n:4280" { class: needs }
+  }
+
+  rider: "needs no block index at all" {
+    class: passenger
+    d: "CheckCtamProofOfWork :4257\n\nblocking REST round-trip" { class: passenger }
+  }
+}
+
+bi: "m_block_index\nGUARDED_BY(cs_main)\nblockstorage.h:277" { class: idx }
+dm: "CTAM daemon\nseparate process" { class: daemon }
+
+f.legit.a -> bi: "ancestry walk" { style: { stroke: "#1d4ed8"; stroke-width: 2 } }
+f.legit.b -> bi: "ancestry walk" { style: { stroke: "#1d4ed8"; stroke-width: 2 } }
+f.legit.c -> bi: "ancestry walk" { style: { stroke: "#1d4ed8"; stroke-width: 2 } }
+f.rider.d -> dm: "socket" { style: { stroke: "#6d28d9"; stroke-width: 3 } }
+
+n: "The lock is not there for CTAM. It is Bitcoin Core's precondition on this function, because the retarget\nmath walks ancestry — cheap, in-memory, bounded reads that genuinely need the map held still. The CTAM\nround-trip was added inside that function and inherited the lock by position, not by requirement." { class: note }

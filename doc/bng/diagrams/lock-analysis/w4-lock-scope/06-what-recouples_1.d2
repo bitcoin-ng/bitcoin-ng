@@ -1,0 +1,40 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  hdr: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a" } }
+  branch: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; stroke-dash: 4; font-color: "#422006" } }
+  cache: { shape: cylinder; style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  boom: { style: { fill: "#fecaca"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  ok: { style: { fill: "#bbf7d0"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+}
+
+t: "6a — What re-couples verify to the lock: the retained branch chain" { class: title }
+
+batch: "one headers-first batch, verified in order" {
+  h1: "header N" { class: hdr }
+  h2: "header N+1" { class: hdr }
+  h3: "header N+2" { class: hdr }
+
+  b1: "branch V1\nkeep_branch: TRUE" { class: branch }
+  b2: "branch V2\nclone_from: V1" { class: branch }
+  b3: "branch V3\nclone_from: V2" { class: branch }
+
+  h1 -> b1
+  h2 -> b2
+  h3 -> b3
+  b1 -> b2: "clone" { class: ok }
+  b2 -> b3: "clone" { class: ok }
+}
+
+reg: "g_verification_branches\nkeyed by parent hash\nctam_miner.cpp" { class: cache }
+batch.b1 -> reg: "retained" { style: { stroke: "#6d28d9"; stroke-dash: 3 } }
+batch.b2 -> reg: "retained" { style: { stroke: "#6d28d9"; stroke-dash: 3 } }
+
+kill: "a trunk commit lands here\n->  V1, V2, V3 all die\n->  409, not 404" { class: boom }
+kill -> reg: "clears the whole generation" { style: { stroke: "#b91c1c"; stroke-width: 3 } }
+
+n: "This is the state that makes the batch expensive to lose, and therefore worth protecting with a lock.\nA pure Flow 1 verify with keep_branch: false has nothing to lose to a commit. The cache buys O(1)\nincremental hashing down a batch and pays for it in lock coupling — that is the real trade, and it is a choice." { class: note }

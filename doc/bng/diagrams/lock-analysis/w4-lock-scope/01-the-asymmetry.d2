@@ -1,0 +1,44 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+vars: { d2-config: { layout-engine: elk } }
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  heldbox: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  freebox: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 3; font-color: "#052e16"; bold: true } }
+  step: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  lockon: { style: { fill: "#fecaca"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a"; bold: true } }
+  lockoff: { style: { fill: "#bbf7d0"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16"; bold: true } }
+  rest: { shape: document; style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  effect: { style: { fill: "#f1f5f9"; stroke: "#64748b"; stroke-dash: 3; font-color: "#0f172a" } }
+}
+
+t: "1 — The asymmetry: the harmless path locks, the destructive path does not" { class: title }
+
+verify: "VERIFY a header\nread-only · branch discarded · mutates nothing" {
+  class: heldbox
+
+  l: "LOCK(::cs_main)\nvalidation.cpp:4431" { class: lockon }
+  s: "ContextualCheckBlockHeader\n-> CheckCtamProofOfWork\n-> VerifyHeader" { class: step }
+  r: "GET /status\nPOST /branches\nPOST /crypto/cta_sha256\n(+ N more on replay)" { class: rest }
+  e: "digest compared, branch dropped.\nNothing to undo." { class: effect }
+
+  l -> s -> r -> e
+  l -> e: "lock HELD for every\none of those round-trips" { style: { stroke: "#b91c1c"; stroke-width: 3; bold: true } }
+}
+
+commit: "COMMIT the trunk\ndestroys every branch in the machine" {
+  class: freebox
+
+  l: "cs_main CROSSED, not held\nctam_sync.cpp:236" { class: lockoff }
+  s: "BlockConnected\n-> CommitConnectedBlock\n(background thread)" { class: step }
+  r: "GET /status\nPOST /branches/{key}/commit" { class: rest }
+  e: "trunk moves. Every other\nbranch dies: 409, not 404." { class: effect }
+
+  l -> s -> r -> e
+}
+
+n: "Same subsystem, same daemon, opposite lock discipline. The path that mutates nothing holds\nthe global lock across an unbounded number of blocking REST calls; the path whose blast radius\nis the whole branch registry holds it for two instructions. Slides 2 and 3 walk each stack." { class: note }

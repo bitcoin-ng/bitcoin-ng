@@ -1,0 +1,15 @@
+GIP-0003 dual-mining difficulty reorg follow-up tasks:
+    
+    ☐ restart from first principles and defined the consensus rules for dual-mining difficulty, and ensure that the codebase implements them correctly. See `doc/bng/consensus-rules.md` for the current state of the rules.
+
+    ☐ review locking and concurrency in the codebase, especially around `cs_main` and CTAM trunk access, to ensure that the new dual-mining difficulty rules do not introduce regressions or deadlocks.
+        see `doc/bng/diagrams/lock-analysis/README.md` and `doc/bng/diagrams/lock-analysis/w4-lock-scope/README.md` for the current state of lock analysis.
+    
+    ☐ complete open work items in post-reorg tracking sheet (W1 - W4) and close the sheet when done.:
+        `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/open-work-items-post-reorg.md`
+
+    ☐ fix/attend broken design issues in `broken_design.md` and ensure that the design is consistent with the new dual-mining difficulty rules.
+
+    ☐ fix the rest of the broken functional tests in `broken_tests.md` and ensure that all tests pass with the new dual-mining difficulty rules.  
+
+

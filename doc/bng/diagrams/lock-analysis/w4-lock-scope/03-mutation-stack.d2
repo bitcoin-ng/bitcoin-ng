@@ -1,0 +1,39 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  lockzone: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  freezone: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 3; font-color: "#052e16"; bold: true } }
+  frame: { style: { fill: "#f8fafc"; stroke: "#64748b"; font-color: "#0f172a" } }
+  rest: { shape: document; style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  boom: { style: { fill: "#fecaca"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  gate: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; font-color: "#422006" } }
+}
+
+t: "3 — The mutation stack: no CTAM call anywhere under cs_main" { class: title }
+
+under: "cs_main HELD — message-handler thread" {
+  class: lockzone
+  a: "ActivateBestChain" { class: frame }
+  b: "ConnectTip :3155\nAssertLockHeld(cs_main)" { class: frame }
+  c: "connectTrace.BlockConnected :3251\n\nQUEUES a notification.\nZero CTAM involvement." { class: frame }
+  a -> b -> c
+}
+
+after: "cs_main RELEASED — validation-interface background thread" {
+  class: freezone
+  d: "CtamChainNotifications::BlockConnected\nctam_sync.cpp:498\nLOCKS_EXCLUDED(cs_main)" { class: frame }
+  e: "CtamNodeSync::CommitConnectedBlock :215" { class: frame }
+  g: "{ LOCK(::cs_main);\n  generation_lock.lock(); }\n:236 — crossed, then released" { class: gate }
+  h: "LOCK(GetCtamTrunkMutex()) :239" { class: frame }
+  r: "GET /status\nPOST /branches/{key}/commit\nvia ReplayAndCommitRun :265" { class: rest }
+  x: "TRUNK MOVES.\nEvery branch in the machine dies." { class: boom }
+  d -> e -> g -> h -> r -> x
+}
+
+under.c -> after.d: "async hand-off" { style: { stroke: "#64748b"; stroke-dash: 3; bold: true } }
+
+n: "Grepping 'ctam' across all of validation.cpp returns exactly one touchpoint: CheckCtamProofOfWork.\nConnectBlock, DisconnectBlock, ConnectTip and DisconnectTip contain none. Flow 4 lives entirely on the\nvalidation interface, off the lock — and its own comment at :500-503 says that is what makes blocking REST safe there." { class: note }

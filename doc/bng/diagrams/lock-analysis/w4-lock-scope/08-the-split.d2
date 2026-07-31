@@ -1,0 +1,40 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+vars: { d2-config: { layout-engine: elk } }
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  freezone: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 3; font-color: "#052e16"; bold: true } }
+  briefzone: { style: { fill: "#fffbeb"; stroke: "#a16207"; stroke-width: 3; font-color: "#422006"; bold: true } }
+  frame: { style: { fill: "#f8fafc"; stroke: "#64748b"; font-color: "#0f172a" } }
+  rest: { shape: document; style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  precedent: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 3; font-color: "#12224a"; bold: true } }
+}
+
+t: "8 — The split, and the precedent for it already in the tree" { class: title }
+
+a: "STATELESS Flow 1 — no lock at all" {
+  class: freezone
+  a1: "goes in the slot that already exists:\nHasValidProofOfWork, validation.cpp:4173\ncalled pre-lock from net_processing.cpp:2850" { class: frame }
+  a2: "header bytes + GET /status\nPOST /crypto/cta_sha256, keep_branch: FALSE" { class: rest }
+  a3: "trunk-match test doubles as the DoS gate:\na header not on the trunk tip is rejected\nwithout a hash" { class: frame }
+  a1 -> a2 -> a3
+}
+
+b: "ANCESTRY-DEPENDENT Flow 2 — brief lock, then free" {
+  class: briefzone
+  b1: "WITH_LOCK(::cs_main, snapshot the lineage)\ncheap, in-memory, bounded" { class: frame }
+  b2: "release cs_main" { class: frame }
+  b3: "replay the snapshot against the daemon\nN round-trips, lock-free" { class: rest }
+  b4: "re-check on retake; TRUNK_MOVED\nalready names the stale outcome" { class: frame }
+  b1 -> b2 -> b3 -> b4
+}
+
+p: "This pattern is not new. The commit path already does it:\n\nctam_sync.cpp:165 and :190\nWITH_LOCK(::cs_main, return CollectHeadersAfter(base, target))\nthen replays those headers against CTAM with no lock held." { class: precedent }
+
+b -> p: "same shape" { style: { stroke: "#1d4ed8"; stroke-width: 3; stroke-dash: 3 } }
+
+n: "The mutating path solved this problem already: take cs_main long enough to copy headers out of the block\nindex, drop it, then talk to the daemon. Applying the same pattern to the read-only path is not a redesign —\nit is making the cheaper half consistent with the more dangerous half." { class: note }

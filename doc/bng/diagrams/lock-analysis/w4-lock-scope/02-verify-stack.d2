@@ -1,0 +1,47 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  prelock: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  frame: { style: { fill: "#f8fafc"; stroke: "#64748b"; font-color: "#0f172a" } }
+  lockzone: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  rest: { shape: document; style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  stub: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; stroke-dash: 4; font-color: "#422006" } }
+}
+
+t: "2 — The verify stack: cs_main is held across every round-trip" { class: title }
+
+pre: "no lock held" {
+  class: prelock
+  a: "net_processing.cpp:2850\nCheckHeadersPoW" { class: frame }
+  b: "validation.cpp:4173\nHasValidProofOfWork\n\npasses an ALL-ZEROS digest.\nRejects only a malformed nBits." { class: stub }
+  a -> b
+}
+
+held: "LOCK(::cs_main) — validation.cpp:4431 — held across the ENTIRE headers batch" {
+  class: lockzone
+
+  c: "ProcessNewBlockHeaders :4428" { class: frame }
+  d: "AcceptBlockHeader :4373\nAssertLockHeld(cs_main)" { class: frame }
+  e: "ContextualCheckBlockHeader :4239\nAssertLockHeld(::cs_main)" { class: frame }
+  f: "CheckCtamProofOfWork :107\nEXCLUSIVE_LOCKS_REQUIRED(::cs_main)" { class: frame }
+  g: "VerifyHeaderOnce\nctam_miner.cpp:427" { class: frame }
+
+  r1: "GET /status" { class: rest }
+  r2: "POST /branches" { class: rest }
+  r3: "POST /crypto/cta_sha256" { class: rest }
+  r4: "replay_known_lineage:\nN x POST + DELETE\none pair per lineage block" { class: rest }
+
+  c -> d -> e -> f -> g
+  g -> r1
+  g -> r2
+  g -> r3
+  g -> r4
+}
+
+pre.b -> held.c: "batch handed over" { style: { stroke: "#64748b"; stroke-dash: 3 } }
+
+n: "The prefilter slot that could do this work lock-free already exists and is deliberately stubbed.\nEverything below the red boundary is blocking network I/O to another process, and replay_known_lineage\nmakes the count unbounded: one round-trip per block of rebuilt lineage, all under the global lock." { class: note }

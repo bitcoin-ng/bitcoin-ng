@@ -1,0 +1,34 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  blk: { style: { fill: "#dbeafe"; stroke: "#1d4ed8"; stroke-width: 2; font-color: "#12224a" } }
+  walk: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  idx: { shape: cylinder; style: { fill: "#f1f5f9"; stroke: "#64748b"; stroke-width: 2; font-color: "#0f172a" } }
+  rest: { shape: document; style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  claim: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 2; stroke-dash: 4; font-color: "#422006" } }
+}
+
+t: "6b — And the off-tip case: ancestry walks interleaved with round-trips" { class: title }
+
+w: "VerifyHeaderOnce, when the parent is NOT the trunk tip" {
+  class: walk
+  a: "active_tip_index->GetAncestor(status.bng_height)" { class: walk }
+  b: "LastCommonAncestor(observed_trunk, expected_parent)" { class: walk }
+  c: "replay_known_lineage:\nfor (walk = target; walk != base; walk = walk->pprev)" { class: walk }
+}
+
+bi: "m_block_index\nGUARDED_BY(cs_main)" { class: idx }
+w.a -> bi
+w.b -> bi
+w.c -> bi
+
+loop: "per lineage block:\nPOST /crypto/cta_sha256\n+ DELETE /branches/{prev}" { class: rest }
+w.c -> loop: "N iterations,\nall under cs_main" { style: { stroke: "#b91c1c"; stroke-width: 3; bold: true } }
+
+doc: "lifestory slide 4a still says Flow 2 is\n'not implemented ... no BNG caller uses them'.\nThe code disagrees. Stale doc." { class: claim }
+
+n: "This half genuinely needs the block index, so it genuinely needs cs_main today — but it is also the half\nthat makes the round-trip count unbounded. Two different jobs at two different altitudes share one\nfunction, one lock scope, and one name. Splitting them is the whole proposal." { class: note }

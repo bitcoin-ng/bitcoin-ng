@@ -1,0 +1,39 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  lane: { style: { fill: "#f8fafc"; stroke: "#64748b"; stroke-width: 2; font-color: "#0f172a" } }
+  holds: { style: { fill: "#fecaca"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  waits: { style: { fill: "#fef9c3"; stroke: "#a16207"; stroke-width: 3; font-color: "#422006"; bold: true } }
+  gen: { style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 3; font-color: "#2e1065"; bold: true } }
+  ok: { style: { fill: "#bbf7d0"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+}
+
+t: "7 — The one invariant cs_main really does buy here" { class: title }
+
+flow: "" {
+  shape: sequence_diagram
+
+  mh: "message-handler thread\n(verify a batch)" { class: lane }
+  bg: "background thread\n(commit the trunk)" { class: lane }
+
+  mh."LOCK(::cs_main) — validation.cpp:4431" { class: holds }
+  mh -> mh: "header N: build V1, keep_branch true"
+  mh."holds GetCtamVerificationGenerationMutex()\nper header — ctam_miner.cpp:434" { class: gen }
+
+  bg."CommitConnectedBlock reaches ctam_sync.cpp:236" { class: waits }
+  bg -> bg: "{ LOCK(::cs_main); generation_lock.lock(); }"
+  bg."BLOCKED. Cannot take cs_main, so cannot\nreach the generation mutex either." { class: waits }
+
+  mh -> mh: "header N+1: clone_from V1 — lineage intact"
+  mh."cs_main released at end of batch" { class: ok }
+
+  bg."now acquires cs_main, takes the generation mutex\nUNDER it, releases cs_main, keeps the generation mutex" { class: gen }
+  bg -> bg: "LOCK(GetCtamTrunkMutex()); commit"
+  bg."trunk moves, branches cleared —\nbut never mid-batch" { class: ok }
+}
+
+n: "cs_main is used as a GATE, not as the thing being protected: the commit thread must cross it to reach\nthe generation mutex, so a batch that holds cs_main cannot have its verification lineage cleared underneath it.\nThat invariant is real and load-bearing. Any hoist has to either preserve it or explicitly give it up." { class: note }
