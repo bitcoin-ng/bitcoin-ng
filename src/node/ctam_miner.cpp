@@ -65,6 +65,9 @@ std::array<unsigned char, CtamRestClient::OUTPUT_SIZE> CompactTargetFromBits(uns
 
 bool DigestMeetsTarget(const std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>& digest, unsigned int bits)
 {
+    // TODO: add note that memory-hardness is not enforced here, only the energy and memory difficulty. 
+    // The caller trusts CTAM's produces correct hash.
+    // but we still need to check digest meets the mem difficulty target for the epoch.
     const auto target = CompactTargetFromBits(bits);
     return digest <= target;
 }

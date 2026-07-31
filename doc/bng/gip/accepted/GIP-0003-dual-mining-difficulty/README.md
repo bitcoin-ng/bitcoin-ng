@@ -7,6 +7,7 @@ Companion notes:
 
 - [`ContextualCheckBlockHeader.md`](ContextualCheckBlockHeader.md) defines the contextual difficulty checks, branch behavior, and the boundary between difficulty validation and CTAM proof validation.
 - [`energy-vs-mem.md`](energy-vs-mem.md) explains the two difficulty dimensions.
+- [`unified-pow-check.md`](unified-pow-check.md) specifies collapsing the two compact-target comparators into one and binding both difficulty dimensions at the proof site.
 - [`plan.md`](plan.md) records the implementation plan against the current GIP-0004 code.
 - [`test.md`](test.md) specifies adjustment and validation coverage.
 

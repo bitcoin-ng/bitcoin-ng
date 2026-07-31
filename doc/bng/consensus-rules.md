@@ -61,8 +61,35 @@ inventory, the `bng_block_hash` label BNG hands to CTAM.
 **Proof-of-work hash** — the CTA-SHA256 digest. *This* is the stateful one:
 
 ```text
-pow_hash = CTA-SHA256(serialized_header, nMajorWorkCtxSize, nMinorWorkRounds, parent CTAM state)
+pow_hash = CTA-SHA256(serialized_header, parent CTAM state)
 ```
+
+Two arguments, not four. GIP-0003 moved the whole difficulty triple *into the
+header*: `nBits`, `nMajorWorkCtxSize`, and `nMinorWorkRounds` are serialized
+fields ([`src/primitives/block.h:52`](../../src/primitives/block.h#L52)), and the
+bytes BNG hands the daemon are that serialization and nothing else
+([`src/crypto/ctam_mining.cpp:28`](../../src/crypto/ctam_mining.cpp#L28)). The
+digest already commits to all three. Listing them as parameters would name the
+same bytes twice.
+
+The REST request *does* carry them separately — `energy_difficulty`,
+`context_size_difficulty`, `injection_rounds_difficulty`
+([`src/crypto/ctam_client.cpp:618`](../../src/crypto/ctam_client.cpp#L618)) — and
+that DTO is where "so is `nBits` an input to the hash?" comes from. It is not.
+CTAM cannot parse a BNG header; `payload_hex` is opaque bytes to it, so anything
+the daemon must *act on* has to be restated out of band:
+
+| Header field | Sent out of band as | What the daemon does with it |
+|---|---|---|
+| `nMinorWorkRounds` | `injection_rounds_difficulty` | the one true operand — the injection-round count (`ctam:src/server/rest/crypto.rs:150`) |
+| `nMajorWorkCtxSize` | `context_size_difficulty` | precondition — must equal the selected branch's `context_size` or the request is `422` (`ctam:src/server/rest/crypto.rs:247`). It shapes the digest by selecting *which* state the masks are drawn from, not as a mixed-in value |
+| `nBits` | `energy_difficulty` | on this endpoint, **nothing** — `post_cta_sha256` never reads the field (`ctam:src/server/rest/crypto.rs:233-287`). §1.1 has the endpoint where it does matter |
+
+`nBits` is never an input on the hashing path. Its consensus job is the
+*comparison on the other side* — `DigestMeetsTarget(digest, nBits)`
+([`src/node/ctam_miner.cpp:66`](../../src/node/ctam_miner.cpp#L66),
+[`:673`](../../src/node/ctam_miner.cpp#L673)), the pure compact-target
+arithmetic of §3. A target, not an operand.
 
 It cannot be computed in-process — there is no local CTA-SHA256 — so BNG asks
 the daemon (`POST /crypto/cta_sha256`). There is deliberately **no**
@@ -82,6 +109,43 @@ it is pure compact-target arithmetic over a `uint256` handed to it.
 
 Neither hash requires a lock to compute. One needs bytes; the other needs bytes
 plus a named CTAM base.
+
+### 1.1 Hashing is not mining — and neither one runs in BNG
+
+The formula above computes **one** digest. That is not how a block is found, and
+the distinction matters here because the two operations are different endpoints
+with different rules about the very difficulty fields just discussed. §2 states
+"all mining happens on the server" as a corollary; this is the mechanism.
+
+| | `POST /crypto/cta_sha256` | `POST /mining` |
+|---|---|---|
+| does | one digest over the bytes exactly as given | searches `[nonce_start, nonce_end]`, rewriting the nonce in place at `nonce_offset` |
+| shape | synchronous; returns `digest_hex` | asynchronous job; returns `job_id`, BNG polls `GET /mining/{job_id}` |
+| `energy_difficulty` | ignored | **the stop condition** — each candidate digest is compared against the target derived from it (`ctam:src/server/rest/mining.rs:139`) |
+| who grinds | nobody | the daemon's worker |
+| BNG entry point | `PostCtaSha256Message` | `StartMiningJob` / `GetMiningJob` / `StopMiningJob` ([`src/crypto/ctam_client.h:315-323`](../../src/crypto/ctam_client.h#L315-L323)) |
+| used for | header **verification** | header **solving** |
+
+BNG's mining thread never hashes and never iterates a nonce. `SolveHeader`
+([`src/node/ctam_miner.cpp:243-306`](../../src/node/ctam_miner.cpp#L243-L306))
+builds the work bytes, posts one nonce range, then sleeps and polls with backoff
+until the job is terminal. Its only other move is `StopMiningJob`, on interrupt
+or a tip move.
+
+The two calls then meet: the winning nonce is written into a copy of the header
+and re-hashed **once** through the ordinary single-digest path, and the branch is
+committed only if that independent digest both matches the job's and clears the
+target ([`src/node/ctam_miner.cpp:351-368`](../../src/node/ctam_miner.cpp#L351-L368)).
+Verification uses that same single-digest path and never `/mining` — a verifier
+is handed the nonce and has nothing to search
+([`src/node/ctam_miner.cpp:662-683`](../../src/node/ctam_miner.cpp#L662-L683)).
+
+So the difficulty triple is a genuine *search* parameter in exactly one place:
+the mining call, where `energy_difficulty` tells the worker when to stop.
+Everywhere else it restates bytes the digest already covers. (A legacy blocking
+variant, `POST /crypto/mine_csha256` / `MineCSHA256`, survives in the client, but
+no consensus path calls it — see
+[`src/bitcoin-util.cpp:142`](../../src/bitcoin-util.cpp#L142).)
 
 ---
 
@@ -105,7 +169,8 @@ Corollaries, each of which is checkable by grep:
   `TRUNK_MOVED`, `BACKEND_UNAVAILABLE`) and nothing else. Block acceptance is a
   separate, later decision made by `AcceptBlockHeader` / `ActivateBestChain`.
 - **All mining happens on the server.** BNG posts a nonce range and polls; the
-  daemon's worker grinds. BNG's mining thread does no hashing of its own.
+  daemon's worker grinds. BNG's mining thread does no hashing of its own. §1.1
+  has the endpoint-level mechanism and why it is not the same call as hashing.
 - **The trunk has exactly one writer discipline.** Four legal writers only:
   mine-commit, connect, disconnect, startup/repair reconcile. All of them go
   through `GetCtamTrunkMutex()`.

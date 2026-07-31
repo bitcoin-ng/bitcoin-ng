@@ -26,7 +26,9 @@ I did not resolve the open W4 verdict — that's a decision, and the audit recor
 
 ---
 
-1. [x] Missing client-facing documentation for the CTAM server -> write it under `doc/ctam/`
+## 2. Missing doc/ctam/ - completed/fixed
+
+- [x] Missing client-facing documentation for the CTAM server -> write it under `doc/ctam/`
 
     -> (a) The REST API *is* documented, but scattered across
        `doc/bng/gip/implemented/GIP-0004-ctam-rest-mining-interface/**` (11 files), whose README
@@ -97,13 +99,19 @@ I did not resolve the open W4 verdict — that's a decision, and the audit recor
        relative to Core's existing validation and networking paths. This is what clarifies
        component responsibilities and guides future development.
 
-2. [ ] Cheap, stateless anti-DoS pre-filter for a batch of headers received from a peer
+## 3. Confusion around CheckProofOfWork called by HasValidProofOfWork
+
+- [ ] Cheap, stateless anti-DoS pre-filter for a batch of headers received from a peer
 
     ->  `HasValidProofOfWork()` ([validation.cpp:4158](src/validation.cpp#L4158)) is
         called from `PeerManagerImpl::CheckHeadersPoW()` ([net_processing.cpp:2482](src/net_processing.cpp#L2482)) as a cheap anti-DoS pre-filter
-    -> But this needs some serious redesign based on : doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/HasValidProofOfWork-vs-ContextualCheckBlockHeader.md
+    -> But this needs some serious redesign based on : doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/
+    HasValidProofOfWork-vs-ContextualCheckBlockHeader.md
 
-3. [ ] Confused identity hash vs PoW hash in CTAM header verification
+- [ ] There is more surface-level confusion around `CheckProofOfWork()` called by `HasValidProofOfWork()` vs `CheckCtamProofOfWork()` called by `ContextualCheckBlockHeader()`. See [unified-pow-check.md](doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/unified-pow-check.md)
+
+
+## 4. Confused identity hash vs PoW hash in CTAM header verification
 
     -> mainly see `doc/bng/gip/accepted/GIP-0003/identity-hash-vs-pow-hash.md` for GetHash() vs 
       CtamMiningBackend::VerifyHeader() confusion, and the resulting `Misbehaving: invalid header received` in `wallet_basic.py` and other tests.
