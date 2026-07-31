@@ -99,6 +99,27 @@ has a **dead zone**: anything inside 2× either way leaves it untouched. It reac
 not to drift — which is the intent, not a shortcoming. Block timing is the signal for both dials
 ([plan.md](plan.md) §2, §5.3).
 
+## Both dials are frozen *within* a period, not just within a week
+
+The freezing described above is stronger than "one dial per week", and the stronger form
+matters for validation, so it is worth stating plainly:
+
+**Neither dial moves anywhere except at a retarget boundary.** Away from a boundary,
+`GetNextWorkRequired` returns the parent's `nBits` and `GetNextCtamMajor` returns the parent's
+`nMajorWorkCtxSize`, unchanged. `nMinorWorkRounds` is a consensus constant and never moves at
+all. So the complete work requirement for a block — all three fields — is a function of **which
+retarget period its height falls in**, and nothing else.
+
+In particular it does not depend on *which branch* the block is on. Two competing siblings at
+the same height in the same period are held to an identical requirement.
+
+That is what makes the requirement knowable without the block's own parent: any block in the
+period will do, including the current chain tip. See
+[`unified-pow-check.md` §6.1](unified-pow-check.md) for what that unlocks on the header-relay
+path, and for the four cases where it does not hold — retarget boundaries, forks reaching back
+into an earlier period, min-difficulty networks during energy weeks, and siblings straddling a
+week boundary with different median-time-past.
+
 ## Status
 
 Mining and validation with both header fields already work end-to-end (GIP-0004). Today `nBits`

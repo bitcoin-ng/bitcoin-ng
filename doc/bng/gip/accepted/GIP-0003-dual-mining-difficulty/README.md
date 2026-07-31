@@ -11,6 +11,40 @@ Companion notes:
 - [`plan.md`](plan.md) records the implementation plan against the current GIP-0004 code.
 - [`test.md`](test.md) specifies adjustment and validation coverage.
 
+> **⚠️ This specification is stale. Do not use it as the vocabulary source.**
+>
+> The sections below describe an earlier **two-lane / `nMemBits` two-target** model with
+> algorithm switching between SHA256d and CTAM. That model was never implemented and is not
+> what GIP-0003 became.
+>
+> The implemented model is **one proof-of-work — CTA-SHA256 (`csha256`) via CTAM, always, no
+> switching** — with two *cost dimensions* carried in the header: `nBits` (energy: how many
+> attempts) and `nMajorWorkCtxSize` (memory: how expensive each attempt is), of which exactly
+> one retargets per week. Read [`energy-vs-mem.md`](energy-vs-mem.md) for the real model and
+> [`unified-pow-check.md`](unified-pow-check.md) for the proof-checking layering. This file is
+> retained for provenance only, and is scheduled for rewrite.
+
+## Implementation note: the work requirement is period-constant
+
+Recorded here because it constrains any future rewrite of §5 (*Difficulty adjustment cadence*)
+and §6 (*Chain selection*) below.
+
+In the implemented model the complete work requirement for a block —
+`{nBits, nMajorWorkCtxSize, nMinorWorkRounds}` — changes **only at a retarget boundary**. Away
+from a boundary, `GetNextWorkRequired` and `GetNextCtamMajor` both return the parent's value
+unchanged, and `nMinorWorkRounds` is a consensus constant that never moves.
+
+So the requirement is a function of **which retarget period a height falls in**, not of the
+specific parent — and therefore not of the branch. Competing siblings at the same height in the
+same period face an identical requirement, which means the requirement is knowable from any
+block in the period, including the current chain tip, without holding the candidate's own
+parent.
+
+The four cases where this does not hold (retarget boundaries; forks reaching into an earlier
+period; `fPowAllowMinDifficultyBlocks` networks during energy weeks; siblings straddling a week
+boundary with differing median-time-past) and the consequences for the header-relay prefilter
+are worked out in [`unified-pow-check.md` §6.1](unified-pow-check.md).
+
 ## Abstract
 This GIP proposes an alternating mining schedule with two independently tracked difficulty lanes: an "energy" lane that preserves the inherited Bitcoin Core SHA256d proof-of-work rules, and a new memory-hard lane that uses CTAM-style context retention as the scarce resource. Odd-numbered weeks use the energy lane, even-numbered weeks use the memory lane, and the block header is extended to carry both compact targets so every block commits to both difficulty states.
 

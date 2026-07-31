@@ -4,13 +4,16 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <chainparams.h>
 #include <common/args.h>
 #include <compat/compat.h>
 #include <crypto/ctam_client.h>
 #include <node/context.h>
 #include <node/ctam_miner.h>
+#include <pow.h>
 #include <primitives/block.h>
 #include <test/util/setup_common.h>
+#include <uint256.h>
 #include <univalue.h>
 #include <util/strencodings.h>
 #include <util/string.h>
@@ -318,6 +321,40 @@ size_t CountRequestPath(const std::vector<MockRequest>& requests, const std::str
     });
 }
 
+//! These tests use regtest-difficulty headers (EASY_ENERGY_DIFFICULTY), and the
+//! proof check now enforces powLimit through CheckProofOfWork. The suite fixture
+//! is mainnet, whose powLimit such a target exceeds, so name the chain the
+//! headers actually belong to rather than the one the fixture happens to set up.
+const Consensus::Params& RegtestConsensus()
+{
+    static const std::unique_ptr<const CChainParams> params{
+        CreateChainParams(ArgsManager{}, ChainType::REGTEST)};
+    return params->GetConsensus();
+}
+
+//! Tests build their own headers, so here the header *is* the trusted work
+//! requirement. Production verification must never do this — a header off the
+//! wire is a claim, which is exactly why VerifyHeader takes the expected tuple
+//! as a separate argument.
+node::CtamVerificationResult VerifyHeaderForTest(const node::CtamMiningBackend& backend,
+                                                 const CBlockHeader& header,
+                                                 int expected_parent_height,
+                                                 const uint256& expected_parent_hash,
+                                                 uint32_t expected_parent_context_size = 0,
+                                                 const CBlockIndex* expected_parent_index = nullptr,
+                                                 const CBlockIndex* active_tip_index = nullptr)
+{
+    const WorkRequirements expected{
+        .nBits = header.nBits,
+        .nMajorWorkCtxSize = header.nMajorWorkCtxSize,
+        .nMinorWorkRounds = header.nMinorWorkRounds,
+    };
+    return backend.VerifyHeader(header, expected, RegtestConsensus(),
+                                expected_parent_height, expected_parent_hash,
+                                expected_parent_context_size, expected_parent_index,
+                                active_tip_index);
+}
+
 } // namespace
 
 BOOST_FIXTURE_TEST_SUITE(ctam_miner_tests, BasicTestingSetup)
@@ -341,6 +378,53 @@ BOOST_AUTO_TEST_CASE(options_difficulty_and_header_work)
     const auto work = node::CtamMiningBackend{args}.BuildHeaderWork(header);
     BOOST_CHECK_EQUAL(work.work_bytes.size(), BNG_HEADER_V1_SIZE);
     BOOST_CHECK_EQUAL(work.nonce_offset, BNG_HEADER_V1_NONCE_OFFSET);
+}
+
+//! CTAM 0.5.1 byte-order fix. A proof-of-work digest is a little-endian 256-bit
+//! integer, exactly as Bitcoin Core reads a block hash. The two vectors below are
+//! chosen so the two readings disagree, so reverting to the old big-endian
+//! comparison flips both assertions instead of passing quietly. The daemon pins
+//! the same rule in its rest_mining.rs / rest_crypto_mine_csha256.rs tests; the
+//! two sides must never diverge.
+BOOST_AUTO_TEST_CASE(digest_meets_target_reads_the_digest_little_endian)
+{
+    constexpr unsigned int bits{0x1d00ffff}; // target = 0xffff * 256^26
+
+    // Only byte 0 is set: negligible little-endian, enormous big-endian.
+    std::array<unsigned char, CtamRestClient::OUTPUT_SIZE> low_byte_set{};
+    low_byte_set[0] = 0xff;
+    BOOST_CHECK(node::DigestMeetsTarget(low_byte_set, bits));
+
+    // The mirror image, which must be rejected.
+    std::array<unsigned char, CtamRestClient::OUTPUT_SIZE> high_byte_set{};
+    high_byte_set[31] = 0xff;
+    BOOST_CHECK(!node::DigestMeetsTarget(high_byte_set, bits));
+
+    // Parity with Core's own comparator on both vectors is the point of the fix.
+    const Consensus::Params& consensus{Params().GetConsensus()};
+    BOOST_CHECK_EQUAL(node::DigestMeetsTarget(low_byte_set, bits),
+                      CheckProofOfWork(uint256{low_byte_set}, bits, consensus));
+    BOOST_CHECK_EQUAL(node::DigestMeetsTarget(high_byte_set, bits),
+                      CheckProofOfWork(uint256{high_byte_set}, bits, consensus));
+
+    // Boundary: a digest equal to the target passes, one above it does not.
+    std::array<unsigned char, CtamRestClient::OUTPUT_SIZE> exactly_target{};
+    exactly_target[26] = 0xff;
+    exactly_target[27] = 0xff;
+    BOOST_CHECK(node::DigestMeetsTarget(exactly_target, bits));
+
+    std::array<unsigned char, CtamRestClient::OUTPUT_SIZE> above_target{exactly_target};
+    above_target[28] = 0x01;
+    BOOST_CHECK(!node::DigestMeetsTarget(above_target, bits));
+}
+
+BOOST_AUTO_TEST_CASE(digest_meets_target_rejects_unusable_compact_targets)
+{
+    const std::array<unsigned char, CtamRestClient::OUTPUT_SIZE> digest{};
+    // Zero mantissa, negative sign bit, and an exponent that overflows 256 bits.
+    BOOST_CHECK_THROW(node::DigestMeetsTarget(digest, 0), std::runtime_error);
+    BOOST_CHECK_THROW(node::DigestMeetsTarget(digest, 0x1d80ffff), std::runtime_error);
+    BOOST_CHECK_THROW(node::DigestMeetsTarget(digest, 0x2300ffff), std::runtime_error);
 }
 
 BOOST_AUTO_TEST_CASE(client_0_5_status_branch_and_problem_surfaces)
@@ -857,7 +941,7 @@ BOOST_AUTO_TEST_CASE(verify_header_short_circuits_when_ctam_status_matches_next_
 
     ArgsManager args;
     ConfigureArgs(args, server);
-    BOOST_CHECK(node::CtamMiningBackend{args}.VerifyHeader(header, /*expected_trunk_height=*/0, uint256::ONE));
+    BOOST_CHECK(VerifyHeaderForTest(node::CtamMiningBackend{args}, header, /*expected_trunk_height=*/0, uint256::ONE));
 
     const auto requests = server.Requests();
     BOOST_REQUIRE_EQUAL(requests.size(), 1U);
@@ -1038,7 +1122,7 @@ BOOST_AUTO_TEST_CASE(verify_header_uses_disposable_parent_branch_and_retains_lin
     const CBlockHeader header = Header();
     ArgsManager args;
     ConfigureArgs(args, server);
-    BOOST_CHECK(node::CtamMiningBackend{args}.VerifyHeader(header, /*expected_trunk_height=*/0, uint256::ONE));
+    BOOST_CHECK(VerifyHeaderForTest(node::CtamMiningBackend{args}, header, /*expected_trunk_height=*/0, uint256::ONE));
 
     const auto requests = server.Requests();
     BOOST_REQUIRE_EQUAL(requests.size(), 4U);
@@ -1079,7 +1163,7 @@ BOOST_AUTO_TEST_CASE(verify_header_rewinds_to_off_tip_parent_without_mutating_tr
 
     ArgsManager args;
     ConfigureArgs(args, server);
-    const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+    const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
         Header(), /*expected_parent_height=*/1, parent_hash,
         /*expected_parent_context_size=*/CTAM_CONTEXT_SIZE)};
     BOOST_CHECK(result);
@@ -1158,7 +1242,7 @@ BOOST_AUTO_TEST_CASE(verify_header_rewinds_to_common_ancestor_and_replays_compet
 
     ArgsManager args;
     ConfigureArgs(args, server);
-    const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+    const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
         Header(), /*expected_parent_height=*/2, side_parent_hash,
         /*expected_parent_context_size=*/CTAM_CONTEXT_SIZE,
         &side_parent, &trunk_tip)};
@@ -1195,7 +1279,7 @@ BOOST_AUTO_TEST_CASE(verify_header_rejects_wrong_rewind_response_metadata)
 
     ArgsManager args;
     ConfigureArgs(args, server);
-    const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+    const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
         Header(), /*expected_parent_height=*/1, parent_hash,
         /*expected_parent_context_size=*/CTAM_CONTEXT_SIZE)};
     BOOST_CHECK(result.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH);
@@ -1224,8 +1308,8 @@ BOOST_AUTO_TEST_CASE(verify_ordered_headers_chain_one_retained_lineage)
     ArgsManager args;
     ConfigureArgs(args, server);
     node::CtamMiningBackend backend{args};
-    BOOST_CHECK(backend.VerifyHeader(first, /*expected_parent_height=*/0, uint256::ONE));
-    BOOST_CHECK(backend.VerifyHeader(second, /*expected_parent_height=*/1, first.GetHash(),
+    BOOST_CHECK(VerifyHeaderForTest(backend, first, /*expected_parent_height=*/0, uint256::ONE));
+    BOOST_CHECK(VerifyHeaderForTest(backend, second, /*expected_parent_height=*/1, first.GetHash(),
                                      /*expected_parent_context_size=*/CTAM_CONTEXT_SIZE));
 
     const auto requests{server.Requests()};
@@ -1254,7 +1338,7 @@ BOOST_AUTO_TEST_CASE(verify_first_header_maps_genesis_to_ctam_zero_state)
     const CBlockHeader header = Header();
     ArgsManager args;
     ConfigureArgs(args, server);
-    BOOST_CHECK(node::CtamMiningBackend{args}.VerifyHeader(
+    BOOST_CHECK(VerifyHeaderForTest(node::CtamMiningBackend{args}, 
         header, /*expected_parent_height=*/0, uint256::ONE, CTAM_CONTEXT_SIZE));
 
     const auto requests = server.Requests();
@@ -1286,7 +1370,7 @@ BOOST_AUTO_TEST_CASE(verify_header_rebuilds_once_after_tip_mismatch)
     const CBlockHeader header = Header();
     ArgsManager args;
     ConfigureArgs(args, server);
-    const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+    const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
         header, /*expected_parent_height=*/0, uint256::ONE)};
     BOOST_CHECK(result);
     BOOST_CHECK(result.status == node::CtamVerificationStatus::VALID);
@@ -1316,7 +1400,7 @@ BOOST_AUTO_TEST_CASE(verify_header_failure_taxonomy)
         }};
         ArgsManager args;
         ConfigureArgs(args, server);
-        const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+        const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
             Header(), /*expected_parent_height=*/0, uint256::ONE)};
         BOOST_CHECK(result.status == node::CtamVerificationStatus::INVALID_HEADER);
         BOOST_CHECK(result.problem_code.empty());
@@ -1333,7 +1417,7 @@ BOOST_AUTO_TEST_CASE(verify_header_failure_taxonomy)
         }};
         ArgsManager args;
         ConfigureArgs(args, server);
-        const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+        const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
             Header(), /*expected_parent_height=*/0, uint256::ONE)};
         BOOST_CHECK(result.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH);
         BOOST_CHECK_EQUAL(result.problem_code, "context-size-mismatch");
@@ -1348,7 +1432,7 @@ BOOST_AUTO_TEST_CASE(verify_header_failure_taxonomy)
     ArgsManager unavailable_args;
     unavailable_args.ForceSetArg("-ctamresturl", unavailable_url);
     unavailable_args.ForceSetArg("-ctamtimeoutms", "1");
-    const auto unavailable{node::CtamMiningBackend{unavailable_args}.VerifyHeader(
+    const auto unavailable{VerifyHeaderForTest(node::CtamMiningBackend{unavailable_args}, 
         Header(), /*expected_parent_height=*/0, uint256::ONE)};
     BOOST_CHECK(unavailable.status == node::CtamVerificationStatus::BACKEND_UNAVAILABLE);
 
@@ -1367,7 +1451,7 @@ BOOST_AUTO_TEST_CASE(verify_header_failure_taxonomy)
         }};
         ArgsManager args;
         ConfigureArgs(args, server);
-        const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+        const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
             Header(), /*expected_parent_height=*/0, uint256::ONE)};
         BOOST_CHECK(result.status == node::CtamVerificationStatus::TRUNK_MOVED);
         BOOST_CHECK_EQUAL(result.problem_code, "tip-mismatch");
@@ -1389,7 +1473,7 @@ BOOST_AUTO_TEST_CASE(verify_header_rejects_stale_ctam_trunk_without_hashing)
         const CBlockHeader header = Header();
         ArgsManager args;
         ConfigureArgs(args, server);
-        const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+        const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
             header, /*expected_trunk_height=*/0, uint256::ONE)};
         BOOST_CHECK(result.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH);
 

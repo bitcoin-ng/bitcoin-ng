@@ -105,6 +105,7 @@ std::optional<unsigned int> CtamTestDiffBitsOverride()
 }
 
 node::CtamVerificationResult CheckCtamProofOfWork(const CBlockHeader& block,
+                                                  const WorkRequirements& expected,
                                                   const CBlockIndex* pindexPrev,
                                                   const ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
 {
@@ -123,7 +124,8 @@ node::CtamVerificationResult CheckCtamProofOfWork(const CBlockHeader& block,
             .detail = "node-scoped CTAM backend is not initialized",
         };
     }
-    return backend->VerifyHeader(block, pindexPrev->nHeight, pindexPrev->GetBlockHash(),
+    return backend->VerifyHeader(block, expected, chainman.GetConsensus(),
+                                 pindexPrev->nHeight, pindexPrev->GetBlockHash(),
                                  pindexPrev->nMajorWorkCtxSize, pindexPrev,
                                  chainman.ActiveChain().Tip());
 }
@@ -4172,14 +4174,22 @@ std::vector<unsigned char> ChainstateManager::GenerateCoinbaseCommitment(CBlock&
 
 bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams)
 {
-    // BNG headers are proved by stateful CTA-SHA256, not by applying legacy
-    // SHA256d to the serialized header. The headers-message prefilter has no
-    // parent CBlockIndex/CTAM lineage, so it can only reject malformed compact
-    // targets here. ContextualCheckBlockHeader performs the authoritative
-    // branch-aware CTAM replay once each parent is known.
-    const uint256 best_possible_digest{};
+    // Despite the inherited name, this cannot check proof of work.
+    //
+    // BNG headers are proved by stateful CTA-SHA256, which needs a parent
+    // CBlockIndex, a CTAM lineage, and a daemon round-trip. This prefilter runs
+    // on an unsolicited HEADERS message and has none of them, so all it can
+    // establish is that each nBits encodes a usable compact target.
+    // ContextualCheckBlockHeader performs the authoritative branch-aware CTAM
+    // replay once each parent is known.
+    //
+    // Note what that costs: in Core this prefilter is an anti-DoS gate because
+    // forging work is expensive. A well-formed nBits is free to fabricate, so it
+    // is not one here. That gap is real and is tracked separately -- see §6 of
+    // doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/unified-pow-check.md.
+    // Do not read this function as evidence that header floods are gated.
     return std::all_of(headers.cbegin(), headers.cend(),
-            [&](const auto& header) { return CheckProofOfWork(best_possible_digest, header.nBits, consensusParams);});
+            [&](const auto& header) { return DeriveTarget(header.nBits, consensusParams.powLimit).has_value(); });
 }
 
 bool IsBlockMutated(const CBlock& block, bool check_witness_root)
@@ -4242,19 +4252,33 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     assert(pindexPrev != nullptr);
     const int nHeight = pindexPrev->nHeight + 1;
 
-    // Check proof of work
+    // Check proof of work.
+    //
+    // The trusted work requirement for this period is established once, here,
+    // and then consumed by everything downstream. Nothing below may re-derive it
+    // from the header being checked: nBits, nMajorWorkCtxSize and
+    // nMinorWorkRounds are peer-supplied claims until the equality checks prove
+    // otherwise. See doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/unified-pow-check.md.
     const Consensus::Params& consensusParams = chainman.GetConsensus();
-    const unsigned int expected_bits{GetNextWorkRequired(pindexPrev, &block, consensusParams)};
-    const std::optional<unsigned int> ctam_test_bits{CtamTestDiffBitsOverride()};
-    if (block.nBits != expected_bits && (!ctam_test_bits || block.nBits != *ctam_test_bits)) {
+    WorkRequirements expected{GetNextWorkRequirements(pindexPrev, &block, consensusParams)};
+
+    // -ctamtestdiffbits lets the functional suite pin an easy energy target.
+    // Fold the exception into the trusted tuple here so the rest of validation
+    // still consumes exactly one expected value.
+    if (const std::optional<unsigned int> ctam_test_bits{CtamTestDiffBitsOverride()};
+        ctam_test_bits && block.nBits == *ctam_test_bits) {
+        expected.nBits = *ctam_test_bits;
+    }
+
+    if (block.nBits != expected.nBits) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
     }
-    if (block.nMajorWorkCtxSize != GetNextCtamMajor(pindexPrev, consensusParams)) {
+    if (block.nMajorWorkCtxSize != expected.nMajorWorkCtxSize) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-ctam-major", "incorrect CTAM major work context size");
     }
 
     if (fCheckPOW) {
-        const node::CtamVerificationResult ctam_result{CheckCtamProofOfWork(block, pindexPrev, chainman)};
+        const node::CtamVerificationResult ctam_result{CheckCtamProofOfWork(block, expected, pindexPrev, chainman)};
         switch (ctam_result.status) {
         case node::CtamVerificationStatus::VALID:
             break;

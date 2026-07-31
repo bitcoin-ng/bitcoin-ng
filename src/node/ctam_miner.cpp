@@ -5,6 +5,7 @@
 
 #include <node/ctam_miner.h>
 
+#include <arith_uint256.h>
 #include <chain.h>
 #include <common/args.h>
 #include <logging.h>
@@ -37,40 +38,6 @@ constexpr int DEFAULT_CTAM_TIMEOUT_MS{5000};
 constexpr auto CTAM_MINING_INITIAL_POLL_INTERVAL{std::chrono::milliseconds{1}};
 constexpr auto CTAM_MINING_POLL_INTERVAL{std::chrono::milliseconds{50}};
 constexpr auto CTAM_MINING_CANCELLATION_TIMEOUT{std::chrono::seconds{30}};
-
-std::array<unsigned char, CtamRestClient::OUTPUT_SIZE> CompactTargetFromBits(unsigned int bits)
-{
-    const unsigned int exponent = (bits >> 24) & 0xff;
-    const unsigned int mantissa = bits & 0x007fffff;
-    const bool negative = (bits & 0x00800000) != 0;
-    if (negative || mantissa == 0 || exponent == 0 || exponent > CtamRestClient::OUTPUT_SIZE) {
-        throw std::runtime_error("CTAM energy difficulty encodes an invalid target");
-    }
-
-    std::array<unsigned char, CtamRestClient::OUTPUT_SIZE> target{};
-    if (exponent <= 3) {
-        const unsigned int value = mantissa >> (8 * (3 - exponent));
-        const unsigned int start = CtamRestClient::OUTPUT_SIZE - exponent;
-        for (unsigned int i = 0; i < exponent; ++i) {
-            target[start + i] = static_cast<unsigned char>((value >> (8 * (exponent - 1 - i))) & 0xff);
-        }
-    } else {
-        const unsigned int start = CtamRestClient::OUTPUT_SIZE - exponent;
-        target[start] = static_cast<unsigned char>((mantissa >> 16) & 0xff);
-        target[start + 1] = static_cast<unsigned char>((mantissa >> 8) & 0xff);
-        target[start + 2] = static_cast<unsigned char>(mantissa & 0xff);
-    }
-    return target;
-}
-
-bool DigestMeetsTarget(const std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>& digest, unsigned int bits)
-{
-    // TODO: add note that memory-hardness is not enforced here, only the energy and memory difficulty. 
-    // The caller trusts CTAM's produces correct hash.
-    // but we still need to check digest meets the mem difficulty target for the epoch.
-    const auto target = CompactTargetFromBits(bits);
-    return digest <= target;
-}
 
 bool IsCtamZeroBlockState(const CtamRestClient::StatusResult& status)
 {
@@ -158,6 +125,21 @@ public:
 
 } // namespace
 
+bool DigestMeetsTarget(const std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>& digest, unsigned int bits)
+{
+    arith_uint256 target;
+    bool negative{false};
+    bool overflow{false};
+    target.SetCompact(bits, &negative, &overflow);
+    if (negative || overflow || target == 0) {
+        // Unreachable while ContextualCheckBlockHeader binds nBits to the
+        // expected schedule before any CTAM call: a malformed target here means
+        // BNG's own difficulty state is wrong, not that a peer misbehaved.
+        throw std::runtime_error("CTAM energy difficulty encodes an invalid target");
+    }
+    return UintToArith256(uint256{digest}) <= target;
+}
+
 void NotifyCtamTipChanged()
 {
     g_ctam_tip_generation.fetch_add(1, std::memory_order_release);
@@ -218,6 +200,15 @@ CTAMDifficultyTriple BuildCtamDifficulty(const CBlockHeader& header)
         .energy_difficulty = header.nBits,
         .major_ctam_difficulty_context_size = header.nMajorWorkCtxSize,
         .minor_ctam_difficulty_rounds = header.nMinorWorkRounds,
+    };
+}
+
+CTAMDifficultyTriple BuildCtamDifficulty(const WorkRequirements& expected)
+{
+    return {
+        .energy_difficulty = expected.nBits,
+        .major_ctam_difficulty_context_size = expected.nMajorWorkCtxSize,
+        .minor_ctam_difficulty_rounds = expected.nMinorWorkRounds,
     };
 }
 
@@ -402,7 +393,9 @@ bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& h
     return SolveHeader(chainman.m_interrupt, header, max_tries, expected_trunk_height, expected_trunk_hash);
 }
 
-CtamVerificationResult CtamMiningBackend::VerifyHeader(const CBlockHeader& header, int expected_parent_height,
+CtamVerificationResult CtamMiningBackend::VerifyHeader(const CBlockHeader& header, const WorkRequirements& expected,
+                                                       const Consensus::Params& params,
+                                                       int expected_parent_height,
                                                        const uint256& expected_parent_hash,
                                                        uint32_t expected_parent_context_size,
                                                        const CBlockIndex* expected_parent_index,
@@ -410,7 +403,7 @@ CtamVerificationResult CtamMiningBackend::VerifyHeader(const CBlockHeader& heade
 {
     for (int attempt{0}; attempt < 2; ++attempt) {
         CtamVerificationResult result{VerifyHeaderOnce(
-            header, expected_parent_height, expected_parent_hash,
+            header, expected, params, expected_parent_height, expected_parent_hash,
             expected_parent_context_size, expected_parent_index, active_tip_index)};
         if (result.status != CtamVerificationStatus::TRUNK_MOVED || attempt != 0) {
             return result;
@@ -428,7 +421,9 @@ CtamVerificationResult CtamMiningBackend::VerifyHeader(const CBlockHeader& heade
 }
 
 CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
-    const CBlockHeader& header, int expected_parent_height,
+    const CBlockHeader& header, const WorkRequirements& expected,
+    const Consensus::Params& params,
+    int expected_parent_height,
     const uint256& expected_parent_hash,
     uint32_t expected_parent_context_size,
     const CBlockIndex* expected_parent_index,
@@ -443,7 +438,10 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
     uint64_t disposable_base{0};
     uint64_t disposable_result{0};
     try {
-        const CTAMDifficultyTriple difficulty = BuildCtamDifficulty(header);
+        // From the trusted period requirement, never from the header's own
+        // claims: a peer that picked its own difficulty would otherwise be
+        // proving its work against a target it chose.
+        const CTAMDifficultyTriple difficulty = BuildCtamDifficulty(expected);
         if (expected_parent_context_size == 0) {
             expected_parent_context_size = difficulty.major_ctam_difficulty_context_size;
         }
@@ -580,6 +578,11 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
                         lineage.push_back(walk);
                     }
                     for (auto it{lineage.rbegin()}; it != lineage.rend(); ++it) {
+                        // These headers come from the block index, so they were
+                        // already checked against their own period's requirement
+                        // when accepted. Their fields are trusted here, which is
+                        // why this path may build difficulty from the header --
+                        // unlike the candidate below.
                         const CBlockHeader known_header{(*it)->GetBlockHeader()};
                         if (known_header.nMajorWorkCtxSize != branch_context_size) {
                             throw VerificationStateError("CTAM cannot rebuild a verification lineage across an uncommitted context-size transition");
@@ -673,15 +676,21 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
             disposable_base = 0;
         }
 
-        if (!DigestMeetsTarget(result.digest, difficulty.energy_difficulty)) {
-            LogWarning("CTAM proof-of-work validation rejected header %s: digest=%s does not meet nBits=%08x\n",
-                       header.GetHash().ToString(), HexStr(result.digest), difficulty.energy_difficulty);
+        // The complete header proof: every work field must equal the trusted
+        // period requirement, and the digest must meet the target derived from
+        // it. This is the one place where header, expected tuple, and computed
+        // work hash all exist, so it is where the whole rule is applied.
+        // ContextualCheckBlockHeader has already rejected mismatched work fields
+        // with their own error codes, so a false here means the target failed.
+        if (!CheckHeaderProofOfWork(header, expected, uint256{result.digest}, params)) {
+            LogWarning("CTAM proof-of-work validation rejected header %s: digest=%s does not meet expected nBits=%08x\n",
+                       header.GetHash().ToString(), HexStr(result.digest), expected.nBits);
             client.DeleteBranch(disposable_result);
             disposable_result = 0;
             return {
                 .status = CtamVerificationStatus::INVALID_HEADER,
                 .problem_code = {},
-                .detail = "CTA-SHA256 digest does not meet the header target",
+                .detail = "CTA-SHA256 digest does not meet the expected work requirement",
             };
         }
 

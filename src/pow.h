@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-present The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -40,9 +41,44 @@ DualPowAdjustment GetDualPowAdjustment(const CBlockIndex* pindexPrev, const Cons
 /** Return the required CTAM major context-size exponent for the next block. */
 uint16_t GetNextCtamMajor(const CBlockIndex* pindexPrev, const Consensus::Params&);
 
+/**
+ * The complete work requirement for one block.
+ *
+ * GIP-0003 gives a block two difficulty dimensions plus a fixed round count, and
+ * all three are peer-supplied claims when they arrive in a header. This tuple is
+ * the *trusted* counterpart: it is fixed for a retarget period, established once
+ * from chain state, and then compared against every header claiming to belong to
+ * that period. Proof checking consumes it; it never rediscovers it from the
+ * header being checked.
+ */
+struct WorkRequirements {
+    uint32_t nBits;
+    uint16_t nMajorWorkCtxSize;
+    uint8_t nMinorWorkRounds;
+};
+
+/** Derive the trusted work requirement for the block following `pindexPrev`. */
+WorkRequirements GetNextWorkRequirements(const CBlockIndex* pindexPrev, const CBlockHeader* pblock, const Consensus::Params&);
+
 /** Check whether a block hash satisfies the proof-of-work requirement specified by nBits */
 bool CheckProofOfWork(uint256 hash, unsigned int nBits, const Consensus::Params&);
 bool CheckProofOfWorkImpl(uint256 hash, unsigned int nBits, const Consensus::Params&);
+
+/**
+ * The complete header proof check: bind every work field to the trusted period
+ * requirement, then apply the numeric energy check to an externally computed
+ * work hash.
+ *
+ * `work_hash` is a CTA-SHA256 digest obtained from the CTAM daemon, never
+ * `CBlockHeader::GetHash()` — see doc/bng/consensus-rules.md §1. The caller must
+ * have computed it using `expected.nMajorWorkCtxSize` and
+ * `expected.nMinorWorkRounds`, not the header's own claims; the equality checks
+ * here are what make those two statements the same thing.
+ *
+ * Pure: no chain access, no lock, no daemon.
+ */
+bool CheckHeaderProofOfWork(const CBlockHeader& header, const WorkRequirements& expected,
+                            const uint256& work_hash, const Consensus::Params&);
 
 /**
  * Return false if the proof-of-work requirement specified by new_nbits at a

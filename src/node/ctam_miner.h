@@ -8,9 +8,11 @@
 
 #include <crypto/ctam_client.h>
 #include <crypto/ctam_mining.h>
+#include <pow.h>
 #include <sync.h>
 #include <uint256.h>
 
+#include <array>
 #include <cstdint>
 #include <string>
 
@@ -56,7 +58,17 @@ struct CtamVerificationResult {
 };
 
 CtamMiningOptions GetCtamMiningOptions(const ArgsManager& args);
+
+//! Build the CTAM difficulty tuple from a header's own fields.
+//!
+//! Only sound where the header is already trusted: a block template this node
+//! built, or a header already accepted into the block index. Header
+//! *verification* must use the WorkRequirements overload instead — a header off
+//! the wire is a claim, not an authority.
 CTAMDifficultyTriple BuildCtamDifficulty(const CBlockHeader& header);
+
+//! Build the CTAM difficulty tuple from the trusted period requirement.
+CTAMDifficultyTriple BuildCtamDifficulty(const WorkRequirements& expected);
 
 //! Mining lifecycle bridge used by the synchronous ActiveTipChange signal
 //! and the asynchronous CTAM trunk applier. A tip change only signals here;
@@ -97,6 +109,26 @@ Mutex& GetCtamVerificationGenerationMutex();
 //! commit/rewind checks.
 bool CtamTrunkMatchesBlock(const CtamRestClient::StatusResult& status, int height, const uint256& hash, uint32_t expected_context_size);
 
+//! The energy-difficulty acceptance rule, and the counterpart of the daemon's
+//! nonce-search stop condition.
+//!
+//! A CTA-SHA256 digest is a **little-endian** 256-bit integer — byte 0 least
+//! significant — exactly how Bitcoin Core reads a block hash through
+//! `UintToArith256`. Before CTAM 0.5.1 this compared a big-endian byte array
+//! against a big-endian target, and the daemon's `hash_meets_target` carried the
+//! identical bug, so the two agreed with each other and nothing looked broken.
+//! Both were fixed together. Changing this changes the set of accepted digests,
+//! so it must stay in lockstep with the daemon.
+//!
+//! This is the **energy** dimension only. The memory dimension
+//! (`nMajorWorkCtxSize`) is not a target comparison at all: it is an equality
+//! check against the epoch's scheduled context size, and chainwork ignores it by
+//! design. `CheckHeaderProofOfWork` binds that dimension.
+//!
+//! Throws if `bits` does not encode a usable target. Unreachable while
+//! ContextualCheckBlockHeader binds nBits to the expected schedule first.
+bool DigestMeetsTarget(const std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>& digest, unsigned int bits);
+
 class CtamMiningBackend
 {
 public:
@@ -108,7 +140,16 @@ public:
 
     bool SolveHeader(const util::SignalInterrupt& interrupt, CBlockHeader& header, uint64_t& max_tries, int expected_trunk_height, const uint256& expected_trunk_hash) const;
     bool SolveHeader(ChainstateManager& chainman, CBlockHeader& header, uint64_t& max_tries) const;
-    CtamVerificationResult VerifyHeader(const CBlockHeader& header, int expected_parent_height, const uint256& expected_parent_hash,
+    //! Verify a candidate header's CTAM proof against the **trusted** work
+    //! requirement for its period.
+    //!
+    //! `expected` drives the CTAM call and the target comparison. The header's
+    //! own nBits/nMajorWorkCtxSize/nMinorWorkRounds are never used here: they are
+    //! peer-supplied claims, and letting them pick their own difficulty would
+    //! make the proof self-referential.
+    CtamVerificationResult VerifyHeader(const CBlockHeader& header, const WorkRequirements& expected,
+                                        const Consensus::Params& params,
+                                        int expected_parent_height, const uint256& expected_parent_hash,
                                         uint32_t expected_parent_context_size = 0,
                                         const CBlockIndex* expected_parent_index = nullptr,
                                         const CBlockIndex* active_tip_index = nullptr) const;
@@ -117,7 +158,9 @@ public:
     const std::string& Endpoint() const { return m_endpoint; }
 
 private:
-    CtamVerificationResult VerifyHeaderOnce(const CBlockHeader& header, int expected_parent_height,
+    CtamVerificationResult VerifyHeaderOnce(const CBlockHeader& header, const WorkRequirements& expected,
+                                            const Consensus::Params& params,
+                                            int expected_parent_height,
                                             const uint256& expected_parent_hash,
                                             uint32_t expected_parent_context_size,
                                             const CBlockIndex* expected_parent_index,

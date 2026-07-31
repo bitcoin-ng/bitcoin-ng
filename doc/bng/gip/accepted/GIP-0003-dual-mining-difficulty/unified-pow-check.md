@@ -253,6 +253,32 @@ Beyond updating existing `pow_tests` and `ctam_miner_tests`:
   `hash_meets_target` must agree on both vectors, and the little-endian reading
   must be the accepting one. This is the test that would have caught §3; it must
   not be skipped for looking tautological.
+
+  The vectors, fixed by the CTAM `0.5.1` side and to be reused verbatim in
+  `src/test/bng/ctam_miner_tests.cpp` and
+  `test/functional/test_framework/ctam_block_solver.py`. All four use `nBits =
+  0x1d00ffff`; digest bytes are written **index 0 first**, i.e. as the daemon
+  returns `digest_hex`:
+
+  ```text
+  target (expanded, most significant byte first):
+    00000000ffff0000000000000000000000000000000000000000000000000000
+
+  ff00000000000000000000000000000000000000000000000000000100000000
+    little-endian: ACCEPT      big-endian: reject
+  00000000010000000000000000000000000000000000000000000000000000ff
+    little-endian: REJECT      big-endian: accept
+  0000000000000000000000000000000000000000000000000000ffff00000000
+    little-endian: ACCEPT (exactly equal to the target)
+  0100000000000000000000000000000000000000000000000000ffff00000000
+    little-endian: REJECT (target + 1)
+  ```
+
+  The first two are the discriminating pair — they are byte-reverses of each
+  other, so an implementation that gets both right is necessarily reading the
+  digest little-endian. The last two pin the `<=` boundary. The daemon's copy
+  lives in the test module beside `hash_meets_target`
+  (`ctam:src/server/rest/crypto.rs`).
 - **Both dimensions, independently.** A header with correct `nBits` and wrong
   `nMajorWorkCtxSize` must fail with `bad-ctam-major`, not `high-hash`, and vice
   versa.
@@ -295,6 +321,62 @@ can, because the digest is not computable without the daemon.
 
 That gap needs its own note. This one should not be cited as closing it.
 
+### 6.1 The work requirement is period-constant — a prefilter *is* reachable
+
+The §6 table above says a pre-parent gate is impossible because the digest needs a
+parent lineage. That remains true for the **digest**. It is *not* true for the
+**expected tuple**, and the difference reopens the design.
+
+All three members of `WorkRequirements` are constant across a whole retarget
+period:
+
+| Member | Source | Recomputed when |
+|---|---|---|
+| `nBits` | [`GetNextWorkRequired`](../../../../../src/pow.cpp) | next height is a retarget boundary **and** the parent's week is an ENERGY week; a MEMORY week returns `pindexLast->nBits` unconditionally, via the early return at the top |
+| `nMajorWorkCtxSize` | `GetNextCtamMajor` | next height is a retarget boundary **and** it is a MEMORY week (and `!fPowNoRetargeting`) |
+| `nMinorWorkRounds` | `BNG_MINOR_WORK_ROUNDS_FIXED` | never — fixed by consensus |
+
+Every other call returns the parent's value unchanged. So the tuple is a function
+of **which period a height falls in**, not of the specific parent within it. Two
+siblings at the same height in the same period produce the same requirement.
+
+**Consequence.** `CheckHeadersPoW` can derive `expected` from
+`m_chainman.ActiveChain().Tip()` — one `cs_main` acquisition, exactly like
+`GetAntiDoSWorkThreshold` immediately below it already does
+([`src/net_processing.cpp:2501-2503`](../../../../../src/net_processing.cpp)) — and
+that tuple is *exactly correct* for any header whose height falls in the tip's
+current period, **including headers on branches the node has never seen**. The
+earlier assumption that `expected` requires the header's own parent, and therefore
+cannot exist before the parent lookup at
+[`src/net_processing.cpp:2892`](../../../../../src/net_processing.cpp), is wrong.
+
+**Exceptions, and they are enumerable:**
+
+1. **Retarget boundary.** A header at `height % DifficultyAdjustmentInterval() == 0`
+   gets a freshly computed value that the tip's period does not predict.
+2. **Deep forks.** A header sitting in an earlier period than the tip's.
+3. **Min-difficulty networks.** On `fPowAllowMinDifficultyBlocks` (testnet/regtest)
+   during an ENERGY week, `GetNextWorkRequired` consults `pblock->GetBlockTime()`
+   and `pindexLast->GetBlockTime()`, so the energy dial is per-block rather than
+   period-constant. MEMORY weeks stay constant even there, because GIP-0003's
+   memory-week early return precedes that branch.
+4. **Week boundary.** Parity comes from `pindexPrev->GetMedianTimePast()`
+   (`GetDualPowAdjustment`), so two siblings straddling a `dual_pow_week_seconds`
+   boundary can select different dials.
+
+`PermittedDifficultyTransition` already exists to bound (1) and (2) without exact
+knowledge, which is precisely the role it plays in headerssync PRESYNC today.
+
+**What this does and does not settle.** It makes a genuine work check reachable in
+the prefilter for the common case. It does not settle the harder question: for
+headers that connect to nothing we hold, `VerifyHeaderOnce` throws
+`VerificationStateError("CTAM has no retained verification lineage for the
+requested header parent")` → `BRANCH_STATE_MISMATCH`, which is *"cannot tell"*, not
+*"invalid"*. Calling `Misbehaving()` on a cannot-tell would let an attacker get
+honest peers banned by announcing a fork we have not yet seen. The split-the-batch
+design — gate the connecting case, fall through to the existing work threshold
+otherwise — is the open proposal; see §7.
+
 ---
 
 ## 7. Work items
@@ -305,9 +387,11 @@ those should link here instead of restating status.
 
 ### Phase 1 — byte-order fix (CTAM `0.5.1`, coupled release)
 
-- [ ] CTAM: `hash_meets_target` reads the digest little-endian
-      (`ctam:src/server/rest/crypto.rs:228`), with unit vectors from §5
-- [ ] CTAM: bump `Cargo.toml` `0.5.0` → `0.5.1`, note the coupling in its changelog
+- [x] CTAM: `hash_meets_target` reads the digest little-endian
+      (`ctam:src/server/rest/crypto.rs:228`), with unit vectors from §5.
+      Done on branch `fix/byte-order`; `compact_target_from_energy_difficulty` still expands
+      the target most-significant-byte-first, only the digest's reading moved
+- [x] CTAM: bump `Cargo.toml` `0.5.0` → `0.5.1`, note the coupling in its changelog
 - [ ] BNG: `DigestMeetsTarget` reads the digest little-endian and
       `CompactTargetFromBits` is deleted
       ([`src/node/ctam_miner.cpp:41-70`](../../../../../src/node/ctam_miner.cpp)).
@@ -318,8 +402,14 @@ those should link here instead of restating status.
       [`test/functional/test_framework/ctam_block_solver.py:355-393`](../../../../../test/functional/test_framework/ctam_block_solver.py).
       It must move to the same convention or the invalid-PoW helpers will build
       headers the node considers valid
-- [ ] Verify `POST /mining` and `POST /crypto/mine_csha256` both pick up the new
-      comparator (shared helper, but assert it)
+- [x] Verify `POST /mining` and `POST /crypto/mine_csha256` both pick up the new
+      comparator (shared helper, but assert it). Asserted end-to-end in
+      `ctam:tests/rest_mining.rs` and `ctam:tests/rest_crypto_mine_csha256.rs`: at
+      `energy_difficulty = 0x2000ffff` the two byte orders stop on different nonces (123 vs 29)
+      over the same range, so each endpoint's winning nonce pins the rule it applied.
+      `ctam:tests/test_ctam_mining_flows_e2e.py` held a **fourth** copy of the comparator
+      (`_digest_meets_target`, client-side mining loop over `POST /crypto/cta_sha256`) and was
+      moved to the same convention
 - [ ] Regenerate regtest caches and hard-coded functional-test hashes; fold the
       churn into `broken_tests.md`
 - [ ] Confirm no path re-checks genesis proof-of-work before trusting the
@@ -347,4 +437,15 @@ those should link here instead of restating status.
 - [ ] Revisit [`doc/bng/consensus-rules.md`](../../../consensus-rules.md) §1/§1.1
       if the proof formula's operands change
 - [ ] Open a separate note for the three-gate anti-DoS gap (§6) — it is not part
-      of this activity
+      of this activity. It must start from §6.1, not from the §6 table: the
+      period-constant property makes a tip-derived `expected` viable in the
+      prefilter, so the note's subject is the cannot-tell verdict problem and the
+      split-the-batch design, not "can we compute `expected` at all"
+- [ ] Prototype the split-the-batch gate (§6.1): hoist the
+      `LookupBlockIndex(headers[0].hashPrevBlock)` above `CheckHeadersPoW`; if it
+      connects and the batch lies in the tip's period, derive `expected` from
+      `ActiveChain().Tip()` and run the real CTAM check sequentially over the
+      batch, reusing the retained branch per header; if it does not connect, skip
+      the gate and fall through to `GetAntiDoSWorkThreshold` as today. Measure
+      before assuming the cost is prohibitive — the earlier "2000 daemon
+      round-trips" objection was asserted, never benchmarked

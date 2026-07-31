@@ -352,7 +352,7 @@ class CtamBlockSolver:
         """
         self._drain_tip_commits()
         url, clone_from, status = self._select_base(block)
-        target = int.from_bytes(_compact_target(block.nBits), "big")
+        target = _compact_target(block.nBits)
 
         for nonce in range(block.nNonce, MAX_NONCE + 1):
             block.nNonce = nonce
@@ -370,7 +370,7 @@ class CtamBlockSolver:
                 payload["expect_block_hash"] = status["bng_block_hash"]
 
             result = self._request(url, "POST", "crypto/cta_sha256", payload)
-            if int(result["digest_hex"], 16) > target:
+            if _digest_value(result["digest_hex"]) > target:
                 return
 
         raise AssertionError(
@@ -380,10 +380,10 @@ class CtamBlockSolver:
 
 
 def _compact_target(bits):
-    """The 32-byte big-endian target a compact `nBits` encodes.
+    """The 256-bit target value a compact `nBits` encodes.
 
-    Mirrors CompactTargetFromBits() in src/node/ctam_miner.cpp, which is what
-    DigestMeetsTarget() compares a CTAM digest against.
+    Mirrors arith_uint256::SetCompact(), which is what DigestMeetsTarget() in
+    src/node/ctam_miner.cpp compares a CTAM digest against.
     """
     exponent = (bits >> 24) & 0xFF
     mantissa = bits & 0x007FFFFF
@@ -391,10 +391,19 @@ def _compact_target(bits):
         raise AssertionError(f"nBits {bits:#010x} encodes an invalid CTAM target")
 
     if exponent <= 3:
-        value = mantissa >> (8 * (3 - exponent))
-    else:
-        value = mantissa << (8 * (exponent - 3))
-    return value.to_bytes(32, "big")
+        return mantissa >> (8 * (3 - exponent))
+    return mantissa << (8 * (exponent - 3))
+
+
+def _digest_value(digest_hex):
+    """A CTA-SHA256 digest read as a little-endian 256-bit integer.
+
+    This is Bitcoin Core's convention for a proof-of-work hash (UintToArith256),
+    and since CTAM 0.5.1 it is what both the daemon's nonce-search stop condition
+    and BNG's DigestMeetsTarget() use. Reading the digest big-endian here would
+    make invalidate_work() hand back headers the node still accepts.
+    """
+    return int.from_bytes(bytes.fromhex(digest_hex), "little")
 
 
 _solver = CtamBlockSolver()

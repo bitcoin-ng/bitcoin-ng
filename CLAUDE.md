@@ -46,6 +46,48 @@ Example (modified Core file):
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 ```
 
+# GIP-0003 consensus invariants
+
+Facts about this codebase that are easy to get wrong and expensive to re-derive. Verify against
+the code before relying on them, but do not re-argue them from first principles.
+
+## One proof-of-work, two cost dimensions
+
+There is **no algorithm switching**. Every BNG block is proved by CTA-SHA256 (`csha256`) via
+CTAM, always. GIP-0003 is about which of two *cost dials* retargets each week: `nBits` (energy)
+or `nMajorWorkCtxSize` (memory). Anything describing "lanes", `nMemBits`, or a SHA256d/CTAM
+switch is stale — including `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/README.md`,
+which is retained for provenance only. The current model is in that directory's
+`energy-vs-mem.md`.
+
+## The work requirement is period-constant
+
+`WorkRequirements{nBits, nMajorWorkCtxSize, nMinorWorkRounds}` changes **only at a retarget
+boundary**. Away from a boundary `GetNextWorkRequired` and `GetNextCtamMajor` return the
+parent's value unchanged; `nMinorWorkRounds` is a consensus constant that never moves.
+
+So the requirement depends on **which retarget period a height falls in — not on the parent, and
+therefore not on the branch**. Siblings at the same height in the same period face an identical
+requirement, so the requirement is derivable from any block in the period, including
+`ActiveChain().Tip()`, without holding the candidate's own parent.
+
+Four exceptions: retarget boundaries; forks reaching into an earlier period;
+`fPowAllowMinDifficultyBlocks` networks during energy weeks (there `GetNextWorkRequired`
+consults block timestamps per block); and siblings straddling a week boundary with differing
+median-time-past (parity comes from `pindexPrev->GetMedianTimePast()`).
+
+**Do not claim a header-relay work check is impossible because `expected` needs the header's own
+parent.** It does not. See `unified-pow-check.md` §6.1. The open problem is narrower: for
+headers connecting to nothing we hold, CTAM returns *cannot tell*
+(`BRANCH_STATE_MISMATCH`), not *invalid*, and `Misbehaving()` on a cannot-tell would let an
+attacker get honest peers banned.
+
+## Claims about cost must be measured
+
+Do not assert that a verification path is too expensive without benchmarking it. The
+"2000 daemon round-trips per HEADERS message is prohibitive" objection was asserted and never
+measured; it should not be repeated as established.
+
 <!-- rtk-instructions v2 -->
 # RTK (Rust Token Killer) - Token-Optimized Commands
 

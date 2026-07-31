@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2022 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -238,6 +239,32 @@ bool PermittedDifficultyTransition(const Consensus::Params& params, int64_t heig
         return false;
     }
     return true;
+}
+
+WorkRequirements GetNextWorkRequirements(const CBlockIndex* pindexPrev, const CBlockHeader* pblock, const Consensus::Params& params)
+{
+    return {
+        .nBits = GetNextWorkRequired(pindexPrev, pblock, params),
+        .nMajorWorkCtxSize = GetNextCtamMajor(pindexPrev, params),
+        // Fixed by consensus rather than retargeted. CheckBlockHeader already
+        // rejects any other value context-free; carrying it in the tuple keeps
+        // the work requirement complete in one place.
+        .nMinorWorkRounds = BNG_MINOR_WORK_ROUNDS_FIXED,
+    };
+}
+
+bool CheckHeaderProofOfWork(const CBlockHeader& header, const WorkRequirements& expected,
+                            const uint256& work_hash, const Consensus::Params& params)
+{
+    if (header.nBits != expected.nBits ||
+        header.nMajorWorkCtxSize != expected.nMajorWorkCtxSize ||
+        header.nMinorWorkRounds != expected.nMinorWorkRounds) {
+        return false;
+    }
+
+    // expected.nBits, never header.nBits: the header's claim is only usable
+    // because the equality above just proved it equals the trusted value.
+    return CheckProofOfWork(work_hash, expected.nBits, params);
 }
 
 // Bypasses the actual proof of work check during fuzz testing with a simplified validation checking whether
