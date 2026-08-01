@@ -3967,7 +3967,7 @@ void ChainstateManager::ReceivedBlockTransactions(const CBlock& block, CBlockInd
 
 static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, const Consensus::Params& /*consensusParams*/, bool /*fCheckPOW*/ = true)
 {
-    if (::GetSerializeSize(block) != BNG_HEADER_V1_SIZE) {
+    if (::GetSerializeSize(block) != BNG_HEADER_V2_SIZE) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-header-size", "serialized BNG header size mismatch");
     }
     if (block.nMajorWorkCtxSize < BNG_MAJOR_WORK_CTX_SIZE_DEFAULT) {
@@ -4265,6 +4265,16 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-ctam-major", "incorrect CTAM major work context size");
     }
 
+    // The header's claimed height, measured against the only height that is
+    // authoritative: the connected parent's. Same "trusted value, then
+    // equality" shape as the two checks above — the claim is never a source of
+    // height, only something that can be rejected. nHeight is derived from an
+    // index entry and so is non-negative; the cast is total.
+    // See add-block-height-into-header.md §5.1.
+    if (block.nHeight != static_cast<uint32_t>(nHeight)) {
+        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-height", "incorrect block height in header");
+    }
+
     if (fCheckPOW) {
         const node::CtamVerificationResult ctam_result{CheckCtamProofOfWork(block, expected, pindexPrev, chainman)};
         switch (ctam_result.status) {
@@ -4353,6 +4363,16 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
         CScript expect = CScript() << nHeight;
         if (block.vtx[0]->vin[0].scriptSig.size() < expect.size() ||
             !std::equal(expect.begin(), expect.end(), block.vtx[0]->vin[0].scriptSig.begin())) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-height", "block height mismatch in coinbase");
+        }
+        // The BIP34 coinbase commitment and the header's own height are two
+        // statements about the same number and must agree. Redundant with
+        // "bad-height" for any block that reached here through
+        // ContextualCheckBlockHeader, but ContextualCheckBlock is also reached
+        // on paths that skip it, and both operands are already parsed. Reuse
+        // bad-cb-height rather than minting a reason for a state §5.1 excludes.
+        // See add-block-height-into-header.md §5.3.
+        if (block.nHeight != static_cast<uint32_t>(nHeight)) {
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cb-height", "block height mismatch in coinbase");
         }
     }

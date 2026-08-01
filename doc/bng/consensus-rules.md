@@ -53,7 +53,7 @@ people reach for `cs_main` because they think the identity hash is somehow
 chain-state-dependent.
 
 **Identity hash** — `CBlockHeader::GetHash()`, [`src/primitives/block.cpp:12`](../../src/primitives/block.cpp#L12).
-An ordinary `HashWriter` (SHA256d) over the 115-byte serialized BNG header. It
+An ordinary `HashWriter` (SHA256d) over the 119-byte serialized BNG header. It
 is a **pure function of the header bytes**. No lock, no chainstate, no CTAM, no
 daemon. It identifies a block: `hashPrevBlock` linkage, block-index keys, relay
 inventory, the `bng_block_hash` label BNG hands to CTAM.

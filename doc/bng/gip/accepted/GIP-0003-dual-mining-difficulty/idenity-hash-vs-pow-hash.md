@@ -78,7 +78,7 @@ id(B) = CTA-SHA256( serialize(B.header), ctam_state(parent(B)),
 
 The three "parameters" are not free variables:
 
-- `serialize(B.header)` is the 115-byte BNG header
+- `serialize(B.header)` is the 119-byte BNG header
   ([`src/crypto/ctam_mining.cpp:28`](../../../../../src/crypto/ctam_mining.cpp)),
   which already carries `nBits`, `nMajorWorkCtxSize` and `nMinorWorkRounds` as
   serialized fields ([`src/primitives/block.h:42`](../../../../../src/primitives/block.h)).
@@ -211,7 +211,7 @@ it. §6 lists the few places that genuinely compute.
 |---|---|
 | **block id** / **PoW hash** | The CTA-SHA256 digest. One thing, two names for the same 32 bytes. Prefer *block id* when talking about naming, *PoW hash* when talking about the target comparison. |
 | **identity hash** | SHA256d (`HashWriter`) over some serialized object. Still the right tool for everything in §5. **No longer applies to blocks.** |
-| **header preimage id** | SHA256d over the 115 header bytes: a purely local cache key (§5.9). Never a block id, never on the wire, never a consensus map key. |
+| **header preimage id** | SHA256d over the 119 header bytes: a purely local cache key (§5.9). Never a block id, never on the wire, never a consensus map key. |
 
 `GetHash()` as a bare name on a block-shaped object is gone from the codebase;
 `nMinorWorkRounds` stays a consensus constant; `WorkRequirements` stays the

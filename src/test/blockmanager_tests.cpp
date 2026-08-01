@@ -176,8 +176,11 @@ BOOST_AUTO_TEST_CASE(blockmanager_flush_block_file)
     CBlock block3;
     block3.nVersion = 3;
 
-    // They are 115 bytes BNG header + 1 byte 0x00 for vtx length
-    constexpr int TEST_BLOCK_SIZE{116};
+    // They are a BNG header + 1 byte 0x00 for the vtx length. Derived rather
+    // than spelled out so the header growing again does not silently turn this
+    // into an off-by-N in a size assertion.
+    constexpr int TEST_BLOCK_SIZE{static_cast<int>(BNG_HEADER_V2_SIZE) + 1};
+    static_assert(TEST_BLOCK_SIZE == 120);
 
     // Blockstore is empty
     BOOST_CHECK_EQUAL(blockman.CalculateCurrentUsage(), 0);

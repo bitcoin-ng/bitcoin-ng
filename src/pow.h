@@ -73,6 +73,32 @@ std::optional<WorkRequirements> GetBranchPeriodWorkRequirementsForHeaderBatch(
     const CBlockIndex* first_parent, const CBlockIndex* active_tip,
     size_t header_count, const Consensus::Params&);
 
+/**
+ * The same tuple lookup for a batch that connects to nothing we hold, selected
+ * by the batch's own *claimed* first height (CBlockHeader::nHeight).
+ *
+ * The claim selects which of our own trusted tuples to test the batch against.
+ * It is never a source of a tuple, and nothing derived from it is trusted:
+ *
+ *  - The returned tuple is the active tip's, established from our own index.
+ *  - Unlike the parent-derived entry point above, no boundary-ancestor check is
+ *    possible, so a batch on a fork that crossed the period boundary through a
+ *    different block will be measured against the wrong tuple and fail. That is
+ *    a *cannot tell*, not a proof of misbehaviour: a caller must NOT punish the
+ *    peer for a failure here, or an attacker could get honest peers banned by
+ *    feeding them headers with mis-stated heights.
+ *  - A pass proves nothing new. ContextualCheckBlockHeader still runs the full
+ *    check against the real tuple, including the CTA-SHA256 replay.
+ *  - `claimed_first_height` is attacker-chosen across the whole uint32_t range.
+ *    No caller may size an allocation, reservation or loop bound from it.
+ *
+ * See doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md
+ * §5.2b and §5.4, and only-partial-anti-DoS.md.
+ */
+std::optional<WorkRequirements> GetClaimedPeriodWorkRequirementsForHeaderBatch(
+    uint32_t claimed_first_height, const CBlockIndex* active_tip,
+    size_t header_count, const Consensus::Params&);
+
 /** Check whether a block hash satisfies the proof-of-work requirement specified by nBits */
 bool CheckProofOfWork(uint256 hash, unsigned int nBits, const Consensus::Params&);
 bool CheckProofOfWorkImpl(uint256 hash, unsigned int nBits, const Consensus::Params&);

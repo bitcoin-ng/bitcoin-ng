@@ -747,7 +747,7 @@ static RPCHelpMan getblocktemplate()
                 {RPCResult::Type::NUM, "minor_work_rounds", "The consensus-fixed CTAM injection-round count"},
                 {RPCResult::Type::NUM, "header_size", "The serialized BNG header size in bytes"},
                 {RPCResult::Type::NUM, "nonce_offset", "The byte offset of the nonce in the serialized BNG header"},
-                {RPCResult::Type::NUM, "height", "The height of the next block"},
+                {RPCResult::Type::NUM, "height", "The height of the next block. The miner must also place this value in the header's nHeight field, at byte offset 111."},
                 {RPCResult::Type::STR_HEX, "signet_challenge", /*optional=*/true, "Only on signet"},
                 {RPCResult::Type::STR_HEX, "default_witness_commitment", /*optional=*/true, "a valid witness commitment for the unmodified block template"},
             }},
@@ -1071,8 +1071,8 @@ static RPCHelpMan getblocktemplate()
     result.pushKV("bits", strprintf("%08x", block.nBits));
     result.pushKV("major_work_ctx_size", block.nMajorWorkCtxSize);
     result.pushKV("minor_work_rounds", block.nMinorWorkRounds);
-    result.pushKV("header_size", BNG_HEADER_V1_SIZE);
-    result.pushKV("nonce_offset", BNG_HEADER_V1_NONCE_OFFSET);
+    result.pushKV("header_size", BNG_HEADER_V2_SIZE);
+    result.pushKV("nonce_offset", BNG_HEADER_V2_NONCE_OFFSET);
     result.pushKV("height", (int64_t)(pindexPrev->nHeight+1));
 
     if (consensusParams.signet_blocks) {

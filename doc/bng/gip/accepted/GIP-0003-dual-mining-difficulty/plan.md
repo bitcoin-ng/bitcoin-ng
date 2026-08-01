@@ -25,15 +25,18 @@ sharing one CTAM daemon) are in [`reorg-todo.md`](reorg-todo.md).
 ## 1. Implemented state
 
 Every block is mined and validated the same way: CTA-SHA256 (`csha256`) over the canonical
-115-byte header, executed by the CTAM server.
+119-byte header, executed by the CTAM server.
 
-- **Header** ([`src/primitives/block.h`](../../../../../src/primitives/block.h)) — 115 bytes,
+- **Header** ([`src/primitives/block.h`](../../../../../src/primitives/block.h)) — 119 bytes,
   carrying both difficulty values plus the fixed minor rounds:
   - `nBits` (u32 compact) — energy difficulty: the target the header digest must meet
     (*how many attempts* a block costs).
   - `nMajorWorkCtxSize` (u16) — memory difficulty: the CTAM `context_size` exponent
     (*how expensive each attempt is*). Floor `BNG_MAJOR_WORK_CTX_SIZE_DEFAULT = 27` (~16 MiB).
   - `nMinorWorkRounds` (u8) — CTA-SHA256 rounds, consensus-fixed `16`.
+  - `nHeight` (u32) — the block's own absolute height, a *claim* checked against the connected
+    parent's (`bad-height`) and never used in place of it
+    ([add-block-height-into-header.md](add-block-height-into-header.md)).
 - **Mining** — `src/node/ctam_miner.cpp` drives CTAM's `/mining` job API through
   [`src/crypto/ctam_client.{h,cpp}`](../../../../../src/crypto/ctam_client.h); job difficulty is
   read from the template header fields ([`src/node/ctam_miner.cpp:122`](../../../../../src/node/ctam_miner.cpp#L122)).

@@ -33,6 +33,7 @@ from .messages import (
 )
 from .script import (
     CScript,
+    CScriptInvalidError,
     CScriptNum,
     CScriptOp,
     OP_0,
@@ -112,6 +113,16 @@ def create_block(hashprev=None, coinbase=None, ntime=None, *, version=None, tmpl
     if coinbase is None:
         coinbase = create_coinbase(height=tmpl['height'])
     block.vtx.append(coinbase)
+    # Consensus requires the header's own height to equal the connected parent's
+    # height + 1. The template reports exactly that; without one, take it from
+    # the coinbase's BIP34 commitment, which consensus requires to agree with
+    # the header anyway. Tests wanting a wrong claim (bad-height) set
+    # block.nHeight themselves after this returns.
+    height = tmpl.get('height')
+    if height is None:
+        height = coinbase_height_from_script(coinbase.vin[0].scriptSig)
+    if height is not None:
+        block.nHeight = height
     if txlist:
         for tx in txlist:
             if type(tx) is str:
@@ -149,6 +160,27 @@ def script_BIP34_coinbase_height(height):
         # Append dummy to increase scriptSig size to 2 (see bad-cb-length consensus rule)
         return CScript([res, OP_0])
     return CScript([CScriptNum(height)])
+
+
+def coinbase_height_from_script(script_sig):
+    """Recover the BIP34 height a coinbase scriptSig commits to, or None.
+
+    The header now carries the same number in nHeight and consensus requires the
+    two to agree (bad-cb-height), so this is how create_block() fills the header
+    field in when it is not given a template to read 'height' from."""
+    try:
+        first = next(iter(CScript(script_sig)))
+    except (StopIteration, CScriptInvalidError):
+        # Empty, or deliberately malformed by a test. Either way there is no
+        # height to read; the caller leaves nHeight alone.
+        return None
+    if isinstance(first, int):
+        # OP_1..OP_16 decode straight to their small-integer value; anything
+        # else (e.g. OP_0 padding, or an opcode) is not a BIP34 height.
+        return first if 1 <= first <= 16 else None
+    if isinstance(first, bytes):
+        return CScriptNum.decode(bytes([len(first)]) + first)
+    return None
 
 
 def create_coinbase(height, pubkey=None, *, script_pubkey=None, extra_output_script=None, fees=0, nValue=50, halving_period=REGTEST_RETARGET_PERIOD):

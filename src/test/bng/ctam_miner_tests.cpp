@@ -242,7 +242,7 @@ std::string JobJson(std::string status, bool found, uint64_t branch_key, bool br
         digest,
         winning_nonce,
         attempts,
-        BNG_HEADER_V1_NONCE_OFFSET,
+        BNG_HEADER_V2_NONCE_OFFSET,
         branch_key,
         branch_kept ? "true" : "false",
         EASY_ENERGY_DIFFICULTY,
@@ -376,8 +376,8 @@ BOOST_AUTO_TEST_CASE(options_difficulty_and_header_work)
     BOOST_CHECK_EQUAL(difficulty.minor_ctam_difficulty_rounds, CTAM_MINOR_ROUNDS);
 
     const auto work = node::CtamMiningBackend{args}.BuildHeaderWork(header);
-    BOOST_CHECK_EQUAL(work.work_bytes.size(), BNG_HEADER_V1_SIZE);
-    BOOST_CHECK_EQUAL(work.nonce_offset, BNG_HEADER_V1_NONCE_OFFSET);
+    BOOST_CHECK_EQUAL(work.work_bytes.size(), BNG_HEADER_V2_SIZE);
+    BOOST_CHECK_EQUAL(work.nonce_offset, BNG_HEADER_V2_NONCE_OFFSET);
 }
 
 //! CTAM 0.5.1 byte-order fix. A proof-of-work digest is a little-endian 256-bit
@@ -842,7 +842,7 @@ BOOST_AUTO_TEST_CASE(solve_header_commits_winning_branch)
     BOOST_CHECK_EQUAL(requests[0].path, "/status");
     BOOST_CHECK_EQUAL(requests[1].path, "/mining");
     const UniValue mining_request = ParseBody(requests[1].body);
-    BOOST_CHECK_EQUAL(mining_request["nonce_offset"].getInt<int>(), static_cast<int>(BNG_HEADER_V1_NONCE_OFFSET));
+    BOOST_CHECK_EQUAL(mining_request["nonce_offset"].getInt<int>(), static_cast<int>(BNG_HEADER_V2_NONCE_OFFSET));
     BOOST_CHECK_EQUAL(mining_request["energy_difficulty"].getInt<int>(), static_cast<int>(EASY_ENERGY_DIFFICULTY));
     BOOST_CHECK(!mining_request.exists("energy_difficulty_bits"));
     BOOST_CHECK_EQUAL(mining_request["context_size_difficulty"].getInt<int>(), static_cast<int>(CTAM_CONTEXT_SIZE));

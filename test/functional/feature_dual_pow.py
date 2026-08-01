@@ -175,6 +175,7 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
         node = self.nodes[0]
         template = node.getblocktemplate({"rules": ["segwit"]})
         expected_ctx = template["major_work_ctx_size"]
+        expected_height = template["height"]
 
         self.log.info("Phase D - reject non-consensus and below-floor CTAM context sizes")
         wrong_ctx = create_block(tmpl=template)
@@ -184,6 +185,24 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
         below_floor = create_block(tmpl=template)
         below_floor.nMajorWorkCtxSize = CTX_SIZE_DEFAULT - 1
         assert_equal(node.submitblock(below_floor.serialize().hex()), "bad-major-work-ctx-size")
+
+        # The header's own height claim is checked against the connected
+        # parent's, never used instead of it: every value but the right one is
+        # bad-height, whether it is off by one, the parent's own height, zero,
+        # or the top of the uint32_t range a peer could put there.
+        self.log.info("Phase D - reject header heights that disagree with the parent")
+        for claimed in (expected_height + 1, expected_height - 1, 0, 0xFFFFFFFF):
+            wrong_height = create_block(tmpl=template)
+            wrong_height.nHeight = claimed
+            assert_equal(node.submitblock(wrong_height.serialize().hex()), "bad-height")
+
+        # The rejections above are about the claim and nothing else: the same
+        # template without the override carries the right height. It is not
+        # submitted as a positive control, because on regtest's easy energy
+        # target an unsolved header meets the CTAM digest target about half the
+        # time, so submitting it would sometimes mine a block and move the tip
+        # the later phases measure from.
+        assert_equal(create_block(tmpl=template).nHeight, expected_height)
 
     def phase_e_shrink_then_regrow(self, ctam):
         node = self.nodes[0]

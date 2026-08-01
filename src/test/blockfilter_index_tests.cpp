@@ -139,6 +139,11 @@ CBlock BuildChainTestingSetup::CreateBlock(const CBlockIndex* prev,
         block.vtx.at(0) = MakeTransactionRef(std::move(tx_coinbase));
         block.hashMerkleRoot = BlockMerkleRoot(block);
     }
+    // The template was built for the active tip, but this fixture re-parents
+    // the block onto `prev`, which may be a fork point below it. The header's
+    // own height has to follow that new parent just like the coinbase's BIP34
+    // commitment above, or the block is bad-height.
+    block.nHeight = static_cast<uint32_t>(prev->nHeight + 1);
 
     return block;
 }

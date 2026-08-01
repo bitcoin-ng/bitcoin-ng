@@ -170,7 +170,7 @@ class GetblockstatsTest(BitcoinTestFramework):
 
         self.log.info('Test block height 0')
         genesis_stats = self.nodes[0].getblockstats(0)
-        assert_equal(genesis_stats["blockhash"], "fa25ba7dcf8eabb73aea26187ec7747d75ce9a6ccf33f70b188a752549f09312")
+        assert_equal(genesis_stats["blockhash"], "d5d89b21bc06eb72b7cfdd0ec37eb74e87dc064e5f4c4dcc6eef3effacf3e7d4")
         assert_equal(genesis_stats["utxo_increase"], 1)
         assert_equal(genesis_stats["utxo_size_inc"], 117)
         assert_equal(genesis_stats["utxo_increase_actual"], 0)

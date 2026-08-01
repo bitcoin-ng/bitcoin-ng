@@ -60,6 +60,9 @@ std::vector<std::shared_ptr<CBlock>> CreateBlockChain(size_t total_height, const
         block.hashMerkleRoot = BlockMerkleRoot(block);
         block.nTime = ++time;
         block.nBits = params.GenesisBlock().nBits;
+        // Same height the coinbase scriptSig above commits to; `height` is off
+        // by one from the block height, as the note at the top of the loop says.
+        block.nHeight = static_cast<uint32_t>(height + 1);
         block.nNonce = 0;
 
         while (!CheckProofOfWork(block.GetHash(), block.nBits, params.GetConsensus())) {

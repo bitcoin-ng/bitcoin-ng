@@ -645,9 +645,22 @@ private:
                                bool via_compact_block)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, !m_headers_presync_mutex, g_msgproc_mutex);
     /** Various helpers for headers processing, invoked by ProcessHeadersMessage() */
-    /** Return true if headers pass the available work prefilter (DoS points assigned on failure). */
+    /** A period requirement tuple to prefilter a header batch against, and
+     *  whether failing it is evidence of misbehaviour.
+     *
+     *  `trusted` is false when the tuple was selected by the batch's own
+     *  claimed height rather than by a connected parent: the batch may then be
+     *  measured against the wrong period's tuple through no fault of the peer,
+     *  so a failure is a *cannot tell* and must not be punished. See
+     *  GetClaimedPeriodWorkRequirementsForHeaderBatch(). */
+    struct HeaderBatchWorkRequirements {
+        WorkRequirements requirements;
+        bool trusted;
+    };
+    /** Return true if headers pass the available work prefilter (DoS points assigned on failure,
+     *  except where `expected` is not trusted). */
     bool CheckHeadersPoW(const std::vector<CBlockHeader>& headers,
-                         const WorkRequirements* expected,
+                         const HeaderBatchWorkRequirements* expected,
                          const Consensus::Params& consensusParams, Peer& peer);
     /** Calculate an anti-DoS work threshold for headers chains */
     arith_uint256 GetAntiDoSWorkThreshold();
@@ -2484,7 +2497,7 @@ void PeerManagerImpl::SendBlockTransactions(CNode& pfrom, Peer& peer, const CBlo
 }
 
 bool PeerManagerImpl::CheckHeadersPoW(const std::vector<CBlockHeader>& headers,
-                                      const WorkRequirements* expected,
+                                      const HeaderBatchWorkRequirements* expected,
                                       const Consensus::Params& consensusParams, Peer& peer)
 {
     // In the common case the active tip supplies the exact period requirement,
@@ -2493,11 +2506,20 @@ bool PeerManagerImpl::CheckHeadersPoW(const std::vector<CBlockHeader>& headers,
     // and min-difficulty batches cannot safely use that snapshot; retain only
     // compact-target sanity there and let contextual validation decide.
     const bool valid{expected != nullptr
-        ? HasValidProofOfWork(headers, *expected, consensusParams)
+        ? HasValidProofOfWork(headers, expected->requirements, consensusParams)
         : std::all_of(headers.cbegin(), headers.cend(), [&](const CBlockHeader& header) {
               return DeriveTarget(header.nBits, consensusParams.powLimit).has_value();
           })};
     if (!valid) {
+        // A tuple selected by the batch's own claimed height can be the wrong
+        // one for an honest peer's fork, so its failure is a *cannot tell*
+        // (compare CTAM's BRANCH_STATE_MISMATCH). Drop the batch, never ban:
+        // banning here would let an attacker get honest peers banned by feeding
+        // them headers with mis-stated heights.
+        if (expected != nullptr && !expected->trusted) {
+            LogDebug(BCLog::NET, "header batch failed the claimed-height work prefilter, ignoring (peer=%d)\n", peer.m_id);
+            return false;
+        }
         Misbehaving(peer, "header with invalid proof of work");
         return false;
     }
@@ -2545,10 +2567,20 @@ void PeerManagerImpl::HandleUnconnectingHeaders(CNode& pfrom, Peer& peer,
 bool PeerManagerImpl::CheckHeadersAreContinuous(const std::vector<CBlockHeader>& headers) const
 {
     uint256 hashLastBlock;
+    std::optional<int64_t> last_claimed_height;
     for (const CBlockHeader& header : headers) {
         if (!hashLastBlock.IsNull() && header.hashPrevBlock != hashLastBlock) {
             return false;
         }
+        // The claimed heights must count up by one. A batch that violates this
+        // contradicts itself whatever it connects to, so unlike the claim's
+        // other use this one is a hard local check the caller may punish for
+        // (add-block-height-into-header.md §5.2a). Evaluated in 64-bit so a
+        // predecessor claiming UINT32_MAX cannot wrap into its successor.
+        if (last_claimed_height && static_cast<int64_t>(header.nHeight) != *last_claimed_height + 1) {
+            return false;
+        }
+        last_claimed_height = static_cast<int64_t>(header.nHeight);
         hashLastBlock = header.GetHash();
     }
     return true;
@@ -2860,7 +2892,7 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
 
     const Consensus::Params& consensus{m_chainparams.GetConsensus()};
     const CBlockIndex* chain_start_header{nullptr};
-    std::optional<WorkRequirements> period_work;
+    std::optional<HeaderBatchWorkRequirements> period_work;
     {
         LOCK(::cs_main);
         chain_start_header = m_chainman.m_blockman.LookupBlockIndex(headers.front().hashPrevBlock);
@@ -2869,8 +2901,25 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         // §6.1 of unified-pow-check.md: after a retarget boundary the full
         // requirement is constant for descendants sharing that boundary state.
         // The helper returns cannot-prefilter for every enumerated exception.
-        period_work = GetBranchPeriodWorkRequirementsForHeaderBatch(
-            chain_start_header, active_tip, headers.size(), consensus);
+        if (const auto trusted{GetBranchPeriodWorkRequirementsForHeaderBatch(
+                chain_start_header, active_tip, headers.size(), consensus)}) {
+            period_work = HeaderBatchWorkRequirements{*trusted, /*trusted=*/true};
+        } else if (chain_start_header == nullptr) {
+            // The batch connects to nothing we hold, but it says where it
+            // thinks it is. Use that claim only to pick which of our own tuples
+            // to test it against — see the contract on the helper in pow.h, and
+            // the no-punishment rule enforced in CheckHeadersPoW().
+            //
+            // Only when there is no parent. When there is one and the trusted
+            // path still declined, it declined *knowing* the parent's position
+            // and boundary ancestry — strictly better information than the
+            // claim. Second-guessing that with a weaker guess could only drop
+            // batches the parent-derived answer had deliberately let through.
+            if (const auto claimed{GetClaimedPeriodWorkRequirementsForHeaderBatch(
+                    headers.front().nHeight, active_tip, headers.size(), consensus)}) {
+                period_work = HeaderBatchWorkRequirements{*claimed, /*trusted=*/false};
+            }
+        }
     }
 
     // This prefilter runs before HeadersSyncState consumes claimed chainwork.
@@ -2881,10 +2930,11 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
     // this stage rejects invented difficulty claims but does not itself claim
     // that work has been proved.
     if (!CheckHeadersPoW(headers, period_work ? &*period_work : nullptr, consensus, peer)) {
-        // Misbehaving() calls are handled within CheckHeadersPoW(), so we can
-        // just return. (Note that even if a header is announced via compact
-        // block, the header itself should be valid, so this type of error can
-        // always be punished.)
+        // Misbehaving() calls, and the decision not to make one for a
+        // claimed-height-selected tuple, are handled within CheckHeadersPoW(),
+        // so we can just return. (Note that even if a header is announced via
+        // compact block, the header itself should be valid, so a failure
+        // against a trusted tuple can always be punished.)
         return;
     }
 

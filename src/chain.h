@@ -245,6 +245,9 @@ public:
         block.nBits = nBits;
         block.nMajorWorkCtxSize = nMajorWorkCtxSize;
         block.nMinorWorkRounds = nMinorWorkRounds;
+        // Not stored twice: the header field equals this index entry's height,
+        // because "bad-height" rejected every block where it did not.
+        block.nHeight = static_cast<uint32_t>(nHeight);
         block.nNonce = nNonce;
         return block;
     }
@@ -419,6 +422,9 @@ public:
         block.nBits = nBits;
         block.nMajorWorkCtxSize = nMajorWorkCtxSize;
         block.nMinorWorkRounds = nMinorWorkRounds;
+        // nHeight is already persisted as the index entry's own height above,
+        // so the header field needs no separate CDiskBlockIndex record.
+        block.nHeight = static_cast<uint32_t>(nHeight);
         block.nNonce = nNonce;
         return block.GetHash();
     }

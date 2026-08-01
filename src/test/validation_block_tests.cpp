@@ -98,6 +98,11 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const uint256& prev_hash)
     txCoinbase.vin[0].scriptSig = CScript{} << prev_height + 1 << OP_0;
     txCoinbase.nLockTime = static_cast<uint32_t>(prev_height);
     pblock->vtx[0] = MakeTransactionRef(std::move(txCoinbase));
+    // The template was built for the active tip, but this suite re-parents the
+    // block onto an arbitrary branch. The header's own height has to follow
+    // that new parent just like the coinbase's BIP34 commitment above, or the
+    // block is bad-height.
+    pblock->nHeight = static_cast<uint32_t>(prev_height + 1);
 
     return pblock;
 }

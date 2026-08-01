@@ -145,6 +145,7 @@ BASE_SCRIPTS = [
     'wallet_miniscript.py',
     # vv Tests less than 30s vv
     'feature_bng_replay_protection.py',
+    'p2p_header_height_claims.py',
     'p2p_invalid_messages.py',
     'rpc_createmultisig.py',
     'p2p_timeouts.py --v1transport',

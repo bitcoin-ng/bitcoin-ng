@@ -20,8 +20,8 @@ constexpr size_t HEADER_COMMITMENT_PERIOD{632};
 constexpr size_t REDOWNLOAD_BUFFER_SIZE{15009}; // 15009/632 = ~23.7 commitments
 
 // BNG's compressed header omits only prevhash; it still carries the extended
-// history/work fields needed to reconstruct the committed header hash.
-static_assert(sizeof(CompressedHeader) == 84);
+// history/work/height fields needed to reconstruct the committed header hash.
+static_assert(sizeof(CompressedHeader) == 88);
 
 HeadersSyncState::HeadersSyncState(NodeId id, const Consensus::Params& consensus_params,
         const CBlockIndex* chain_start, const arith_uint256& minimum_required_work) :

@@ -15,8 +15,8 @@
 #include <cstddef>
 #include <cstdint>
 
-static constexpr size_t BNG_HEADER_V1_SIZE = 115;
-static constexpr size_t BNG_HEADER_V1_NONCE_OFFSET = 111;
+static constexpr size_t BNG_HEADER_V2_SIZE = 119;
+static constexpr size_t BNG_HEADER_V2_NONCE_OFFSET = 115;
 static constexpr uint16_t BNG_MAJOR_WORK_CTX_SIZE_DEFAULT = 27;
 static constexpr uint8_t BNG_MINOR_WORK_ROUNDS_MAX = 64;
 static constexpr uint8_t BNG_MINOR_WORK_ROUNDS_FIXED = 16;
@@ -40,6 +40,16 @@ public:
     uint32_t nBits;
     uint16_t nMajorWorkCtxSize;
     uint8_t nMinorWorkRounds;
+    //! Absolute height this block *claims* to be at; genesis is 0.
+    //!
+    //! Consensus height always comes from the connected parent
+    //! (pindexPrev->nHeight + 1); this field is checked against it
+    //! ("bad-height" in ContextualCheckBlockHeader), never used instead of it.
+    //! On a header that has not connected yet the value is an unverified,
+    //! attacker-chosen uint32_t. See
+    //! doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md
+    //! §2.2 and §5.4 for what may and may not read it.
+    uint32_t nHeight;
     uint32_t nNonce;
 
     CBlockHeader()
@@ -47,9 +57,13 @@ public:
         SetNull();
     }
 
+    // nHeight sits after the work fields and before nNonce so the nonce stays
+    // the trailing 4 bytes of the payload: CTAM mining mutates a 4-byte window
+    // at nonce_offset, and keeping that window trailing means the daemon side
+    // changes by exactly one number it is already given.
     SERIALIZE_METHODS(CBlockHeader, obj)
     {
-        READWRITE(obj.nVersion, obj.hashPrevBlock, obj.hashMerkleRoot, obj.hashHistoryMMRRoot, obj.nTime, obj.nBits, obj.nMajorWorkCtxSize, obj.nMinorWorkRounds, obj.nNonce);
+        READWRITE(obj.nVersion, obj.hashPrevBlock, obj.hashMerkleRoot, obj.hashHistoryMMRRoot, obj.nTime, obj.nBits, obj.nMajorWorkCtxSize, obj.nMinorWorkRounds, obj.nHeight, obj.nNonce);
     }
 
     void SetNull()
@@ -62,6 +76,7 @@ public:
         nBits = 0;
         nMajorWorkCtxSize = 0;
         nMinorWorkRounds = 0;
+        nHeight = 0;
         nNonce = 0;
     }
 
@@ -131,6 +146,7 @@ public:
         block.nBits              = nBits;
         block.nMajorWorkCtxSize  = nMajorWorkCtxSize;
         block.nMinorWorkRounds   = nMinorWorkRounds;
+        block.nHeight            = nHeight;
         block.nNonce             = nNonce;
         return block;
     }

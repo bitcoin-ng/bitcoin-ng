@@ -14,6 +14,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <limits>
 #include <set>
 
 BOOST_FIXTURE_TEST_SUITE(pow_tests, BasicTestingSetup)
@@ -389,6 +390,55 @@ BOOST_AUTO_TEST_CASE(period_work_prefilter_uses_active_tip_only_inside_shared_pe
 
     consensus.fPowAllowMinDifficultyBlocks = true;
     BOOST_CHECK(!GetBranchPeriodWorkRequirementsForHeaderBatch(&chain[12], tip, 2, consensus));
+}
+
+BOOST_AUTO_TEST_CASE(claimed_height_prefilter_selects_but_never_supplies_a_tuple)
+{
+    Consensus::Params consensus{
+        CreateChainParams(*m_node.args, ChainType::MAIN)->GetConsensus()};
+    consensus.nPowTargetTimespan = 100;
+    consensus.nPowTargetSpacing = 10; // ten-block periods
+    consensus.fPowAllowMinDifficultyBlocks = false;
+
+    std::vector<CBlockIndex> chain(20);
+    for (int height{0}; height < static_cast<int>(chain.size()); ++height) {
+        chain[height].nHeight = height;
+        chain[height].pprev = height == 0 ? nullptr : &chain[height - 1];
+        chain[height].nBits = 0x1d00ffff;
+        chain[height].nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 1;
+    }
+    const CBlockIndex* tip{&chain[15]};
+
+    // A claim landing strictly inside the tip's period selects the tip's own
+    // tuple. Nothing here is derived from the claim itself.
+    const auto in_period{
+        GetClaimedPeriodWorkRequirementsForHeaderBatch(13, tip, 2, consensus)};
+    BOOST_REQUIRE(in_period);
+    BOOST_CHECK_EQUAL(in_period->nBits, tip->nBits);
+    BOOST_CHECK_EQUAL(in_period->nMajorWorkCtxSize, tip->nMajorWorkCtxSize);
+    BOOST_CHECK_EQUAL(in_period->nMinorWorkRounds, BNG_MINOR_WORK_ROUNDS_FIXED);
+
+    // Unlike the parent-derived entry point, this one has no parent to tie to
+    // the period boundary, so a claim alone is enough to select the tuple: the
+    // caller compensates by never punishing a failure against it.
+    BOOST_CHECK(GetClaimedPeriodWorkRequirementsForHeaderBatch(11, tip, 1, consensus));
+
+    // The boundary block itself and a batch crossing into the next period are
+    // cannot-prefilter, exactly as on the parent-derived path.
+    BOOST_CHECK(!GetClaimedPeriodWorkRequirementsForHeaderBatch(10, tip, 1, consensus));
+    BOOST_CHECK(!GetClaimedPeriodWorkRequirementsForHeaderBatch(19, tip, 2, consensus));
+    // An old-period claim, and a claim beyond anything we hold.
+    BOOST_CHECK(!GetClaimedPeriodWorkRequirementsForHeaderBatch(5, tip, 1, consensus));
+    BOOST_CHECK(!GetClaimedPeriodWorkRequirementsForHeaderBatch(
+        std::numeric_limits<uint32_t>::max(), tip, 1, consensus));
+    // Zero-length and period-length-or-longer batches, and no active tip.
+    BOOST_CHECK(!GetClaimedPeriodWorkRequirementsForHeaderBatch(13, tip, 0, consensus));
+    BOOST_CHECK(!GetClaimedPeriodWorkRequirementsForHeaderBatch(13, tip, 10, consensus));
+    BOOST_CHECK(!GetClaimedPeriodWorkRequirementsForHeaderBatch(13, nullptr, 2, consensus));
+
+    // Height does not make per-block energy difficulty predictable.
+    consensus.fPowAllowMinDifficultyBlocks = true;
+    BOOST_CHECK(!GetClaimedPeriodWorkRequirementsForHeaderBatch(13, tip, 2, consensus));
 }
 
 BOOST_AUTO_TEST_CASE(GetBlockProofEquivalentTime_test)

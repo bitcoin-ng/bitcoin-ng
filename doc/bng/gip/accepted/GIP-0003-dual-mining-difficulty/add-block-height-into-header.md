@@ -1,6 +1,9 @@
 # Block height in the BNG header (`nHeight`)
 
-Status: **proposed** — part of GIP-0003, not yet implemented.
+Status: **partly implemented** — the header field (§3, §5, Phases 1–4 and 6–8) has landed; see
+[ChangeLog.md](ChangeLog.md) §1.6, §2.3 and §3. The CTAM rewind window (§4, Phases 0 and 5) has
+not: `ctam/config.toml` still says `rewind_history_depth = 16`, and it is tracked as its own
+item in the repo `TODO`.
 
 Adds a 4-byte absolute block height to the BNG block header and raises the CTAM rewind window
 from 16 to 288 committed blocks. The two changes are proposed together because they serve the

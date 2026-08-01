@@ -253,26 +253,41 @@ WorkRequirements GetNextWorkRequirements(const CBlockIndex* pindexPrev, const CB
     };
 }
 
-std::optional<WorkRequirements> GetBranchPeriodWorkRequirementsForHeaderBatch(
-    const CBlockIndex* first_parent, const CBlockIndex* active_tip,
-    size_t header_count, const Consensus::Params& params)
+namespace {
+/**
+ * Shared core of the two batch prefilter entry points.
+ *
+ * Answers one question: does the height span [first_height, first_height +
+ * header_count - 1] lie strictly inside the active tip's retarget period? If so
+ * the tip's own requirement tuple describes that period, and the batch can be
+ * measured against it.
+ *
+ * Every intermediate is int64_t. The parent-derived entry point feeds this an
+ * index height, but the claimed-height one feeds it an attacker-chosen value
+ * spanning the whole uint32_t range, and neither may wrap. A batch at least as
+ * long as one whole period cannot fit strictly inside one, so rejecting those
+ * up front is both meaningful and what bounds `last_height`.
+ */
+std::optional<WorkRequirements> ActiveTipPeriodWorkRequirements(
+    int64_t first_height, size_t header_count, const CBlockIndex* active_tip,
+    const Consensus::Params& params)
 {
-    if (first_parent == nullptr || active_tip == nullptr || header_count == 0 ||
-        header_count > static_cast<size_t>(std::numeric_limits<int64_t>::max()) ||
+    if (active_tip == nullptr || header_count == 0 || first_height < 0 ||
         params.fPowAllowMinDifficultyBlocks) {
         return std::nullopt;
     }
 
     const int64_t interval{params.DifficultyAdjustmentInterval()};
     assert(interval > 0);
-    const int period_start{
-        active_tip->nHeight - static_cast<int>(active_tip->nHeight % interval)};
-    const int64_t first_height{static_cast<int64_t>(first_parent->nHeight) + 1};
+    if (header_count > static_cast<size_t>(std::numeric_limits<int64_t>::max()) ||
+        static_cast<int64_t>(header_count) >= interval) {
+        return std::nullopt;
+    }
+
+    const int64_t period_start{
+        active_tip->nHeight - (static_cast<int64_t>(active_tip->nHeight) % interval)};
     const int64_t last_height{first_height + static_cast<int64_t>(header_count) - 1};
-    if (first_height <= period_start ||
-        last_height >= static_cast<int64_t>(period_start) + interval ||
-        first_parent->nHeight < period_start ||
-        first_parent->GetAncestor(period_start) != active_tip->GetAncestor(period_start)) {
+    if (first_height <= period_start || last_height >= period_start + interval) {
         return std::nullopt;
     }
 
@@ -282,6 +297,40 @@ std::optional<WorkRequirements> GetBranchPeriodWorkRequirementsForHeaderBatch(
             active_tip->nMajorWorkCtxSize, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT),
         .nMinorWorkRounds = BNG_MINOR_WORK_ROUNDS_FIXED,
     };
+}
+} // namespace
+
+std::optional<WorkRequirements> GetBranchPeriodWorkRequirementsForHeaderBatch(
+    const CBlockIndex* first_parent, const CBlockIndex* active_tip,
+    size_t header_count, const Consensus::Params& params)
+{
+    if (first_parent == nullptr) return std::nullopt;
+
+    const std::optional<WorkRequirements> requirements{ActiveTipPeriodWorkRequirements(
+        static_cast<int64_t>(first_parent->nHeight) + 1, header_count, active_tip, params)};
+    if (!requirements) return std::nullopt;
+
+    // The height span alone is not enough: two forks inside the same numbered
+    // period hold different tuples if they crossed the boundary through
+    // different blocks. Having a real parent, we can insist on the same
+    // boundary ancestor and so return a tuple that is actually trusted.
+    const int64_t interval{params.DifficultyAdjustmentInterval()};
+    const int period_start{
+        active_tip->nHeight - static_cast<int>(active_tip->nHeight % interval)};
+    if (first_parent->nHeight < period_start ||
+        first_parent->GetAncestor(period_start) != active_tip->GetAncestor(period_start)) {
+        return std::nullopt;
+    }
+
+    return requirements;
+}
+
+std::optional<WorkRequirements> GetClaimedPeriodWorkRequirementsForHeaderBatch(
+    uint32_t claimed_first_height, const CBlockIndex* active_tip,
+    size_t header_count, const Consensus::Params& params)
+{
+    return ActiveTipPeriodWorkRequirements(
+        static_cast<int64_t>(claimed_first_height), header_count, active_tip, params);
 }
 
 bool CheckHeaderProofOfWork(const CBlockHeader& header, const WorkRequirements& expected,

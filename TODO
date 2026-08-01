@@ -1,9 +1,22 @@
 GIP-0003 dual-mining difficulty reorg follow-up tasks:
     
-    ☐ add/implement `nHeight` as a part of the header
+    ☒ add/implement `nHeight` as a part of the header
         see `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md`
+        DONE: header v2 is 119 bytes, nonce at 115, nHeight at 111 (Phases 1-4, 6-8 of §7).
+        ChangeLog.md §1.6 / §2.3 / §3 record it. Not done here: the CTAM rewind window (§4,
+        Phases 0 and 5) - that is the separate 288-entry item below.
 
-    ☐ at this point, since the header is changed, we need to update all the cpp unit tests that use new hash digests, and add new unit tests for the new header field.
+    ☒ at this point, since the header is changed, we need to update all the cpp unit tests that use new hash digests, and add new unit tests for the new header field.
+        DONE for the C++ side: 158/158 ctest suites pass. What changed, and the pattern behind
+        each group, is written up in `broken_tests.md` - read that before the next header change,
+        it is the same five groups every time.
+        New coverage added: `src/test/bng/header_tests.cpp` (v2 layout, round-trip, UINT32_MAX,
+        hash binds nHeight), `src/test/pow_tests.cpp`
+        (claimed_height_prefilter_selects_but_never_supplies_a_tuple), feature_dual_pow.py
+        phase D (bad-height), and a new `test/functional/p2p_header_height_claims.py`.
+        STILL OPEN: the functional suite has not been re-run. Cached functional-test datadirs
+        and any persisted CTAM state directories are invalidated by the header change and must
+        be dropped first, or the run means nothing.
 
     ☐ raise the rewind journal to 288 entries. DECIDED, not implemented.
         `ctam/config.toml:5` still says rewind_history_depth = 16.

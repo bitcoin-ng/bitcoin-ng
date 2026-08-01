@@ -182,6 +182,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock()
     pblock->nNonce         = 0;
     pblock->nMajorWorkCtxSize = GetNextCtamMajor(pindexPrev, chainparams.GetConsensus());
     pblock->nMinorWorkRounds = BNG_MINOR_WORK_ROUNDS_FIXED;
+    // Same number the coinbase already commits to under BIP34; nHeight > 0 was
+    // asserted above, so the cast is total.
+    pblock->nHeight        = static_cast<uint32_t>(nHeight);
 
     if (m_options.test_block_validity) {
         if (BlockValidationState state{TestBlockValidity(m_chainstate, *pblock, /*check_pow=*/false, /*check_merkle_root=*/false)}; !state.IsValid()) {

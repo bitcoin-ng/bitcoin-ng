@@ -403,14 +403,14 @@ TestChain100Setup::TestChain100Setup(
         // Deterministic tip of the CTAM-mined 100-block regtest chain. This hash
         // changed from Bitcoin Core's when BNG made CTAM PoW mandatory, for two
         // reasons: (1) the header now carries the extra nMajorWorkCtxSize/
-        // nMinorWorkRounds fields, changing the serialized header; and (2) PoW is
-        // the custom CTA-SHA256 digest computed by the CTAM daemon (not SHA256d),
-        // so a different winning nonce satisfies the target. The value is stable
-        // across runs and machines because CTAM mining scans nonces
-        // deterministically from 0 (see harden-ctam-mining.md).
+        // nMinorWorkRounds/nHeight fields, changing the serialized header; and
+        // (2) PoW is the custom CTA-SHA256 digest computed by the CTAM daemon
+        // (not SHA256d), so a different winning nonce satisfies the target. The
+        // value is stable across runs and machines because CTAM mining scans
+        // nonces deterministically from 0 (see harden-ctam-mining.md).
         assert(
             m_node.chainman->ActiveChain().Tip()->GetBlockHash().ToString() ==
-            "49bce52f2f6c97030bfc782606f987c6530c19f94719ed752fb6f60baf2febaf");
+            "86a7d55b91d170a28a6636c80db3f551a74d9a8df6ea69f499f590aa68b738ca");
     }
 }
 
@@ -686,11 +686,19 @@ std::vector<std::byte> BngBlockVectorFromLegacyHex(std::string_view legacy_hex)
     Assert(legacy_hex.size() >= 160);
 
     std::string bng_hex;
-    bng_hex.reserve(legacy_hex.size() + 70);
+    bng_hex.reserve(legacy_hex.size() + 78);
+    // nVersion + hashPrevBlock + hashMerkleRoot, verbatim.
     bng_hex.append(legacy_hex.data(), 136);
+    // hashHistoryMMRRoot: null.
     bng_hex.append(64, '0');
+    // nTime + nBits, verbatim.
     bng_hex.append(legacy_hex.data() + 136, 16);
+    // nMajorWorkCtxSize = 27 (little-endian u16), nMinorWorkRounds = 16.
     bng_hex.append("1b0010");
+    // nHeight: zero. These vectors are standalone blocks that never connect to
+    // a parent, so nothing checks the claim; only the byte count has to match.
+    bng_hex.append(8, '0');
+    // nNonce and the transactions, verbatim.
     bng_hex.append(legacy_hex.data() + 152, legacy_hex.size() - 152);
     return ParseHex<std::byte>(bng_hex);
 }

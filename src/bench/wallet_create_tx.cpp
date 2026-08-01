@@ -89,6 +89,9 @@ void generateFakeBlock(const CChainParams& params,
     block.hashMerkleRoot = BlockMerkleRoot(block);
     block.nTime = ++tip.prev_block_time;
     block.nBits = params.GenesisBlock().nBits;
+    // Same height the coinbase scriptSig above commits to (tip_height was
+    // pre-incremented there).
+    block.nHeight = static_cast<uint32_t>(tip.tip_height);
     block.nNonce = 0;
 
     {

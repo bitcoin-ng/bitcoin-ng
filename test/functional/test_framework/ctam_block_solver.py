@@ -15,7 +15,8 @@ from urllib.request import Request, urlopen
 from test_framework.authproxy import JSONRPCException
 
 
-NONCE_OFFSET = 111
+# Byte offset of nNonce in the 119-byte BNG header (BNG_HEADER_V2_NONCE_OFFSET).
+NONCE_OFFSET = 115
 MAX_NONCE = 0xFFFFFFFF
 
 # Statuses that mean "this daemon cannot give you that parent right now", as

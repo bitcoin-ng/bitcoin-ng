@@ -76,6 +76,42 @@ The regtest assumeutxo height-110 `blockhash` was updated. The UTXO set is conte
 Core's, so `hash_serialized` and `m_chain_tx_count` did not move; only the block hashes differ,
 because BNG headers carry the extra CTAM work fields and the chain is CTAM-mined.
 
+### 1.6 `nHeight` in the header (BNG header v2)
+
+The header carries its own absolute height. Full width, no encoding, no epoch, no wrap handling:
+`header.nHeight` *is* the height the block claims to be at, and genesis is 0.
+
+```text
+offset  size  field                        offset  size  field
+   ...                                       110     1  nMinorWorkRounds
+   104     4  nBits                          111     4  nHeight            <-- new
+   108     2  nMajorWorkCtxSize              115     4  nNonce
+   ---   119  total  (was 115)
+```
+
+`nHeight` sits after the work fields and before `nNonce` so the nonce stays the trailing four
+bytes: CTAM mining mutates a 4-byte window at `nonce_offset`, and keeping that window trailing
+means the daemon side changes by exactly one number it is already given.
+`BNG_HEADER_V1_SIZE`/`BNG_HEADER_V1_NONCE_OFFSET` were *replaced* by the v2 constants (119/115) —
+there is no v1 chain to read, so there is no dual-parse path and no activation bit.
+
+The value is a **claim**, not a proof. Consensus height still comes from the connected parent;
+the field is checked *against* it and never used instead of it. What it buys is that a batch of
+headers states its own position before it connects, which is the only thing the claimed-height
+prefilter in §3 uses it for. Rationale, the width decision, and the fence on what may never read
+an unverified claim are in
+[add-block-height-into-header.md](add-block-height-into-header.md) §2, §2.3 and §5.4.
+
+Every network's genesis was re-mined and its `chainparams.cpp` hash updated, and every
+CTAM-mined test chain and cached functional datadir was invalidated — the header bytes changed,
+so every block hash changed.
+
+`CBlockIndex` needed no new member (it already has `nHeight`) and `CDiskBlockIndex` no new
+serialized field (it already persists that height); both header-reconstruction paths
+(`CBlockIndex::GetBlockHeader`, `CDiskBlockIndex::ConstructBlockHash`) fill the field from it.
+`CompressedHeader` (`src/headerssync.h`) carries it too, so the REDOWNLOAD phase can still
+reconstruct a committed header hash.
+
 ---
 
 ## 2. The unified proof-of-work check
@@ -113,8 +149,16 @@ consumes it:
 
 - `bad-diffbits` for a wrong `nBits` (unchanged);
 - new `bad-ctam-major` for a wrong `nMajorWorkCtxSize`;
+- new `bad-height` for a `nHeight` that is not `pindexPrev->nHeight + 1` (§1.6) — the same
+  "trusted value, then equality" shape, placed with the other pure equality checks before the
+  CTAM round-trip because it is deterministic, *not* because the round-trip is expensive;
+- `ContextualCheckBlock` additionally requires the BIP34 coinbase height and `block.nHeight` to
+  agree, reusing `bad-cb-height` rather than minting a reason for a state `bad-height` excludes;
 - the `-ctamtestdiffbits` functional-test escape hatch is folded *into* the trusted tuple rather
   than living as a second accepted value.
+
+`CheckBlockHeader` does not check `nHeight`: like the rest of BNG's work checks it is
+state-sensitive, and with no parent there is nothing to compare against (§2.5).
 
 ### 2.4 CTAM verification is no longer a bool
 
@@ -174,17 +218,36 @@ accepted digest set and must stay in lockstep with the daemon.
 `src/net_processing.cpp`, `ProcessHeadersMessage`:
 
 1. `CheckHeadersAreContinuous` moved **first** — the batch shape must be established before any
-   height is derived from its first parent.
+   height is derived from its first parent. It now also requires the *claimed* heights to count
+   up by one, evaluated in 64-bit so a header claiming `UINT32_MAX` cannot wrap into its
+   successor. A batch failing this contradicts itself whatever it connects to, so `Misbehaving()`
+   on it is sound, exactly as for the existing hash-link requirement.
 2. `GetBranchPeriodWorkRequirementsForHeaderBatch(first_parent, active_tip, header_count, params)`
    (`src/pow.cpp`) asks whether the active tip's requirement is provably the batch's requirement.
    It returns `nullopt` — *cannot prefilter* — for a boundary-crossing batch, a first parent that
    does not share the tip's period-boundary ancestor, and every
    `fPowAllowMinDifficultyBlocks` network.
-3. `CheckHeadersPoW` takes that optional tuple. With it, `HasValidProofOfWork` binds all three
-   header fields before the batch can enter `HeadersSyncState`'s claimed-chainwork accounting.
-   Without it, only compact-target sanity is applied and contextual validation decides later.
-4. The batch's parent is looked up **again** after headers-sync, because `HeadersSyncState` may
+3. `GetClaimedPeriodWorkRequirementsForHeaderBatch(claimed_first_height, active_tip, …)` — new —
+   answers the same question for a batch that connects to nothing we hold, from the batch's own
+   `nHeight` claim (§1.6). The claim selects **which of our own trusted tuples** to test the
+   batch against; it is never a source of a tuple. Having no parent, it cannot check the
+   boundary ancestor, so an honest peer's fork can be measured against the wrong tuple and fail.
+   It is consulted **only** when the batch's first parent is absent from the index: when there is
+   a parent and the trusted path still declined, it declined knowing that parent's position and
+   boundary ancestry, which is strictly better information than the claim.
+4. `CheckHeadersPoW` takes that optional tuple *and whether it is trusted*. With a trusted tuple,
+   `HasValidProofOfWork` binds all three header fields before the batch can enter
+   `HeadersSyncState`'s claimed-chainwork accounting, and a failure is punished. With a
+   claim-selected one, a failure is a **cannot tell**: the batch is dropped and the peer is
+   **not** punished — banning there would let an attacker get honest peers banned by feeding them
+   headers with mis-stated heights. With neither, only compact-target sanity is applied and
+   contextual validation decides later.
+5. The batch's parent is looked up **again** after headers-sync, because `HeadersSyncState` may
    have swapped in its REDOWNLOAD batch; the earlier lookup described only the wire batch.
+
+None of this makes the branch-period tuple derivable from height. The claim tells us the claimed
+*period index*; it says nothing about *which boundary block* the branch crossed
+([unified-pow-check.md](unified-pow-check.md) §6.1).
 
 This is a prefilter, not a proof: CTA-SHA256 replay still happens in `ContextualCheckBlockHeader`.
 Its limits are written down in [only-partial-anti-DoS.md](only-partial-anti-DoS.md).

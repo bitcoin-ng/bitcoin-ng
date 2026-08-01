@@ -196,7 +196,7 @@ public:
         // Nonce: 67016
         genesis = CreateBNGGenesisBlock(1769169600, 67016, 0x1f00ffff, 1, 50 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"e932bb314d623b2af4d1ecdd6a7c0c0620064b99633711748af02da6e66f9eb1"});
+        assert(consensus.hashGenesisBlock == uint256{"b1b220bd18992c30e5600b36e8a6c78f869dd2bd52b91caa586eb684bb7e7ce5"});
         assert(genesis.hashMerkleRoot == uint256{"d4780518dc248810a86ec85b81313256f41697b5a37929196e73aab2a164d592"});
 
         // Note that of those which support the service bits prefix, most only support a subset of
@@ -295,7 +295,7 @@ public:
         // Nonce: 105906
         genesis = CreateBNGGenesisBlock(1769169660, 105906, 0x1f00ffff, 1, 50 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"03ff34a56fa7d307e953dec382c66554cc13b8388c12ad238ae25fd1a9cb6c09"});
+        assert(consensus.hashGenesisBlock == uint256{"7e1ff5497ac13f650d9683e58e0472f87d3f393df448bc38ee628b3156b0272a"});
         assert(genesis.hashMerkleRoot == uint256{"d4780518dc248810a86ec85b81313256f41697b5a37929196e73aab2a164d592"});
 
         vFixedSeeds.clear();
@@ -392,7 +392,7 @@ public:
                 1,
                 50 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"2c03e0f6fe055fde864ef23baebebf8f182e965ddd6e028257bbc4a3bf047b99"});
+        assert(consensus.hashGenesisBlock == uint256{"4779033fdc386df55041e1e899e351e9b03143422fd157c85f5766da8c959207"});
         assert(genesis.hashMerkleRoot == uint256{"7aa0a7ae1e223414cb807e40cd57e667b718e42aaf9306db9102fe28912b7b4e"});
 
         vFixedSeeds.clear();
@@ -522,7 +522,7 @@ public:
 
         genesis = CreateGenesisBlock(1598918400, 52613770, 0x1e0377ae, 1, 50 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"bdc971352456540e0ee3cb3e6ee2fcf19eda4f97d89311188da3df1cd90a28f2"});
+        assert(consensus.hashGenesisBlock == uint256{"2b719b9f7386f37e5e165c66eda4279b51ab17be3e0cbbd14ab5fee6bcd2a6b2"});
         assert(genesis.hashMerkleRoot == uint256{"4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b"});
 
         m_assumeutxo_data = {
@@ -639,7 +639,7 @@ public:
         // Nonce: 0
         genesis = CreateBNGGenesisBlock(1598880000, 0, 0x207fffff, 1, 50 * COIN);
         consensus.hashGenesisBlock = genesis.GetHash();
-        assert(consensus.hashGenesisBlock == uint256{"fa25ba7dcf8eabb73aea26187ec7747d75ce9a6ccf33f70b188a752549f09312"});
+        assert(consensus.hashGenesisBlock == uint256{"d5d89b21bc06eb72b7cfdd0ec37eb74e87dc064e5f4c4dcc6eef3effacf3e7d4"});
         assert(genesis.hashMerkleRoot == uint256{"d4780518dc248810a86ec85b81313256f41697b5a37929196e73aab2a164d592"});
 
         vFixedSeeds.clear(); //!< Regtest mode doesn't have any fixed seeds.
@@ -658,10 +658,12 @@ public:
                 // headers carry the extra CTAM work fields, and PoW is the
                 // custom CTA-SHA256 digest from the CTAM daemon (not SHA256d),
                 // so the CTAM-mined chain's block hashes differ from Core's
-                // (see harden-ctam-mining.md).
+                // (see harden-ctam-mining.md). It moved again when GIP-0003
+                // added nHeight to the header — same reason, same two fields
+                // left untouched.
                 .hash_serialized = AssumeutxoHash{uint256{"b952555c8ab81fec46f3d4253b7af256d766ceb39fb7752b9d18cdf4a0141327"}},
                 .m_chain_tx_count = 111,
-                .blockhash = consteval_ctor(uint256{"4cd33950a79c199c029f6ca6db25a88486f9596a5a1172a03d0a90cd88097fda"}),
+                .blockhash = consteval_ctor(uint256{"878ed8592c597a809699b28e45c7bf646141c4c332ad62460bd0b0ca9f99353d"}),
             },
             {
                 // For use by fuzz target src/test/fuzz/utxo_snapshot.cpp

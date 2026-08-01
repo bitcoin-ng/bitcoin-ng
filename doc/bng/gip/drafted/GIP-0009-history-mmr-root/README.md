@@ -9,7 +9,7 @@ This GIP completes support for the `hashHistoryMMRRoot` field introduced by GIP-
 
 ## Motivation
 
-GIP-0004 added `hashHistoryMMRRoot` to the 115-byte BNG header, block-index serialization, RPC output, and the Python test framework. It intentionally left the value as a placeholder. The current implementation still:
+GIP-0004 added `hashHistoryMMRRoot` to the BNG header (115 bytes then; 119 since GIP-0003 added `nHeight`), block-index serialization, RPC output, and the Python test framework. It intentionally left the value as a placeholder. The current implementation still:
 
 - calls `pblock->hashHistoryMMRRoot.SetNull()` in `BlockAssembler::CreateNewBlock()`;
 - performs no consensus check of the field in `CheckBlockHeader()` or `ContextualCheckBlockHeader()`;
@@ -25,7 +25,7 @@ Consequently, the field consumes consensus-critical header space without committ
 - Support efficient append, competing branches, reorgs, restart, and reindex.
 - Validate the commitment during header processing, before block data is required.
 - Allow peers to request and independently verify inclusion and append-only consistency proofs.
-- Preserve the 115-byte header format and existing RPC field names.
+- Preserve the header format (119 bytes since GIP-0003's `nHeight`) and existing RPC field names.
 
 ## Non-goals
 
@@ -254,7 +254,7 @@ Proof requests reveal which historical heights and branches interest a requester
 
 ## Backwards Compatibility
 
-The header layout does not change: nodes and tools that already parse the 115-byte GIP-0004 header continue to parse it.
+The header layout does not change: nodes and tools that already parse the current 119-byte header continue to parse it.
 
 Consensus behavior does change at activation. Nodes that do not implement GIP-0009 will mine null roots and follow invalid blocks after activation. Existing block-index databases need an MMR-state cache rebuild or a versioned lazy migration, but block files and header serialization do not need conversion.
 

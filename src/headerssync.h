@@ -27,6 +27,7 @@ struct CompressedHeader {
     uint32_t nBits{0};
     uint16_t nMajorWorkCtxSize{0};
     uint8_t nMinorWorkRounds{0};
+    uint32_t nHeight{0};
     uint32_t nNonce{0};
 
     CompressedHeader()
@@ -44,6 +45,7 @@ struct CompressedHeader {
         nBits = header.nBits;
         nMajorWorkCtxSize = header.nMajorWorkCtxSize;
         nMinorWorkRounds = header.nMinorWorkRounds;
+        nHeight = header.nHeight;
         nNonce = header.nNonce;
     }
 
@@ -57,6 +59,7 @@ struct CompressedHeader {
         ret.nBits = nBits;
         ret.nMajorWorkCtxSize = nMajorWorkCtxSize;
         ret.nMinorWorkRounds = nMinorWorkRounds;
+        ret.nHeight = nHeight;
         ret.nNonce = nNonce;
         return ret;
     };

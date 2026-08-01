@@ -1,5 +1,12 @@
 # BNG Extended Block Header V1
 
+> **Superseded.** GIP-0003 added a 4-byte `nHeight` between `minor_work_rounds` and `nonce`,
+> making the header **119 bytes** with the nonce at offset **115**. Every "115 bytes" and every
+> offset below describes header v1, which no chain uses. This document is retained for
+> provenance; the current layout is in
+> [`../../accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md`](../../accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md)
+> §3.1 and [`ChangeLog.md`](../../accepted/GIP-0003-dual-mining-difficulty/ChangeLog.md) §1.6.
+
 This part of the `GIP-0004` proposes to replace the inherited Bitcoin 80-byte header with the fixed-size BNG extended `CBlockHeader` V1 as part of the BNG / Generation consensus rules.
 
 ## Motivation

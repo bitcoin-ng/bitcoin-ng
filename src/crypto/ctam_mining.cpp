@@ -29,11 +29,11 @@ CtamHeaderMiningWork BuildCtamHeaderMiningWork(const CBlockHeader& header)
 {
     CtamHeaderMiningWork work{};
     work.work_bytes = SerializeHeader(header);
-    if (work.work_bytes.size() != BNG_HEADER_V1_SIZE) {
+    if (work.work_bytes.size() != BNG_HEADER_V2_SIZE) {
         throw std::runtime_error("CTAM header mining requires a serialized BNG header");
     }
 
-    work.nonce_offset = BNG_HEADER_V1_NONCE_OFFSET;
+    work.nonce_offset = BNG_HEADER_V2_NONCE_OFFSET;
 
     return work;
 }

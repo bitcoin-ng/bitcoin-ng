@@ -722,7 +722,11 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
 
             BOOST_REQUIRE(!mining->checkBlock(block, {.check_pow = true}, reason, debug));
             BOOST_REQUIRE_EQUAL(reason, "high-hash");
-            BOOST_REQUIRE_EQUAL(debug, "proof of work failed");
+            // The debug string is CTAM's, not Core's "proof of work failed":
+            // the rejection comes from CtamVerificationStatus::INVALID_HEADER
+            // (src/node/ctam_miner.cpp), whose detail is passed straight
+            // through by ContextualCheckBlockHeader.
+            BOOST_REQUIRE_EQUAL(debug, "CTA-SHA256 digest does not meet the expected work requirement");
         }
     }
 

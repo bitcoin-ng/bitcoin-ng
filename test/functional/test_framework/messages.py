@@ -709,8 +709,8 @@ class CTransaction:
 
 class CBlockHeader:
     __slots__ = ("hashHistoryMMRRoot", "hashMerkleRoot", "hashPrevBlock",
-                 "nBits", "nMajorWorkCtxSize", "nMinorWorkRounds", "nNonce",
-                 "nTime", "nVersion")
+                 "nBits", "nHeight", "nMajorWorkCtxSize", "nMinorWorkRounds",
+                 "nNonce", "nTime", "nVersion")
 
     def __init__(self, header=None):
         if header is None:
@@ -724,6 +724,7 @@ class CBlockHeader:
             self.nBits = header.nBits
             self.nMajorWorkCtxSize = header.nMajorWorkCtxSize
             self.nMinorWorkRounds = header.nMinorWorkRounds
+            self.nHeight = header.nHeight
             self.nNonce = header.nNonce
 
     def set_null(self):
@@ -735,6 +736,7 @@ class CBlockHeader:
         self.nBits = 0
         self.nMajorWorkCtxSize = 27
         self.nMinorWorkRounds = 16
+        self.nHeight = 0
         self.nNonce = 0
 
     def deserialize(self, f):
@@ -746,6 +748,7 @@ class CBlockHeader:
         self.nBits = int.from_bytes(f.read(4), "little")
         self.nMajorWorkCtxSize = int.from_bytes(f.read(2), "little")
         self.nMinorWorkRounds = int.from_bytes(f.read(1), "little")
+        self.nHeight = int.from_bytes(f.read(4), "little")
         self.nNonce = int.from_bytes(f.read(4), "little")
 
     def serialize(self):
@@ -761,6 +764,7 @@ class CBlockHeader:
         r += self.nBits.to_bytes(4, "little")
         r += self.nMajorWorkCtxSize.to_bytes(2, "little")
         r += self.nMinorWorkRounds.to_bytes(1, "little")
+        r += self.nHeight.to_bytes(4, "little")
         r += self.nNonce.to_bytes(4, "little")
         return r
 
@@ -775,13 +779,14 @@ class CBlockHeader:
         return uint256_from_str(hash256(self._serialize_header()))
 
     def __repr__(self):
-        return "CBlockHeader(nVersion=%i hashPrevBlock=%064x hashMerkleRoot=%064x hashHistoryMMRRoot=%064x nTime=%s nBits=%08x nMajorWorkCtxSize=%i nMinorWorkRounds=%i nNonce=%08x)" \
+        return "CBlockHeader(nVersion=%i hashPrevBlock=%064x hashMerkleRoot=%064x hashHistoryMMRRoot=%064x nTime=%s nBits=%08x nMajorWorkCtxSize=%i nMinorWorkRounds=%i nHeight=%i nNonce=%08x)" \
             % (self.nVersion, self.hashPrevBlock, self.hashMerkleRoot,
                self.hashHistoryMMRRoot, time.ctime(self.nTime), self.nBits,
-               self.nMajorWorkCtxSize, self.nMinorWorkRounds, self.nNonce)
+               self.nMajorWorkCtxSize, self.nMinorWorkRounds, self.nHeight,
+               self.nNonce)
 
 BLOCK_HEADER_SIZE = len(CBlockHeader().serialize())
-assert_equal(BLOCK_HEADER_SIZE, 115)
+assert_equal(BLOCK_HEADER_SIZE, 119)
 
 class CBlock(CBlockHeader):
     __slots__ = ("vtx",)
@@ -846,7 +851,7 @@ class CBlock(CBlockHeader):
         return True
 
     def solve(self):
-        # BNG proof of work is CTA-SHA256 over the canonical 115-byte header.
+        # BNG proof of work is CTA-SHA256 over the canonical 119-byte header.
         # The functional framework configures this callback after starting the
         # per-node CTAM daemons; there is deliberately no SHA256d fallback.
         from .ctam_block_solver import solve_ctam_block
@@ -860,10 +865,11 @@ class CBlock(CBlockHeader):
         return (WITNESS_SCALE_FACTOR - 1) * without_witness_size + with_witness_size
 
     def __repr__(self):
-        return "CBlock(nVersion=%i hashPrevBlock=%064x hashMerkleRoot=%064x hashHistoryMMRRoot=%064x nTime=%s nBits=%08x nMajorWorkCtxSize=%i nMinorWorkRounds=%i nNonce=%08x vtx=%s)" \
+        return "CBlock(nVersion=%i hashPrevBlock=%064x hashMerkleRoot=%064x hashHistoryMMRRoot=%064x nTime=%s nBits=%08x nMajorWorkCtxSize=%i nMinorWorkRounds=%i nHeight=%i nNonce=%08x vtx=%s)" \
             % (self.nVersion, self.hashPrevBlock, self.hashMerkleRoot,
                self.hashHistoryMMRRoot, time.ctime(self.nTime), self.nBits,
-               self.nMajorWorkCtxSize, self.nMinorWorkRounds, self.nNonce, repr(self.vtx))
+               self.nMajorWorkCtxSize, self.nMinorWorkRounds, self.nHeight,
+               self.nNonce, repr(self.vtx))
 
 
 class PrefilledTransaction:
