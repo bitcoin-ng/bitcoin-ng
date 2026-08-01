@@ -92,6 +92,7 @@ or `.yml`).
 | `--state-path <path>`      | `./state.bin`  | State directory (trunk, branches, committed branches)   |
 | `--state-load-root <path>` | unset          | Root that an explicit `POST /admin/state/load` path must resolve under. Unset forbids loading from anywhere but `--state-path` |
 | `--init-cxt-size <exp>`    | `27`           | Initial context size exponent (bitspace = 2^exp)        |
+| `--rewind-history-depth <blocks>` | unset   | LIFO depth of retained rewind operands. Overrides the config file key; falls back to `288` when neither is given |
 | `--config <file>`          | unset          | Optional config file                                    |
 
 ### Config file keys
@@ -106,7 +107,7 @@ init_cxt_size = 27
 resize_seed_blob_path = "./minrndseed.blob"
 always_preseed_random_state = true
 # LIFO depth of retained committed branches available for branch rewind
-rewind_history_depth = 16
+rewind_history_depth = 288
 # Maximum retained journal backing spread above the live logical size
 max_backing_drift_bits = 2
 
@@ -118,7 +119,7 @@ ui_path = "/docs"           # Swagger UI endpoint
 ```
 
 `serve`, `state_path`, and `init_cxt_size` from the file override the corresponding CLI values;
-`state_load_root` is used only when the CLI flag is absent. `--port` is **not** overridable from
+`state_load_root` and `rewind_history_depth` are used only when the corresponding CLI flag is absent. `--port` is **not** overridable from
 the file. A `[grpc]` table is likewise ignored.
 
 **State continuity:** if `--state-path` already holds a checkpoint, the persisted context size

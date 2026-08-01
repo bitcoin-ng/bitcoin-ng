@@ -69,7 +69,7 @@ GET /status
 
 ```json
 {
-  "ctam_version": "0.5.0",
+  "ctam_version": "0.6.0",
   "status": "running",
   "context_size": 27,
   "backing_context_size": 28,
@@ -96,7 +96,7 @@ GET /status
 
 ### Response Fields
 
-- **ctam_version** (string) — CTAM version, from `CARGO_PKG_VERSION` (e.g., "0.5.0")
+- **ctam_version** (string) — CTAM version, from `CARGO_PKG_VERSION` (e.g., "0.6.0")
 - **status** (string) — Machine status; always `"running"` if responsive
 - **context_size** (integer) — Current context size (exponent); context bitspace = 2^context_size
 - **backing_context_size** (integer) — Physical trunk allocation exponent currently retained
@@ -589,7 +589,7 @@ curl http://127.0.0.1:8080/status | jq .
 Output:
 ```json
 {
-  "ctam_version": "0.5.0",
+  "ctam_version": "0.6.0",
   "status": "running",
   "context_size": 27,
   "trunk_key": 0,

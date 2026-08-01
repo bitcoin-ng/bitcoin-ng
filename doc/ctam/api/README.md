@@ -1,7 +1,7 @@
 # CTAM REST API Documentation
 
-**Version: CTAM 0.5.0.** This directory is a client-reference snapshot copied from the CTAM
-0.5.0 source tree. Start with the BNG integration and state-transition model in
+**Version: CTAM 0.6.0.** This directory is a client-reference snapshot copied from the CTAM
+0.6.0 source tree. Start with the BNG integration and state-transition model in
 [`../README.md`](../README.md), then use these pages for route and DTO details. See
 [`SYNC.md`](SYNC.md) for the upstream path, local cross-reference adaptations, and refresh
 procedure.

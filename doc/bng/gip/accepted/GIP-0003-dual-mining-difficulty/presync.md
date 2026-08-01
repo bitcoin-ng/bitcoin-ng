@@ -197,9 +197,10 @@ rebuilding is exactly the O(chain) replay one is trying to avoid.
 
 ## 6. What the planned changes do to this picture
 
-Each of these is on [TODO](../../../../../TODO) and none has landed.
+Each of these is on [TODO](../../../../../TODO). The first two have since landed; the rest have
+not.
 
-**`nHeight` in the header** ([add-block-height-into-header.md](add-block-height-into-header.md)).
+**`nHeight` in the header — landed** ([add-block-height-into-header.md](add-block-height-into-header.md)).
 Helps modestly and in a bounded way. §5.2(a) makes intra-batch height consecutiveness a hard local
 check; §5.2(b) lets the prefilter select a trusted tuple by *claimed* height when no parent is
 known, with the standing rule that a failure there is *cannot tell* and must not call
@@ -207,8 +208,13 @@ known, with the standing rule that a failure there is *cannot tell* and must not
 chainwork accounting as explicitly **out** of bounds. So height does not close §3.4 — presync
 already tracks height by counting — but it widens where the tuple prefilter can apply at all.
 
-**Rewind journal 16 → 288.** Irrelevant to presync directly (presync goes forward), but it is what
-makes §5.1's "backwards is the journal" a usable statement for the reorg cases next door.
+**Rewind journal 16 → 288 — landed.** Irrelevant to presync directly (presync goes forward), but it
+is what makes §5.1's "backwards is the journal" a usable statement for the reorg cases next door.
+One measured consequence does touch presync's neighbourhood: the journal costs ~1.78 MiB of
+retained overlay per entry, so a daemon at depth 288 sits at ~550 MiB rather than ~60 MiB
+([add-block-height-into-header.md](add-block-height-into-header.md) §4.2.3). Nothing in presync
+pays that — it neither commits nor rewinds — but it is the reason the functional suite pins
+regtest daemons at 16.
 
 **Full-chain verification as save → reset → replay → restore**
 ([fast-forward-vs-rewind-of-ctam-overlay.md](fast-forward-vs-rewind-of-ctam-overlay.md) §8.7).

@@ -247,7 +247,11 @@ mining, and is the wrong tool for answering a speculative question about a chain
 
 The `add-block-height-into-header` change makes A–C cheaper to *address* (the height is on the
 header, so "which journal entry / which depth" is a subtraction rather than an index walk), and
-raising the journal to 288 widens C. Neither creates D.
+raising the journal to 288 widens C. Neither creates D. Both have since landed; C is now 18×
+wider, at a measured ~1.78 MiB of retained overlay per journal entry
+([add-block-height-into-header.md](add-block-height-into-header.md) §4.2.3). Note that C's
+condition is still `fork depth ≤ rewind_usable_depth`, not `≤ 288`: the configured depth is a
+ceiling on the usable one, never a promise.
 
 ---
 

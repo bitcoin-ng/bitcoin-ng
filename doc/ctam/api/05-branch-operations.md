@@ -208,7 +208,7 @@ mining job is running.
   work in progress on sibling branches is lost
 - **BNG checkpoint:** If `bng_height` and `bng_block_hash` are provided together, `/status`
   reports them as the block represented by the new trunk, and the committed branch is pushed
-  onto the rewind stack (bounded by `rewind_history_depth`, default 16, oldest evicted first)
+  onto the rewind stack (bounded by `rewind_history_depth`, default 288, oldest evicted first)
 - **Persistence:** A checkpoint is written best-effort. A commit is never rejected for an I/O
   failure — BNG has already accepted the winner — but the failure is recorded and surfaces as
   `state_in_sync: false` on `/status` and `last_save_error` on `GET /admin/state`
@@ -394,7 +394,7 @@ Two constraints apply:
 
 1. Only commits made **with** `bng_height` + `bng_block_hash` are retained as rewind operands;
    a commit without them clears the rewind stack.
-2. The runway is bounded by `rewind_history_depth` (default 16) and backing retention. Check
+2. The runway is bounded by `rewind_history_depth` (default 288) and backing retention. Check
    live `rewind_usable_depth` from `GET /status` before attempting a jump; deeper jumps require
    `POST /admin/reset` followed by replay.
 

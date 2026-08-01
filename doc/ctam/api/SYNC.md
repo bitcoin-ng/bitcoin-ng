@@ -7,8 +7,8 @@ the code-verified clarifications listed below.
 | | |
 |---|---|
 | Upstream tree | `ctam/doc/api/` in the CTAM repository |
-| Snapshot version | **CTAM 0.5.0** (`Cargo.toml` `version`, also reported as `ctam_version` by `GET /status`) |
-| Last refreshed | 2026-07-27 |
+| Snapshot version | **CTAM 0.6.0** (`Cargo.toml` `version`, also reported as `ctam_version` by `GET /status`) |
+| Last refreshed | 2026-08-02 |
 
 ## What is adapted locally
 
@@ -63,10 +63,26 @@ preconditions, mixed-context-size rewind, branch-owned context size, stable prob
 live runway/backing observability. Those changes remove several daemon-side blockers from the
 disconnect, reorg, resize, and stale-work orchestrations.
 
+The 0.5.0 → 0.6.0 refresh added no routes and no DTO fields. Two behaviour changes landed:
+
+- **`0.5.1`** — proof-of-work digests are compared **little-endian**, matching Bitcoin Core's
+  `UintToArith256`. `06-crypto.md`, `07-mining.md`, and `08-data-models.md` carry the rule and
+  the corrected `digest_hex` examples (significant end on the **right**). This was a coupled
+  release: BNG's verifier carried the same big-endian bug and was fixed in lockstep, so a `0.5.0`
+  daemon and a fixed node do not interoperate. Any chain mined under the old rule is invalid.
+- **`0.6.0`** — `rewind_history_depth` defaults to **288** (Core's `MIN_BLOCKS_TO_KEEP`, two days
+  at a 10-minute target) instead of 16, and a `--rewind-history-depth` CLI flag overrides the
+  config key. `01-overview.md` and `05-branch-operations.md` carry both. Roughly +0.5 GiB RSS per
+  daemon at `ctx_size 27`; BNG's regtest bootstrap pins the flag back to 16.
+
+Neither change alters the client call surface, so `../integration.md` and the orchestration pages
+needed no route work — but callers must still plan against `rewind_usable_depth` from
+`GET /status`, never against the configured depth, which the raised default does not change.
+
 ## Checking a live daemon against this snapshot
 
 ```bash
-curl -s http://127.0.0.1:8080/status | jq .ctam_version    # must read "0.5.0"
+curl -s http://127.0.0.1:8080/status | jq .ctam_version    # must read "0.6.0"
 ```
 
 The daemon also serves its own hand-written OpenAPI spec at `/api/v1/openapi.json` when

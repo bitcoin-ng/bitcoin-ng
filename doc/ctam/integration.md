@@ -1,8 +1,19 @@
 # BNG/Core integration status
 
-This page is a non-normative snapshot of the current BNG integration with CTAM 0.5.0. The target
+This page is a non-normative snapshot of the BNG integration with CTAM 0.6.0. The target
 state model and expected behavior live in [`README.md`](README.md). When current code and that
 contract differ, the README describes the intended result and this page records the gap.
+
+> **Stale as of 2026-08-02 — the gap analysis below predates the client port and was not
+> re-verified during the 0.6.0 doc refresh.** Spot-checked against the tree, at least these
+> claims are now false: `CtamRestClient::Rewind()` is the three-call branch sequence, not
+> `admin/trunk/rewind` ([`ctam_client.cpp:868`](../../src/crypto/ctam_client.cpp)); both
+> `CreateBranch()` and the CXOR path send `expect_height` (`:626`, `:665`); and
+> `VerifyHeader()` does rewind a branch to a historical parent
+> ([`ctam_miner.cpp:646`](../../src/node/ctam_miner.cpp)), as does `ctam_sync.cpp:361`.
+> Treat the "Blocking regression" and "Gap from the expected state" sections as unverified
+> until someone re-walks each row against the code. Nothing here is affected by the 0.6.0
+> rewind-depth change itself.
 
 ## Current component mapping
 

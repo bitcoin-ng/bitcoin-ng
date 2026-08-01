@@ -1,7 +1,7 @@
 # CTAM branch and trunk architecture
 
 This page expands the state model introduced in [`README.md`](README.md). It describes the
-expected CTAM branch/trunk architecture and its caller-visible consequences for CTAM 0.5.0.
+expected CTAM branch/trunk architecture and its caller-visible consequences for CTAM 0.6.0.
 Current BNG/Core wiring, implementation gaps, and status belong in
 [`integration.md`](integration.md).
 

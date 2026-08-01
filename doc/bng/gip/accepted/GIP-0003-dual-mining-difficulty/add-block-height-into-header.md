@@ -1,9 +1,12 @@
 # Block height in the BNG header (`nHeight`)
 
-Status: **partly implemented** — the header field (§3, §5, Phases 1–4 and 6–8) has landed; see
-[ChangeLog.md](ChangeLog.md) §1.6, §2.3 and §3. The CTAM rewind window (§4, Phases 0 and 5) has
-not: `ctam/config.toml` still says `rewind_history_depth = 16`, and it is tracked as its own
-item in the repo `TODO`.
+Status: **implemented** — the header field (§3, §5, Phases 1–4 and 6–8) landed first; see
+[ChangeLog.md](ChangeLog.md) §1.6, §2.3 and §3. The CTAM rewind window (§4, Phases 0 and 5)
+followed in **CTAM 0.6.0** (2026-08-02): `DEFAULT_REWIND_HISTORY_DEPTH` and `ctam/config.toml`
+are 288, a new `--rewind-history-depth` flag overrides the config key, and regtest pins it back
+to 16 (§4.3). See ChangeLog.md §6.1. The compaction fixes of §4.2.1 remain deliberately
+deferred — now *recommended before mainnet* rather than "whenever it starts to matter", because
+the measured per-entry cost (§4.2.3) is 6.4× the estimate.
 
 Adds a 4-byte absolute block height to the BNG block header and raises the CTAM rewind window
 from 16 to 288 committed blocks. The two changes are proposed together because they serve the
@@ -191,10 +194,13 @@ through the equality check in §5.1, which casts explicitly. No arithmetic mixes
 
 ### 4.1 Why 288
 
-`rewind_history_depth` defaults to 16 (`ctam/config.toml:5`,
+`rewind_history_depth` defaulted to 16 (`ctam/config.toml:5`,
 `DEFAULT_REWIND_HISTORY_DEPTH` in `ctam/src/state/machine.rs`). Sixteen blocks is ~2.7 hours of
 reorg runway. Past it, `EnsureCtamAlignedTo` cannot rewind to the fork point and falls back to
 reset-and-replay from genesis (`src/node/ctam_sync.cpp:125`).
+
+*Both defaults are now 288, shipped in CTAM 0.6.0. The rest of this section is the argument that
+produced that number; it is kept as the reasoning of record.*
 
 **288 is Bitcoin Core's number, adopted deliberately rather than invented here.**
 
@@ -237,14 +243,15 @@ to avoid a fallback that would be better fixed directly (§4.6).
 ### 4.2 What it costs, and what has to be measured
 
 Per [CLAUDE.md](../../../../../CLAUDE.md), cost claims here are stated as *unmeasured* until they
-are measured. Three costs, none currently known:
+are measured. Three costs; the first and third have since been measured (§4.2.3):
 
 - **Retained overlays — accepted as-is for now.** Each journal entry is a `CommittedBranchState`
   (`ctam/src/state/store.rs:88`) holding the branch overlay for one block. 288 entries is **18×**
-  today's retention, estimated at **~80 MiB** in §4.2.1. That is a fixed additive cost, flat in
-  both chain length and context size, and the decision at this phase is to **pay it and keep the
-  representation simple** rather than compact the structure now. §4.2.1 costs the compaction
-  options for later.
+  today's retention, estimated at **~80 MiB** in §4.2.1 and **measured at ~510 MiB** in §4.2.3.
+  That is a fixed additive cost, flat in both chain length and context size, and the decision at
+  this phase is to **pay it and keep the representation simple** rather than compact the structure
+  now. §4.2.1 costs the compaction options for later; §4.2.3 is the reason to expect them to be
+  taken sooner than "whenever".
 - **Backing drift — no longer load-bearing at 288.** CTAM-0006 pins backing at `2^(live + drift)`
   where `drift` is the largest upward context-size swing inside the window, capped by
   `max_backing_drift_bits` (default 2, `ctam/config.toml:7`). A 288-block window is **shorter than
@@ -256,12 +263,16 @@ are measured. Three costs, none currently known:
   than a routine constraint.
 - **Persistence.** `committed_branch_stack` is serialised into the side file
   (`ctam/src/state/store.rs:33`). 18× the entries is 18× the checkpoint write on every commit
-  unless persistence becomes incremental. **Measure before raising the default.**
+  unless persistence becomes incremental. ~~**Measure before raising the default.**~~ Measured
+  (§4.2.3): **3 ms → 10 ms per commit**, linear in depth. Not a blocker; incremental journal
+  persistence stays a follow-up.
 
 #### 4.2.1 Sizing estimate for the retained journal
 
 Derived from the data structures, **not measured** — offered to aim the measurement task above,
-not to replace it. At `ctx_size = 27` and `nMinorWorkRounds = 16`:
+not to replace it. Superseded by the measurement in §4.2.3, which confirms the entry *count*
+model below and refutes the ~70 B/entry byte cost by 6.4×. At `ctx_size = 27` and
+`nMinorWorkRounds = 16`:
 
 | step | value |
 |---|---|
@@ -382,6 +393,55 @@ This raises the stakes on §4.6: a reorg arriving just after a shrink would have
 rewind through and would take the reset path, which is `O(chain length)` until a bounded fallback
 exists. The two should be decided together (§9, Q1 and Q3).
 
+**Not taken with the depth change.** `max_backing_drift_bits` stays at 2. Setting it to 0 trades
+the shrink lag for a runway that resets at every shrink boundary, and §4.6 — the bounded fallback
+that would make that reset cheap — does not exist yet. Revisit when Q3 lands, or when the memory
+dial first steps down on a live network.
+
+#### 4.2.3 Measured, 2026-08-01
+
+Measured with `ctam/scripts/bench_rewind_journal.py` against a release build of CTAM 0.5.1
+(`3e4e70f`) on macOS/arm64 with the system allocator, at `ctx_size = 27` and
+`nMinorWorkRounds = 16`: 340 blocks, each one `POST /crypto/cta_sha256` of a 119-byte header into
+a kept branch followed by a checkpointed `POST /branches/{key}/commit`. Two runs, differing only
+in the configured depth, so the journal separates cleanly from the 36.2 MiB baseline daemon.
+
+| | depth 16 | depth 288 |
+|---|---|---|
+| daemon RSS above baseline | +24.2 MiB | **+511.5 MiB** |
+| per journal entry | ~1.51 MiB | ~1.78 MiB |
+| `committed_branches.bin` | 0.39 MiB | 6.87 MiB (24.4 KiB/entry) |
+| commit latency, steady state | 2.9 ms | **9.7 ms** |
+| `cta_sha256` latency | 1.0 ms | 1.0 ms |
+
+**The entry-count model in §4.2.1 is confirmed; its byte cost is wrong by 6.4×.**
+`GET /branches/{key}` reports 4,035 / 4,083 / 4,066 overlay entries for three successive blocks
+against the ~4,096 predicted, so the ~50% CXOR mutation-rate assumption and the negligible
+collision term both hold. What does not hold is ~70 B per overlay entry: the measured cost is
+**~460 B**, i.e. ~1.78 MiB per block retained. On disk the same entry costs ~6.2 B, close to the
+~4 B that actually carries information — so the gap is representation and allocator behaviour,
+exactly the assumption §4.2.1 flagged as unconfirmed, and not something a different journal depth
+can influence.
+
+Consequences:
+
+- **288 costs ~0.5 GiB of RSS at the floor context, not ~80 MiB.** The shape of the argument is
+  unchanged — additive, flat in chain length, flat in `ctx_size` — but the constant is 32× the
+  16 MiB trunk rather than 5×, and would still be ~50% of a 1 GiB trunk at ctx 33 rather than 8%.
+  The §4.2.1 revisit trigger ("the ~80 MiB shows up as a real deployment constraint") is therefore
+  much closer than the estimate suggested. **Fixes (1) and (2) are now recommended before any
+  mainnet deployment**, though neither is required for correctness and neither is taken here.
+  The disk figure predicts them well: a frozen sorted `Vec` at ~4 B/entry lands near the ~4.7 MB
+  §4.2.1 projects.
+- **The side-file write is not a blocker, and Q1's blocking concern is closed.** The rewrite is
+  full, not incremental, so its cost is linear in depth — 2.9 ms at 16, 9.7 ms at 288 — but 10 ms
+  against a 600-second block interval is a 0.002% duty cycle. Incremental journal persistence
+  stays a follow-up rather than a prerequisite. Where it does show up is a long replay: 288
+  commits at ~10 ms is ~3 s of side-file writes on top of hashing, which is the cost Q2 (§4.4)
+  weighs when deciding how much of the tail stays block-granular.
+- **Hashing is unaffected**, as expected: 1.0 ms per block at both depths. The journal is written
+  and read, never searched, on the commit path.
+
 ### 4.3 Regtest is the pathological case
 
 This repo's regtest uses a 4-block retarget period and an 8-block week
@@ -392,6 +452,12 @@ be hit there and `rewind_usable_depth` will sit below 288. **Regtest keeps a sma
 depth** (16, or whatever the test needs); the 288 default is for mainnet/testnet/signet only, and
 the functional suite must assert against `rewind_usable_depth`, never against the configured
 number.
+
+Implemented as `REGTEST_REWIND_HISTORY_DEPTH = 16` in `test/ctam/ctam_server_bootstrap.py`, passed
+to every daemon the suite spawns via the new `ctam --rewind-history-depth` flag. The flag beats
+the config file so a harness can pin a window without editing `ctam/config.toml`; §4.2.3 also
+makes it the difference between a 60 MiB and a 550 MiB daemon per node, which matters when the
+framework runs one per node.
 
 ### 4.4 Replay segmentation needs a matching decision
 
@@ -576,11 +642,16 @@ is reset.
 
 Phases are ordered so the tree builds and the suite passes at the end of each one.
 
-### Phase 0 — measure the rewind window
+### Phase 0 — measure the rewind window — **done**
 
 The §4.2 measurements (retained overlay bytes and side-file write time at 288 entries, and whether
 CTAM's in-memory `CommittedBranchState` retention needs reworking at that depth) gate Phase 5, not
 Phase 1. The header change can land first and independently.
+
+Results in §4.2.3, reproducible with `ctam/scripts/bench_rewind_journal.py`. The gate is passed:
+the side-file write stays at ~10 ms per commit. The retention answer is "it works, and it should
+be reworked" — ~0.5 GiB rather than the estimated ~80 MiB — which is a recommendation carried
+forward, not a blocker on Phase 5.
 
 ### Phase 1 — the header primitive
 
@@ -620,20 +691,26 @@ Phase 1. The header change can land first and independently.
 No new helper header: with a full-width field the only helper worth extracting is the batch
 consecutiveness predicate, which belongs next to `CheckHeadersAreContinuous`.
 
-### Phase 5 — CTAM
+### Phase 5 — CTAM — **done except the §4.4 segmentation split**
 
-- `ctam/config.toml`, `DEFAULT_REWIND_HISTORY_DEPTH` in `ctam/src/state/machine.rs` — 16 → 288,
-  subject to Phase 0 measurements. Mirror Core's constant name in the comment so the provenance
-  of the number survives (`MIN_BLOCKS_TO_KEEP`, two days).
-- `ctam/doc/` — `REWIND_BRANCH.md:268,496,563`, `api/05-branch-operations.md:211,396`,
-  `api/01-overview.md:109` all quote "default 16".
-- Persistence: if the §4.2 measurement says the side-file write is now the bottleneck, incremental
-  journal persistence is a prerequisite, not a follow-up.
-- `src/crypto/ctam_client.h:256` — the segmentation split from §4.4.
+- ~~`ctam/config.toml`, `DEFAULT_REWIND_HISTORY_DEPTH` in `ctam/src/state/machine.rs` — 16 → 288~~
+  **done**, with Core's `MIN_BLOCKS_TO_KEEP` and the two-day derivation named in both comments so
+  the provenance of the number survives.
+- ~~`ctam/doc/` — `REWIND_BRANCH.md`, `api/05-branch-operations.md`, `api/01-overview.md` all
+  quote "default 16"~~ **done**; `api/01-overview.md` also documents the new
+  `--rewind-history-depth` flag and its precedence over the config-file key.
+- ~~Persistence: if the §4.2 measurement says the side-file write is now the bottleneck,
+  incremental journal persistence is a prerequisite~~ — measured at ~10 ms per commit (§4.2.3),
+  so it stays a follow-up.
+- `src/crypto/ctam_client.h:256` — the segmentation split from §4.4. **Not done**: still Q2, and
+  §4.2.3 gives it the write-cost half of its answer (~10 ms per retained commit during replay).
+  `MAX_REPLAY_SEGMENT_BLOCKS` remains 16.
 - `src/node/ctam_sync.cpp` — verify the reset-and-replay fallback (`:125`) and the runway test
   (`:349`) behave at the new depth; form commit/rewind preconditions from the header height where
-  that removes an index lookup (M2).
-- Regtest CTAM bootstrap (`test/ctam/ctam_server_bootstrap.py`) pins the small depth per §4.3.
+  that removes an index lookup (M2). Both call sites read `rewind_usable_depth` and neither
+  encodes a depth constant, so the raise needs nothing from them; the M2 lookup work is separate.
+- ~~Regtest CTAM bootstrap (`test/ctam/ctam_server_bootstrap.py`) pins the small depth per §4.3~~
+  **done** — `REGTEST_REWIND_HISTORY_DEPTH = 16`, passed on the daemon command line.
 
 ### Phase 6 — RPC
 
@@ -702,14 +779,19 @@ for leaving the data structure simple. The compaction options (~10 MB / ~4.7 MB 
 costed in §4.2.1 and deferred; none touches consensus, so they can land whenever the cost starts
 to matter.
 
-Still genuinely open, and cheaper to answer than to argue about: the mutation rate assumption, the
-real allocator cost per entry, and **side-file write time at 288 entries** — the last is the one
-that could still block, since it lands on every commit. If it does, incremental journal
-persistence comes before any in-memory compaction.
+~~Still genuinely open, and cheaper to answer than to argue about: the mutation rate assumption,
+the real allocator cost per entry, and **side-file write time at 288 entries**.~~ **All three
+measured, §4.2.3.** The mutation rate holds (4,035–4,083 overlay entries per block against ~4,096
+predicted). The write time does not block: ~10 ms per commit, so incremental journal persistence
+is a follow-up. The allocator cost is the surprise — ~460 B per overlay entry rather than ~70 B,
+putting the journal at ~0.5 GiB rather than ~80 MiB. 288 shipped anyway, since the trade in Q1 was
+about representation complexity and that trade is unchanged; but the compaction fixes moved from
+"whenever the cost starts to matter" to "recommended before mainnet".
 
 **Q2 — granular replay tail.** §4.4 recommends making the granular tail equal the configured
 depth (288) and keeping `MAX_REPLAY_SEGMENT_BLOCKS = 16` only for the bulk prefix. Raises entry
-counts during long replays, so it settles together with Q1.
+counts during long replays, so it settles together with Q1. **Still open**; Q1's measurement gives
+it the per-commit price (~10 ms of side-file write, ~1.78 MiB retained) but not the decision.
 
 **Q3 — bounded reset fallback.** §4.6: a coarse periodic full-state snapshot would make
 reset-and-replay `O(distance to snapshot)` instead of `O(chain length)`. Not part of this change;

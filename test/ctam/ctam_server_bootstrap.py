@@ -43,6 +43,15 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 CTAM_REPO_ROOT_ENV = "CTAM_REPO_ROOT"
 
+# CTAM's own default is 288 (Core's MIN_BLOCKS_TO_KEEP, two days at a 10-minute
+# target). Regtest keeps the old small window on purpose: the retarget period here
+# is 4 blocks and the week is 8, so nMajorWorkCtxSize can move on nearly every
+# block, max_backing_drift_bits would truncate the journal anyway, and 288 entries
+# of retained overlay buy a runway no functional test uses. Tests must assert
+# against rewind_usable_depth from /status, never against this number.
+# See add-block-height-into-header.md sections 4.1 and 4.3.
+REGTEST_REWIND_HISTORY_DEPTH = 16
+
 
 class CtamUnavailable(Exception):
     """Raised when the sibling CTAM repo/binary/cargo isn't available or the
@@ -89,14 +98,16 @@ def port_in_use(host: str, port: int) -> bool:
         return sock.connect_ex((host, port)) == 0
 
 
-def ctam_command(repo: Path, state_path: str, port: int) -> list[str]:
+def ctam_command(repo: Path, state_path: str, port: int,
+                 rewind_history_depth: int = REGTEST_REWIND_HISTORY_DEPTH) -> list[str]:
+    args = [
+        "--serve", "rest", "--state-path", state_path, "--port", str(port),
+        "--rewind-history-depth", str(rewind_history_depth),
+    ]
     binary = ctam_binary_path(repo)
     if binary.exists() and os.access(binary, os.X_OK):
-        return [str(binary), "--serve", "rest", "--state-path", state_path, "--port", str(port)]
-    return [
-        "cargo", "run", "--manifest-path", str(repo / "Cargo.toml"), "--",
-        "--serve", "rest", "--state-path", state_path, "--port", str(port),
-    ]
+        return [str(binary), *args]
+    return ["cargo", "run", "--manifest-path", str(repo / "Cargo.toml"), "--", *args]
 
 
 def ctam_request(url: str, path: str, payload=None, *, method: str | None = None):
@@ -199,7 +210,8 @@ class CtamServer:
 
 def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
                        repo: Path | None = None, ready_retries: int = 80,
-                       state_dir: str | Path | None = None) -> CtamServer:
+                       state_dir: str | Path | None = None,
+                       rewind_history_depth: int = REGTEST_REWIND_HISTORY_DEPTH) -> CtamServer:
     """Build (if needed) and spawn a CTAM REST daemon on host:port; block until healthy.
 
     Raises CtamUnavailable if the repo/toolchain is missing or the daemon
@@ -228,7 +240,7 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
         Path(state_dir).mkdir(parents=True, exist_ok=True)
     log_path = Path(state_dir) / "ctam_server.log"
     url = f"http://{host}:{port}/"
-    command = ctam_command(repo, state_dir, port)
+    command = ctam_command(repo, state_dir, port, rewind_history_depth)
     env = os.environ.copy()
     env.setdefault("RUST_LOG", "info")
 
@@ -259,6 +271,9 @@ def _main() -> int:
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--repo-root", help="Path to the sibling ctam repo (default: CTAM_REPO_ROOT env or sibling autodetect)")
+    parser.add_argument("--rewind-history-depth", type=int, default=REGTEST_REWIND_HISTORY_DEPTH,
+                         help=f"Rewind journal depth passed to the daemon (default: {REGTEST_REWIND_HISTORY_DEPTH}, "
+                              "the regtest window; CTAM's own default is 288)")
     parser.add_argument("--background", action="store_true",
                          help="Start, wait until healthy, print 'PID=.. URL=.. STATE_DIR=.. LOG=..' and exit "
                               "immediately instead of blocking on Ctrl+C. The daemon keeps running as a "
@@ -268,7 +283,8 @@ def _main() -> int:
 
     repo = Path(args.repo_root) if args.repo_root else None
     try:
-        server = start_ctam_server(host=args.host, port=args.port, repo=repo)
+        server = start_ctam_server(host=args.host, port=args.port, repo=repo,
+                                   rewind_history_depth=args.rewind_history_depth)
     except CtamUnavailable as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

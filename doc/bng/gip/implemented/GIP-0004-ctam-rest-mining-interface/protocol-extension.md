@@ -300,7 +300,8 @@ Required behavior:
 #### Bounded rewind window
 
 CTAM retains a bounded LIFO stack of committed branches as rewind operands,
-depth-limited by `rewind_history_depth` (`config.toml`, default 16). On every
+depth-limited by `rewind_history_depth` (`config.toml`, default 288 since CTAM
+0.6.0; 16 when this was written, and still what regtest pins). On every
 checkpointed commit the committed branch is pushed onto the stack; when the
 depth is exceeded the oldest entry is evicted. The stack is persisted
 (`committed_branches.bin`) atomically with the trunk checkpoint, so the retained

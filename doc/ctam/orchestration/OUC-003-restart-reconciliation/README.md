@@ -44,8 +44,8 @@ startup anyway, since alignment runs before mining or inbound blocks are accepte
 The two recovery directions are not symmetric:
 
 - **CTAM behind** is cheap and unbounded — header-only forward replay, any distance.
-- **CTAM ahead** is bounded by `rewind_history_depth` (default 16). Past that, recovery degrades
-  to reset + full replay.
+- **CTAM ahead** is bounded by `rewind_history_depth` (default 288 since CTAM 0.6.0, was 16).
+  Past that, recovery degrades to reset + full replay.
 
 And *ahead* is not the rare direction. Mining commits the CTAM winner **before** BNG finishes
 body validation and flush ([`ctam_miner.cpp:243`](../../../../src/node/ctam_miner.cpp)), so at

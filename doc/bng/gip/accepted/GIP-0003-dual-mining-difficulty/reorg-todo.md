@@ -361,8 +361,16 @@ the rest oldest-first with one checkpointed commit per block.
     to rewind to *before* it and nowhere inside. The final 16 blocks are committed one-by-one,
     handing the near-tip runway back to ordinary connect granularity.
 
-    16 matches the rewind runway, so a full set of retained operands spans 256 fast-forwarded
-    blocks. The cost is granularity: inside a segment there is no rewind target, so a disconnect
+    16 matched the rewind runway when this was written, so a full set of retained operands spanned
+    256 fast-forwarded blocks. **The runway is now 288**
+    ([add-block-height-into-header.md](add-block-height-into-header.md) §4.1) and
+    `MAX_REPLAY_SEGMENT_BLOCKS` deliberately did not move with it, so the two constants no longer
+    coincide: a full set of 16-block segments now spans 4,608 fast-forwarded blocks, and the
+    granular tail is 16 blocks of a 288-block window. Whether the tail should instead equal the
+    configured depth is §4.4 / Q2, still open — §4.2.3 prices the retained-commit side of it at
+    ~1.78 MiB and ~9.7 ms each.
+
+    The cost is granularity: inside a segment there is no rewind target, so a disconnect
     landing mid-segment rewinds the whole 16 and replays the prefix. That is acceptable precisely
     because fast-forward is catch-up work far from the tip, where reorgs do not reach — and it is
     the reason fast-forward must **stop short of the tip and hand over to per-block connect**

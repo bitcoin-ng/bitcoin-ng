@@ -188,7 +188,7 @@ private:
 
 std::string StatusJson(uint64_t bng_height = 0, std::string bng_block_hash = uint256::ONE.ToString(), uint32_t context_size = CTAM_CONTEXT_SIZE)
 {
-    return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.6.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
                      context_size, context_size, context_size, bng_height, bng_block_hash, bng_height, bng_block_hash);
 }
 
@@ -197,7 +197,7 @@ std::string StatusJsonWithRewind(uint64_t bng_height, const uint256& bng_block_h
                                  uint64_t rewind_oldest_height, const uint256& rewind_oldest_hash,
                                  uint32_t rewind_oldest_context_size)
 {
-    return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":%u,"rewind_usable_depth":%u,"rewind_oldest_height":%u,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":%u,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.6.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":%u,"rewind_usable_depth":%u,"rewind_oldest_height":%u,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":%u,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
                      context_size, context_size, context_size, bng_height, bng_block_hash.ToString(),
                      rewind_usable_depth, rewind_usable_depth, rewind_oldest_height,
                      rewind_oldest_hash.ToString(), rewind_oldest_context_size,
@@ -206,7 +206,7 @@ std::string StatusJsonWithRewind(uint64_t bng_height, const uint256& bng_block_h
 
 std::string StatusJsonWithoutBngMetadata()
 {
-    return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":null,"bng_block_hash":null,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.6.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":null,"bng_block_hash":null,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
                      CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE);
 }
 
@@ -222,13 +222,13 @@ std::string StatusJsonOutOfSync()
 
 std::string StatusJsonWithoutHeight()
 {
-    return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.6.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
                      CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, uint256::ONE.ToString());
 }
 
 std::string StatusJsonWithoutBlockHash()
 {
-    return strprintf(R"({"ctam_version":"0.5.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":0,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":0,"persisted_block_hash":null,"state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.6.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":0,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":0,"persisted_block_hash":null,"state_in_sync":true})",
                      CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE);
 }
 
@@ -431,7 +431,7 @@ BOOST_AUTO_TEST_CASE(client_0_5_status_branch_and_problem_surfaces)
 {
     const std::string tip_hash{uint256::ONE.ToString()};
     const std::string status_json{strprintf(
-        R"({"ctam_version":"0.5.0","status":"running","context_size":28,"backing_context_size":29,"required_backing_context_size":29,"trunk_key":18446744073709551615,"bng_height":103,"bng_block_hash":"%s","branch_count":1,"rewind_depth":4,"rewind_usable_depth":3,"rewind_oldest_height":100,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":27,"pending_context_resizes":1,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":102,"persisted_block_hash":"%s","state_in_sync":false})",
+        R"({"ctam_version":"0.6.0","status":"running","context_size":28,"backing_context_size":29,"required_backing_context_size":29,"trunk_key":18446744073709551615,"bng_height":103,"bng_block_hash":"%s","branch_count":1,"rewind_depth":4,"rewind_usable_depth":3,"rewind_oldest_height":100,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":27,"pending_context_resizes":1,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":102,"persisted_block_hash":"%s","state_in_sync":false})",
         tip_hash, tip_hash, tip_hash)};
     MockCtamServer server{{
         {EVHTTP_REQ_GET, "/status", status_json},
@@ -447,7 +447,7 @@ BOOST_AUTO_TEST_CASE(client_0_5_status_branch_and_problem_surfaces)
     CtamRestClient client{CTAMClientOptions{.base_url = server.Url(), .timeout_ms = 5000}};
 
     const auto status{client.Status()};
-    BOOST_CHECK_EQUAL(status.ctam_version, "0.5.0");
+    BOOST_CHECK_EQUAL(status.ctam_version, "0.6.0");
     BOOST_CHECK_EQUAL(status.context_size, 28U);
     BOOST_CHECK_EQUAL(status.backing_context_size, 29U);
     BOOST_CHECK_EQUAL(status.required_backing_context_size, 29U);

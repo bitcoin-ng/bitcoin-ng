@@ -28,7 +28,7 @@ Comprehensive machine status.
 
 ```json
 {
-  "ctam_version": "0.5.0",
+  "ctam_version": "0.6.0",
   "status": "running",
   "context_size": 27,
   "trunk_key": 0,
@@ -47,7 +47,7 @@ Comprehensive machine status.
 
 | Field                      | Type    | Description                                      |
 | -------------------------- | ------- | ------------------------------------------------ |
-| ctam_version               | string  | CTAM version (e.g., "0.5.0")                     |
+| ctam_version               | string  | CTAM version (e.g., "0.6.0")                     |
 | status                     | string  | Machine status; always "running"                 |
 | context_size               | integer | Current context size exponent                    |
 | trunk_key                  | integer | Unique identifier for the trunk                  |
@@ -620,7 +620,7 @@ Request body for `POST /mining` and the legacy `POST /crypto/mine_csha256`.
 | nonce_start                        | integer | First nonce in the inclusive search range        |
 | nonce_end                          | integer | Last nonce in the inclusive search range         |
 | initial_state_hex                  | string  | Optional 32-byte initial SHA-256 state           |
-| energy_difficulty             | integer | Bitcoin compact target for digest comparison |
+| energy_difficulty             | integer | Bitcoin compact target; the digest is compared to it as a little-endian 256-bit integer |
 | context_size_difficulty            | integer | Expected selected-branch context size; required  |
 | injection_rounds_difficulty        | integer | Effective CTA-SHA256 injection rounds; optional  |
 | clone_from                         | integer | Clone source branch key; optional                |
@@ -645,7 +645,7 @@ search has already finished when this is returned.
 ```json
 {
   "found": true,
-  "digest_hex": "00000fbb...",
+  "digest_hex": "...4c9e0fbb00000000",
   "branch_key": 7,
   "branch_kept": false,
   "winning_nonce": 42,
@@ -663,7 +663,7 @@ search has already finished when this is returned.
 | Field                       | Type          | Description                                              |
 | --------------------------- | ------------- | -------------------------------------------------------- |
 | found                       | boolean       | Whether a nonce met the target                            |
-| digest_hex                  | string\|null  | Winning digest, or `null` when the range was exhausted    |
+| digest_hex                  | string\|null  | Winning digest, or `null` when the range was exhausted. Read little-endian, so the significant end is on the right |
 | branch_key                  | integer       | Working branch key used for the search                    |
 | branch_kept                 | boolean       | True only when a winner was found *and* `keep_branch`     |
 | winning_nonce               | integer\|null | Winning nonce, or `null`                                  |
@@ -758,7 +758,7 @@ Detailed job view returned by `POST /mining`, `GET /mining/{job_id}`, and `POST 
 | job_id                             | string  | Server-assigned mining job identifier            |
 | status                             | string  | `running`, `completed`, `stopped`, or `failed`   |
 | found                              | boolean | Whether a winning nonce has been found           |
-| digest_hex                         | string  | Winning digest, or null                          |
+| digest_hex                         | string  | Winning digest, or null. Read little-endian, so the significant end is on the right |
 | winning_nonce                      | integer | Winning nonce, or null                           |
 | attempts                           | integer | Number of nonce attempts completed               |
 | nonce_start                        | integer | First nonce in the job range                     |
@@ -766,7 +766,7 @@ Detailed job view returned by `POST /mining`, `GET /mining/{job_id}`, and `POST 
 | nonce_offset                       | integer | Byte offset of the nonce in `payload_hex`     |
 | branch_key                         | integer | Working branch key used for the search           |
 | branch_kept                        | boolean | Whether the winning branch was retained          |
-| energy_difficulty             | integer | Compact target used for digest comparison   |
+| energy_difficulty             | integer | Compact target; the digest is compared to it as a little-endian 256-bit integer |
 | context_size_difficulty            | integer | Effective major CTAM difficulty context size     |
 | injection_rounds_difficulty        | integer | Effective injection rounds count                 |
 | rounds                             | integer | SHA-256 round count; always 64                   |
@@ -829,7 +829,7 @@ RFC 7807 problem details error response.
   - Can be any UTF-8 string
   - Null if not set
 
-- **Version**: Semantic version (e.g., "0.5.0")
+- **Version**: Semantic version (e.g., "0.6.0")
 
 ### Boolean Types
 

@@ -125,6 +125,8 @@ If the job is still running, the immediate response may still show `"status": "r
 
 - **energy_difficulty** (integer, required) — Original Bitcoin compact target
   - Used to derive the energy-lane target for digest comparison
+  - The digest is compared as a **little-endian** 256-bit integer (byte 0 least significant),
+    matching Bitcoin Core. See [Energy target](#mining-behavior) below
 
 - **context_size_difficulty** (integer, required) — Requested CTAM difficulty as the selected branch's `context_size` exponent
   - Must match `clone_from`'s branch size when supplied; otherwise the current machine size
@@ -173,7 +175,12 @@ For `completed`, inspect `found` to distinguish a winning nonce from an exhauste
 - **Interlocked mutation is blocked:** A running job rejects either rewind-aware commit,
   `POST /admin/context-size`, and `POST /admin/state/load` with `409`; creating the rewound
   branch remains safe
-- **Energy target:** Each digest is compared against the compact target derived from `energy_difficulty`
+- **Energy target:** Each digest is compared against the compact target derived from
+  `energy_difficulty`. The digest is read as a **little-endian** 256-bit integer — byte 0 is the
+  least significant, exactly how Bitcoin Core reads a block hash — and must be less than or equal
+  to the target. In `digest_hex` the significant end is therefore on the **right**: a winning
+  digest ends in zeros rather than starting with them. (Before `0.5.1` the digest was read
+  big-endian; that was a bug, fixed in lockstep with the BNG verifier)
 - **Major CTAM difficulty:** `context_size_difficulty` is required and must equal the selected
   source branch size, or the live machine size when no source branch is selected
 - **Minor CTAM difficulty:** The search uses `injection_rounds_difficulty` as the injection cadence

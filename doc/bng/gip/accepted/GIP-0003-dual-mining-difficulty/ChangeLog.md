@@ -358,6 +358,27 @@ Build: `crypto/ctam_client.cpp` and `crypto/ctam_mining.cpp` moved out of `bitco
 `bitcoin_ctam` static library, so `bitcoin-util` can link the CTAM client without the executables
 that want neither inheriting libevent (`src/CMakeLists.txt`).
 
+### 6.1 Rewind window raised to 288 (CTAM side)
+
+`rewind_history_depth` defaults to 288 instead of 16 — Core's `MIN_BLOCKS_TO_KEEP`, two days at a
+10-minute target ([add-block-height-into-header.md](add-block-height-into-header.md) §4.1). Inside
+the window, `EnsureCtamAlignedTo` reconciles in `O(fork depth)`; past it, it resets and replays
+from genesis (`src/node/ctam_sync.cpp:125`), which is `O(chain length)`.
+
+Nothing in BNG changed for it. Both depth-sensitive call sites — the fallback test (`:125`) and
+the runway test (`:349`) — read `rewind_usable_depth` from `/status` and encode no constant, which
+is the invariant this raise depends on: `max_backing_drift_bits` can still shorten the usable
+window below the configured one, routinely so on short-retarget-period networks.
+
+What did change on this side is the test bootstrap. `test/ctam/ctam_server_bootstrap.py` pins
+`REGTEST_REWIND_HISTORY_DEPTH = 16` on every daemon it spawns, via CTAM's new
+`--rewind-history-depth` flag (§4.3 of the same document). Regtest's 4-block retarget period would
+swing the context size inside the window and truncate it anyway, and the framework runs one daemon
+per node — at 288 that is ~550 MiB each rather than ~60 MiB, measured in §4.2.3.
+
+`MAX_REPLAY_SEGMENT_BLOCKS` stays 16. Making the granular replay tail equal the rewind depth is a
+separate open question (§4.4 / Q2).
+
 ---
 
 ## 7. RPC

@@ -31,8 +31,9 @@ worth keeping. See [OUC-004](../OUC-004-trunk-commit-impact/README.md).
 ## Three things to settle before this replaces the loop
 
 i.   **Rewind operands.** Only commits carrying `bng_height` + `bng_block_hash` become rewind
-     operands, and the stack is bounded (`rewind_history_depth`, default 16). One commit for the
-     whole run means one operand: you can rewind to *before* the run, never into it. For
+     operands, and the stack is bounded (`rewind_history_depth`, default 288 since CTAM 0.6.0,
+     was 16). One commit for the whole run means one operand: you can rewind to *before* the
+     run, never into it. For
      genesis-up catch-up that is fine. For a mid-chain fast-forward it is a real loss — possibly
      segment the run so a commit lands every so often.
 

@@ -107,9 +107,11 @@ unclean one. Three cases, each already handled by the orchestrator:
 
 3. **Persistence is what makes the reconcile bounded — not an optimization.** With a persisted
    trunk, startup rewinds/replays a handful of blocks (bounded by `rewind_history_depth`,
-   default 16). Without it, every restart is `AdminReset` → replay from genesis → O(chain
-   height) REST calls, which is infeasible at mainnet scale. A reconcile that exceeds retained
-   rewind history falls back to reset+replay, so the deep/first-boot case still terminates.
+   default 288 — two days — since [add-block-height-into-header.md](add-block-height-into-header.md)
+   §4.1; regtest pins 16). Without it, every restart is `AdminReset` → replay from genesis →
+   O(chain height) REST calls, which is infeasible at mainnet scale. A reconcile that exceeds
+   retained rewind history falls back to reset+replay, so the deep/first-boot case still
+   terminates.
 
 4. **Replay is header-only → pruning-safe.** The CTAM work-bytes derive solely from the BNG
    header, which the block index reconstructs losslessly (`CBlockIndex::GetBlockHeader()`), so
@@ -122,8 +124,9 @@ unclean one. Three cases, each already handled by the orchestrator:
 
 The two recovery directions are not symmetric: CTAM *behind* BNG's durable tip is cheap to fix
 (unbounded, header-only forward replay), but CTAM *ahead* of it is bounded by
-`rewind_history_depth` (16) — beyond that, recovery falls back to `AdminReset` + full replay
-from genesis. Because mining commits the CTAM winner before BNG finishes body
+`rewind_history_depth` (288 since §4.1 of
+[add-block-height-into-header.md](add-block-height-into-header.md); it was 16 when this section
+was written) — beyond that, recovery falls back to `AdminReset` + full replay from genesis. Because mining commits the CTAM winner before BNG finishes body
 validation/flush (the commit-before-body hazard above), CTAM is routinely ahead of BNG's
 *durable* tip at runtime, and a crash in that window is the dangerous direction.
 
@@ -139,10 +142,19 @@ This is already the reset-fallback behavior `EnsureCtamAlignedTo` needs regardle
 mechanism is required; this section just accepts it as the answer instead of trying to bound
 the gap away.
 
-**Future work (not needed now):** a more durable on-disk rewind history — e.g. persisting more
-than 16 checkpoints, or a `CtamRewindLog` alongside `--state-path` — would shrink both the
-probability and the cost of hitting the reset fallback. Deferred; today's answer is "live with
-occasional reset+replay."
+**Partly done since:** the journal now retains 288 checkpoints rather than 16, so the ahead-gap
+that triggers the reset fallback is two days wide instead of ~2.7 hours, and it is *already*
+durable — `committed_branches.bin` is written under the same checkpoint generation as the trunk,
+so the deepened runway survives restart, which is exactly the case this section is about. That
+was measured, not assumed ([add-block-height-into-header.md](add-block-height-into-header.md)
+§4.2.3): the deeper journal costs ~1.78 MiB of RSS per entry and takes the side-file rewrite on
+each commit from ~2.9 ms to ~9.7 ms. The write cost lands on the commit path this section
+describes, so it is worth naming: it is linear in depth, and a full rewrite rather than an
+incremental append.
+
+**Future work (not needed now):** a `CtamRewindLog` alongside `--state-path`, or incremental
+journal persistence in place of the full rewrite, would shrink the cost further. Deferred;
+today's answer is still "live with occasional reset+replay."
 
 ## Resolved: state-path lifecycle vs the BNG datadir
 

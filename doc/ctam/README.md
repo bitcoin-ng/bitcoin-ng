@@ -4,9 +4,14 @@ This is the client-facing entry point for the CTAM server used by BNG. It descri
 contract and the state transitions a caller builds from REST calls. It describes the state model
 where that model affects callers, without documenting the Rust service implementation itself.
 
-**Documented server version: CTAM 0.5.0.** The route paths are currently unversioned. The
-detailed API reference in [`api/`](api/README.md) is copied from the CTAM 0.5.0 source
+**Documented server version: CTAM 0.6.0.** The route paths are currently unversioned. The
+detailed API reference in [`api/`](api/README.md) is copied from the CTAM 0.6.0 source
 tree; see [`api/SYNC.md`](api/SYNC.md) for how that snapshot is refreshed.
+
+Statements below that name an older release (0.4.0, 0.5.0) are dating the change, not the
+current daemon — they say when a capability arrived and still hold. Since 0.5.0 two things
+moved: proof-of-work digests are compared little-endian (`0.5.1`, coupled with the BNG verifier
+fix), and `rewind_history_depth` defaults to 288 rather than 16 (`0.6.0`).
 
 ## Read this page first
 

@@ -201,6 +201,11 @@ Synchronous nonce search. Enumerates `nonce_start..=nonce_end`, evaluating CTA-S
 nonce, and returns as soon as a digest meets the compact target derived from `energy_difficulty`
 — or when the range is exhausted.
 
+The digest is read as a **little-endian** 256-bit integer (byte 0 least significant), matching
+Bitcoin Core, and must be less than or equal to the target. `POST /mining` applies the same rule
+— it is the same comparator. In `digest_hex` the significant end is on the **right**, so a
+winning digest ends in zeros rather than starting with them.
+
 This is the **legacy blocking** form of mining. The request occupies the machine write lock for
 the entire search, so it is only practical for small ranges. New clients should use
 [`POST /mining`](07-mining.md), which starts a job and returns immediately.
@@ -230,7 +235,7 @@ Identical to the `/mining` request body — see
 ```json
 {
   "found": true,
-  "digest_hex": "00000fbb...",
+  "digest_hex": "...4c9e0fbb00000000",
   "branch_key": 7,
   "branch_kept": false,
   "winning_nonce": 42,

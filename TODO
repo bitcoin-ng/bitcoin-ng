@@ -18,25 +18,48 @@ GIP-0003 dual-mining difficulty reorg follow-up tasks:
         and any persisted CTAM state directories are invalidated by the header change and must
         be dropped first, or the run means nothing.
 
-    ☐ raise the rewind journal to 288 entries. DECIDED, not implemented.
-        `ctam/config.toml:5` still says rewind_history_depth = 16.
-        Ship at the *current* representation: ~80 MiB at depth 288 is a fixed additive constant -
-        flat in chain length and flat in ctx_size, while the trunk is exponential in the dial, so
-        the "5x the trunk" ratio is an artifact of sitting at the floor
-        (add-block-height-into-header.md §4.2.1, §9 Q1). 2048 was considered and rejected (§4.1).
-        The three compaction fixes (u32 keys ~10 MB / frozen sorted Vec ~4.7 MB / delta-encoded
-        ~3 MB) are costed and DEFERRED; none touches consensus, so they can land any time.
-        If fix (1) is ever taken: key by "narrowest integer holding ctx_size bits", never a
-        hardcoded u32, or the memory dial is silently capped at 32.
-        Still open, and measurement-shaped, not argument-shaped:
-            - side-file write time at 288 entries - lands on every commit, the one thing that
-              could still block. If it does, incremental journal persistence comes BEFORE any
-              in-memory compaction.
+    ☒ raise the rewind journal to 288 entries.
+        DONE, shipped at the current representation. CTAM: DEFAULT_REWIND_HISTORY_DEPTH and
+        config.toml are 288, new `--rewind-history-depth` flag overrides the config key, docs and
+        CHANGELOG updated, scripts/bench_rewind_journal.py added, released as CTAM 0.6.0.
+        BNG code: nothing needed - both depth-sensitive call sites already read
+        rewind_usable_depth (ctam_sync.cpp:125,:349) - except test/ctam/ctam_server_bootstrap.py,
+        which pins REGTEST_REWIND_HISTORY_DEPTH = 16 per §4.3.
+        BNG docs: the vendored doc/ctam/ snapshot was pinned at 0.5.0 and DID need work. Refreshed
+        to 0.6.0, which also pulled in the 0.5.1 little-endian digest text it had never carried:
+        doc/ctam/api/* re-patched from upstream keeping local adaptations, api/SYNC.md + api/README
+        + doc/ctam/README + state-algebra + ctam-branches-vs-trunk banners moved to 0.6.0,
+        default-16 prose fixed in state-algebra §7, OUC-002, OUC-003, and GIP-0004
+        protocol-extension.md. src/test/bng/ctam_miner_tests.cpp mocks now report 0.6.0 (28/28
+        pass). add-block-height-into-header.md §4.2/§4.2.1/§4.2.3/§4.3/§7 Phase 0+5/§9 Q1 and
+        ChangeLog.md §6.1 record it; its status line is now "implemented", not "partly".
+        2048 was considered and rejected (§4.1).
+        FOUND IN PASSING, NOT FIXED: doc/ctam/integration.md's gap analysis predates the CTAM 0.5.0
+        client port and is materially wrong (claims the client still calls the retired
+        admin/trunk/rewind, sends no expect_height, and never rewinds in VerifyHeader - all three
+        are false in the tree). Marked stale in-page with the counter-evidence; needs a row-by-row
+        re-walk. Same staleness noted at open-work-items-post-reorg.md:227.
+        MEASURED (new §4.2.3, reproducible via ctam/scripts/bench_rewind_journal.py, release
+        build, ctx 27, 16 rounds, macOS/arm64):
+            - side-file write is NOT a blocker. 2.9 ms/commit at depth 16 -> 9.7 ms at 288,
+              linear (full rewrite). Incremental journal persistence stays a follow-up.
+            - the ~50% mutation rate HOLDS: 4035-4083 overlay entries per block vs ~4096 predicted.
+            - the ~70 B/entry allocator assumption is WRONG by 6.4x: ~460 B measured, so the
+              journal is ~1.78 MiB/block and ~0.5 GiB at depth 288, not ~80 MiB. 32x the 16 MiB
+              trunk, not 5x; still additive and still flat in ctx_size.
+              -> the three compaction fixes (u32 keys / frozen sorted Vec / delta-encoded) remain
+              DEFERRED and consensus-free, but are now RECOMMENDED BEFORE MAINNET rather than
+              "whenever the cost starts to matter". Disk cost (~6.2 B/entry) says fix (2) lands
+              near the projected ~4.7 MB.
+              If fix (1) is ever taken: key by "narrowest integer holding ctx_size bits", never a
+              hardcoded u32, or the memory dial is silently capped at 32.
+        Still open, deliberately not taken here:
             - Q2: granular replay tail = 288 vs keeping MAX_REPLAY_SEGMENT_BLOCKS = 16 for the
-              bulk prefix (§4.4). Settles together with the above.
-            - the ~50% mutation-rate and ~70 B/entry allocator assumptions behind the estimate.
-        BNG must keep reading rewind_usable_depth, never the configured depth
-        (`src/node/ctam_sync.cpp:349` already does).
+              bulk prefix (§4.4). Now priced (~10 ms + ~1.78 MiB per retained commit) but not
+              decided; ctam_client.h:256 is untouched.
+            - max_backing_drift_bits stays 2. §4.2.2 recommends 0 alongside the depth change;
+              not taken because it makes the runway reset at every shrink and §4.6's bounded
+              fallback (Q3) does not exist yet.
 
     ☐ implement full-chain verification as save -> reset -> replay -> restore. DECIDED, not implemented.
         See fast-forward-vs-rewind-of-ctam-overlay.md §8.7. The "stop the ctam server, save state,

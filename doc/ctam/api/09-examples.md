@@ -42,7 +42,7 @@ curl http://127.0.0.1:8080/status | jq .
 Output:
 ```json
 {
-  "ctam_version": "0.5.0",
+  "ctam_version": "0.6.0",
   "status": "running",
   "context_size": 27,
   "trunk_key": 0,

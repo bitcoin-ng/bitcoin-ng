@@ -5,7 +5,7 @@ Why the operations BNG orchestrates are sound, and what they cost. This page is 
 reconciliation, disconnect, or reorg handling — every one of those leans on a property stated
 here, and each is easy to get backwards from the endpoint names alone.
 
-Everything below is a property of the CTAM 0.5.0 daemon, condensed from its code and design notes
+Everything below is a property of the CTAM 0.6.0 daemon, condensed from its code and design notes
 (`doc/CXOR.md`, `doc/SLIDING_CTX.md`, `doc/REWIND_BRANCH.md`, and CTAM-0005 in the CTAM tree).
 The daemon is
 authoritative; this page exists so a BNG developer does not have to re-derive it.
@@ -159,7 +159,8 @@ persists or compares `trunk_key` across blocks is relying on something that is n
 
 ## 7. Where the runway ends
 
-The journal retains at most `rewind_history_depth` operands (default 16), and:
+The journal retains at most `rewind_history_depth` operands (default 288 since CTAM 0.6.0 —
+Core's `MIN_BLOCKS_TO_KEEP`, two days at a 10-minute target; 16 before that), and:
 
 - **only commits carrying `bng_height` + `bng_block_hash` are retained.** A commit without
   checkpoint metadata **clears the whole stack**, because the trunk moved with no replayable undo

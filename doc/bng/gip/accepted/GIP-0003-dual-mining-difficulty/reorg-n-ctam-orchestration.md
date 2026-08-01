@@ -31,7 +31,10 @@ exposes everything the orchestrator needs:
 - `Rewind(tip_h, tip_hash, back_to_h, back_to_hash, num_of_commits)`
   ([`src/crypto/ctam_client.cpp:663-698`](../../../../../src/crypto/ctam_client.cpp)) — unwind
   committed branches back to an ancestor. Bounded by the daemon's `rewind_history_depth`
-  (default 16); target must be height ≥ 1 (genesis boundary is a 409 by contract).
+  (default 288 since [add-block-height-into-header.md](add-block-height-into-header.md) §4.1;
+  regtest pins 16) — but plan against `rewind_usable_depth` from `/status`, which
+  `max_backing_drift_bits` can hold below the configured number. Target must be height ≥ 1
+  (genesis boundary is a 409 by contract).
 - `AdminReset(context_size)` / `AdminResizeContext` / `EnsureContextSize` — reset-and-replay
   fallback, and non-destructive context resize for the memory-week dial.
 
@@ -168,8 +171,9 @@ parent followed by the connect-time commit, not a commit inside consensus header
 - **Resize per header** when `nMajorWorkCtxSize` changes along the replayed run.
 - **Genesis boundary**: never rewind to height 0 — reset instead; height-0 target is the
   reset null-metadata state.
-- **Rewind is bounded** (`rewind_history_depth`, default 16): every rewind path needs the
-  reset+replay fallback.
+- **Rewind is bounded** (`rewind_history_depth`, default 288, regtest 16): every rewind path
+  needs the reset+replay fallback. Two days of runway does not remove the fallback, it only makes
+  it rare — and `rewind_usable_depth`, not the configured depth, is what a plan may assume.
 - **Commit-before-body-validation**: mining commits the winner before full block-body checks
   ([`src/node/ctam_miner.cpp:243`](../../../../../src/node/ctam_miner.cpp)); a later body
   rejection leaves the trunk ahead and must be repaired by the `DisconnectTip` rewind path.
