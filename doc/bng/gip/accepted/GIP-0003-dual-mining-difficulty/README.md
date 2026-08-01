@@ -24,26 +24,23 @@ Companion notes:
 > [`unified-pow-check.md`](unified-pow-check.md) for the proof-checking layering. This file is
 > retained for provenance only, and is scheduled for rewrite.
 
-## Implementation note: the work requirement is period-constant
+## Implementation note: the work requirement is branch-period-constant
 
 Recorded here because it constrains any future rewrite of §5 (*Difficulty adjustment cadence*)
 and §6 (*Chain selection*) below.
 
-In the implemented model the complete work requirement for a block —
-`{nBits, nMajorWorkCtxSize, nMinorWorkRounds}` — changes **only at a retarget boundary**. Away
-from a boundary, `GetNextWorkRequired` and `GetNextCtamMajor` both return the parent's value
-unchanged, and `nMinorWorkRounds` is a consensus constant that never moves.
+Without the min-difficulty exception, the complete work requirement for a block —
+`{nBits, nMajorWorkCtxSize, nMinorWorkRounds}` — changes **only at a retarget boundary**.
+On `fPowAllowMinDifficultyBlocks` networks, `nBits` can also change per block during an ENERGY
+week. `nMinorWorkRounds` is a consensus constant that never moves.
 
-So the requirement is a function of **which retarget period a height falls in**, not of the
-specific parent — and therefore not of the branch. Competing siblings at the same height in the
-same period face an identical requirement, which means the requirement is knowable from any
-block in the period, including the current chain tip, without holding the candidate's own
-parent.
-
-The four cases where this does not hold (retarget boundaries; forks reaching into an earlier
-period; `fPowAllowMinDifficultyBlocks` networks during energy weeks; siblings straddling a week
-boundary with differing median-time-past) and the consequences for the header-relay prefilter
-are worked out in [`unified-pow-check.md` §6.1](unified-pow-check.md).
+The tuple is constant only among descendants of the **same period-boundary state**. The value
+created at that boundary depends on branch-local timestamps, the previous tuple, and parent
+median-time-past, so two forks in the same numbered period can differ. The active tip is an
+authoritative source only after proving that the candidate batch is strictly inside its period
+and shares its period-boundary ancestor. Min-difficulty networks need additional per-block
+reasoning and are conservatively excluded today. The exact conditions and safe fallback are
+worked out in [`unified-pow-check.md` §6.1](unified-pow-check.md).
 
 ## Abstract
 This GIP proposes an alternating mining schedule with two independently tracked difficulty lanes: an "energy" lane that preserves the inherited Bitcoin Core SHA256d proof-of-work rules, and a new memory-hard lane that uses CTAM-style context retention as the scarce resource. Odd-numbered weeks use the energy lane, even-numbered weeks use the memory lane, and the block header is extended to carry both compact targets so every block commits to both difficulty states.

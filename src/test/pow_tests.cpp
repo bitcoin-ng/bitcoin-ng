@@ -10,6 +10,7 @@
 #include <test/util/random.h>
 #include <test/util/setup_common.h>
 #include <util/chaintype.h>
+#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -259,6 +260,135 @@ BOOST_AUTO_TEST_CASE(CheckProofOfWork_test_zero_target)
     nBits = hash_arith.GetCompact();
     hash = ArithToUint256(hash_arith);
     BOOST_CHECK(!CheckProofOfWork(hash, nBits, consensus));
+}
+
+BOOST_AUTO_TEST_CASE(CheckHeaderProofOfWork_binds_period_requirement_before_digest)
+{
+    const Consensus::Params consensus{
+        CreateChainParams(*m_node.args, ChainType::MAIN)->GetConsensus()};
+    const WorkRequirements expected{
+        .nBits = UintToArith256(consensus.powLimit).GetCompact(),
+        .nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT,
+        .nMinorWorkRounds = BNG_MINOR_WORK_ROUNDS_FIXED,
+    };
+    CBlockHeader header;
+    header.nBits = expected.nBits;
+    header.nMajorWorkCtxSize = expected.nMajorWorkCtxSize;
+    header.nMinorWorkRounds = expected.nMinorWorkRounds;
+
+    BOOST_CHECK(CheckHeaderProofOfWork(header, expected, consensus));
+    BOOST_CHECK(CheckHeaderProofOfWork(header, expected, uint256{}, consensus));
+
+    std::vector<CBlockHeader> batch(2, header);
+    BOOST_CHECK(HasValidProofOfWork(batch, expected, consensus));
+    batch.back().nMajorWorkCtxSize++;
+    BOOST_CHECK(!HasValidProofOfWork(batch, expected, consensus));
+
+    header.nBits--;
+    BOOST_CHECK(!CheckHeaderProofOfWork(header, expected, consensus));
+    header.nBits = expected.nBits;
+    header.nMajorWorkCtxSize++;
+    BOOST_CHECK(!CheckHeaderProofOfWork(header, expected, consensus));
+    header.nMajorWorkCtxSize = expected.nMajorWorkCtxSize;
+    header.nMinorWorkRounds++;
+    BOOST_CHECK(!CheckHeaderProofOfWork(header, expected, consensus));
+
+    WorkRequirements unusable{expected};
+    unusable.nBits = 0;
+    header.nBits = 0;
+    header.nMinorWorkRounds = expected.nMinorWorkRounds;
+    BOOST_CHECK(!CheckHeaderProofOfWork(header, unusable, consensus));
+}
+
+BOOST_AUTO_TEST_CASE(period_work_prefilter_uses_active_tip_only_inside_shared_period)
+{
+    Consensus::Params consensus{
+        CreateChainParams(*m_node.args, ChainType::MAIN)->GetConsensus()};
+    consensus.nPowTargetTimespan = 100;
+    consensus.nPowTargetSpacing = 10; // ten-block periods
+    consensus.fPowAllowMinDifficultyBlocks = false;
+
+    std::vector<CBlockIndex> chain(20);
+    for (int height{0}; height < static_cast<int>(chain.size()); ++height) {
+        chain[height].nHeight = height;
+        chain[height].pprev = height == 0 ? nullptr : &chain[height - 1];
+        chain[height].nBits = 0x1d00ffff;
+        chain[height].nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 1;
+    }
+    const CBlockIndex* tip{&chain[15]};
+
+    const auto same_period{
+        GetBranchPeriodWorkRequirementsForHeaderBatch(&chain[12], tip, 2, consensus)};
+    BOOST_REQUIRE(same_period);
+    BOOST_CHECK_EQUAL(same_period->nBits, tip->nBits);
+    BOOST_CHECK_EQUAL(same_period->nMajorWorkCtxSize, tip->nMajorWorkCtxSize);
+    BOOST_CHECK_EQUAL(same_period->nMinorWorkRounds, BNG_MINOR_WORK_ROUNDS_FIXED);
+
+    // A side branch is equally usable when it shares the period boundary.
+    CBlockIndex side_11;
+    side_11.nHeight = 11;
+    side_11.pprev = &chain[10];
+    CBlockIndex side_12;
+    side_12.nHeight = 12;
+    side_12.pprev = &side_11;
+    BOOST_CHECK(GetBranchPeriodWorkRequirementsForHeaderBatch(&side_12, tip, 2, consensus));
+
+    // The transition block, a batch crossing the next transition, and a fork
+    // with a different transition ancestor all require contextual derivation.
+    BOOST_CHECK(!GetBranchPeriodWorkRequirementsForHeaderBatch(&chain[9], tip, 1, consensus));
+    BOOST_CHECK(!GetBranchPeriodWorkRequirementsForHeaderBatch(&chain[18], tip, 2, consensus));
+    CBlockIndex foreign_boundary;
+    foreign_boundary.nHeight = 10;
+    CBlockIndex foreign_parent;
+    foreign_parent.nHeight = 11;
+    foreign_parent.pprev = &foreign_boundary;
+    BOOST_CHECK(!GetBranchPeriodWorkRequirementsForHeaderBatch(&foreign_parent, tip, 1, consensus));
+
+    // "Same numbered period" is not sufficient: two branches can calculate
+    // different transition values from different retarget-window timestamps.
+    CBlockIndex shared_genesis;
+    shared_genesis.nHeight = 0;
+    shared_genesis.nTime = 0;
+    shared_genesis.nBits = 0x1d00ffff;
+    std::vector<CBlockIndex> slow_branch(9);
+    std::vector<CBlockIndex> fast_branch(9);
+    for (int height{1}; height < 10; ++height) {
+        CBlockIndex& slow{slow_branch[height - 1]};
+        slow.nHeight = height;
+        slow.pprev = height == 1 ? &shared_genesis : &slow_branch[height - 2];
+        slow.nTime = height * 10;
+        slow.nBits = shared_genesis.nBits;
+
+        CBlockIndex& fast{fast_branch[height - 1]};
+        fast.nHeight = height;
+        fast.pprev = height == 1 ? &shared_genesis : &fast_branch[height - 2];
+        fast.nTime = height * 5;
+        fast.nBits = shared_genesis.nBits;
+    }
+    CBlockHeader transition_header;
+    const uint32_t slow_bits{
+        GetNextWorkRequired(&slow_branch.back(), &transition_header, consensus)};
+    const uint32_t fast_bits{
+        GetNextWorkRequired(&fast_branch.back(), &transition_header, consensus)};
+    BOOST_CHECK_NE(slow_bits, fast_bits);
+
+    CBlockIndex slow_boundary;
+    slow_boundary.nHeight = 10;
+    slow_boundary.pprev = &slow_branch.back();
+    slow_boundary.nBits = slow_bits;
+    CBlockIndex slow_tip;
+    slow_tip.nHeight = 11;
+    slow_tip.pprev = &slow_boundary;
+    slow_tip.nBits = slow_bits;
+    CBlockIndex fast_boundary;
+    fast_boundary.nHeight = 10;
+    fast_boundary.pprev = &fast_branch.back();
+    fast_boundary.nBits = fast_bits;
+    BOOST_CHECK(!GetBranchPeriodWorkRequirementsForHeaderBatch(
+        &fast_boundary, &slow_tip, 1, consensus));
+
+    consensus.fPowAllowMinDifficultyBlocks = true;
+    BOOST_CHECK(!GetBranchPeriodWorkRequirementsForHeaderBatch(&chain[12], tip, 2, consensus));
 }
 
 BOOST_AUTO_TEST_CASE(GetBlockProofEquivalentTime_test)

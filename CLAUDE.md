@@ -60,25 +60,24 @@ switch is stale — including `doc/bng/gip/accepted/GIP-0003-dual-mining-difficu
 which is retained for provenance only. The current model is in that directory's
 `energy-vs-mem.md`.
 
-## The work requirement is period-constant
+## The work requirement is branch-period-constant
 
+Without the min-difficulty exception,
 `WorkRequirements{nBits, nMajorWorkCtxSize, nMinorWorkRounds}` changes **only at a retarget
-boundary**. Away from a boundary `GetNextWorkRequired` and `GetNextCtamMajor` return the
-parent's value unchanged; `nMinorWorkRounds` is a consensus constant that never moves.
+boundary**. On `fPowAllowMinDifficultyBlocks` networks, `nBits` can also change per block during
+an ENERGY week. `nMinorWorkRounds` is a consensus constant that never moves.
 
-So the requirement depends on **which retarget period a height falls in — not on the parent, and
-therefore not on the branch**. Siblings at the same height in the same period face an identical
-requirement, so the requirement is derivable from any block in the period, including
-`ActiveChain().Tip()`, without holding the candidate's own parent.
+The value established at a boundary depends on that branch's previous tuple, retarget-window
+timestamps, and parent median-time-past. It is therefore **not globally determined by height**.
+It is reusable from `ActiveChain().Tip()` only when the candidate batch is strictly inside the
+tip's period and its known first parent shares the tip's period-boundary ancestor. The current
+prefilter also declines all `fPowAllowMinDifficultyBlocks` networks because energy difficulty
+can be candidate-time-dependent.
 
-Four exceptions: retarget boundaries; forks reaching into an earlier period;
-`fPowAllowMinDifficultyBlocks` networks during energy weeks (there `GetNextWorkRequired`
-consults block timestamps per block); and siblings straddling a week boundary with differing
-median-time-past (parity comes from `pindexPrev->GetMedianTimePast()`).
-
-**Do not claim a header-relay work check is impossible because `expected` needs the header's own
-parent.** It does not. See `unified-pow-check.md` §6.1. The open problem is narrower: for
-headers connecting to nothing we hold, CTAM returns *cannot tell*
+**Do not claim the tuple always needs the candidate's immediate parent.** Descendants sharing a
+known period boundary reuse one tuple. But do not claim the active tip is authoritative merely
+because the heights share a numbered period either. See `unified-pow-check.md` §6.1. For headers
+connecting to nothing we hold, height and boundary ancestry are unknown and CTAM returns *cannot tell*
 (`BRANCH_STATE_MISMATCH`), not *invalid*, and `Misbehaving()` on a cannot-tell would let an
 attacker get honest peers banned.
 

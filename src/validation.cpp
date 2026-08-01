@@ -4172,24 +4172,12 @@ std::vector<unsigned char> ChainstateManager::GenerateCoinbaseCommitment(CBlock&
     return commitment;
 }
 
-bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams)
+bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers,
+                         const WorkRequirements& expected,
+                         const Consensus::Params& consensusParams)
 {
-    // Despite the inherited name, this cannot check proof of work.
-    //
-    // BNG headers are proved by stateful CTA-SHA256, which needs a parent
-    // CBlockIndex, a CTAM lineage, and a daemon round-trip. This prefilter runs
-    // on an unsolicited HEADERS message and has none of them, so all it can
-    // establish is that each nBits encodes a usable compact target.
-    // ContextualCheckBlockHeader performs the authoritative branch-aware CTAM
-    // replay once each parent is known.
-    //
-    // Note what that costs: in Core this prefilter is an anti-DoS gate because
-    // forging work is expensive. A well-formed nBits is free to fabricate, so it
-    // is not one here. That gap is real and is tracked separately -- see §6 of
-    // doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/unified-pow-check.md.
-    // Do not read this function as evidence that header floods are gated.
     return std::all_of(headers.cbegin(), headers.cend(),
-            [&](const auto& header) { return DeriveTarget(header.nBits, consensusParams.powLimit).has_value(); });
+            [&](const auto& header) { return CheckHeaderProofOfWork(header, expected, consensusParams); });
 }
 
 bool IsBlockMutated(const CBlock& block, bool check_witness_root)

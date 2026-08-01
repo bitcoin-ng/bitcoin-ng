@@ -299,8 +299,9 @@ Beyond updating existing `pow_tests` and `ctam_miner_tests`:
 - the memory dimension bound at the proof site rather than three statements away;
 - the proof check consuming trusted `WorkRequirements` instead of header claims,
   removing the positional-safety dependency;
-- `HasValidProofOfWork`'s misleading zero-digest call, which can then become an
-  explicit compact-target well-formedness check with no PoW pretense.
+- `HasValidProofOfWork`'s misleading zero-digest call. It now binds eligible
+  batches to a trusted active-period tuple; enumerated cannot-prefilter cases
+  retain only compact-target well-formedness, with no digest-check pretense.
 
 **Does not resolve** the substance of `broken_design.md` §3. That section's real
 content is that BNG removed the work check from *three* cheap header gates,
@@ -309,73 +310,112 @@ a daemon round-trip:
 
 | Gate | Core | BNG today |
 |---|---|---|
-| `HasValidProofOfWork` | rejects on real work | `nBits` well-formedness only ([`src/validation.cpp:4173`](../../../../../src/validation.cpp)) |
+| `HasValidProofOfWork` | rejects on real work | trusted tuple equality plus target sanity for eligible active-period batches; target sanity only for the enumerated exceptions ([`src/validation.cpp:4173`](../../../../../src/validation.cpp)) |
 | `ValidateAndProcessSingleHeader` (presync) | `CheckProofOfWork` | no work check ([`src/headerssync.cpp:178`](../../../../../src/headerssync.cpp)) |
 | `ValidateAndStoreRedownloadedHeader` | `CheckProofOfWork` | no work check |
 
 Meanwhile `CalculateClaimedHeadersWork`, `GetAntiDoSWorkThreshold`,
 `nMinimumChainWork`, and the headerssync commitment scheme all still reason about
-**claimed** work, which is free to fabricate once no gate verifies it. Unifying
-the comparators does not restore a pre-parent gate — no arrangement of `pow.cpp`
-can, because the digest is not computable without the daemon.
+**claimed** work. The tuple prefilter prevents a peer from inventing an easier or
+harder requirement in its header, but fabricating a header that claims the
+correct tuple is still free until CTAM replay checks its digest. Unifying the
+comparators does not make that replay free or in-process.
 
 That gap needs its own note. This one should not be cited as closing it.
 
-### 6.1 The work requirement is period-constant — a prefilter *is* reachable
+### 6.1 The work requirement is branch-period-constant — a tuple prefilter is reachable
 
-The §6 table above says a pre-parent gate is impossible because the digest needs a
-parent lineage. That remains true for the **digest**. It is *not* true for the
-**expected tuple**, and the difference reopens the design.
+The §6 table says a pre-parent proof gate is impossible because the CTA-SHA256
+digest needs a parent lineage. That remains true for the **digest**. The
+**expected tuple** has a weaker dependency: after a branch has crossed a retarget
+boundary, the resulting tuple is normally copied unchanged by every descendant
+until the next boundary.
 
-All three members of `WorkRequirements` are constant across a whole retarget
-period:
-
-| Member | Source | Recomputed when |
+| Member | Source | When it can change |
 |---|---|---|
-| `nBits` | [`GetNextWorkRequired`](../../../../../src/pow.cpp) | next height is a retarget boundary **and** the parent's week is an ENERGY week; a MEMORY week returns `pindexLast->nBits` unconditionally, via the early return at the top |
-| `nMajorWorkCtxSize` | `GetNextCtamMajor` | next height is a retarget boundary **and** it is a MEMORY week (and `!fPowNoRetargeting`) |
+| `nBits` | [`GetNextWorkRequired`](../../../../../src/pow.cpp) | at an ENERGY retarget boundary; also per block under the min-difficulty rule during an ENERGY week |
+| `nMajorWorkCtxSize` | `GetNextCtamMajor` | at a MEMORY retarget boundary when retargeting is enabled |
 | `nMinorWorkRounds` | `BNG_MINOR_WORK_ROUNDS_FIXED` | never — fixed by consensus |
 
-Every other call returns the parent's value unchanged. So the tuple is a function
-of **which period a height falls in**, not of the specific parent within it. Two
-siblings at the same height in the same period produce the same requirement.
+The precise invariant is therefore **branch-period constancy**, not global
+height constancy. The transition value is computed from the boundary branch's
+own state: its previous tuple, retarget-window timestamps, and parent MTP. Two
+forks can occupy the same numbered period and still carry different tuples if
+they entered it through different boundary blocks. Once two candidates are
+known to descend from the same period-boundary block, their immediate parents
+are irrelevant to the tuple for the rest of that period.
 
-**Consequence.** `CheckHeadersPoW` can derive `expected` from
-`m_chainman.ActiveChain().Tip()` — one `cs_main` acquisition, exactly like
-`GetAntiDoSWorkThreshold` immediately below it already does
-([`src/net_processing.cpp:2501-2503`](../../../../../src/net_processing.cpp)) — and
-that tuple is *exactly correct* for any header whose height falls in the tip's
-current period, **including headers on branches the node has never seen**. The
-earlier assumption that `expected` requires the header's own parent, and therefore
-cannot exist before the parent lookup at
-[`src/net_processing.cpp:2892`](../../../../../src/net_processing.cpp), is wrong.
+This also corrects the old “week-boundary siblings” wording. Literal siblings
+share one parent and therefore one parent MTP. The real risk is two competing
+branch parents at a retarget boundary: their MTP values may select different
+ENERGY/MEMORY dials. Even when they select the same dial, their retarget-window
+timestamps may produce different new values.
 
-**Exceptions, and they are enumerable:**
+#### Conditions for the active-tip tuple prefilter
 
-1. **Retarget boundary.** A header at `height % DifficultyAdjustmentInterval() == 0`
-   gets a freshly computed value that the tip's period does not predict.
-2. **Deep forks.** A header sitting in an earlier period than the tip's.
-3. **Min-difficulty networks.** On `fPowAllowMinDifficultyBlocks` (testnet/regtest)
-   during an ENERGY week, `GetNextWorkRequired` consults `pblock->GetBlockTime()`
-   and `pindexLast->GetBlockTime()`, so the energy dial is per-block rather than
-   period-constant. MEMORY weeks stay constant even there, because GIP-0003's
-   memory-week early return precedes that branch.
-4. **Week boundary.** Parity comes from `pindexPrev->GetMedianTimePast()`
-   (`GetDualPowAdjustment`), so two siblings straddling a `dual_pow_week_seconds`
-   boundary can select different dials.
+`ProcessHeadersMessage` can safely reuse `ActiveChain().Tip()`'s tuple only when
+all of the following are established:
 
-`PermittedDifficultyTransition` already exists to bound (1) and (2) without exact
-knowledge, which is precisely the role it plays in headerssync PRESYNC today.
+1. The first header's parent is in the block index, so the candidate heights are
+   known. In particular, this excludes a later PRESYNC message whose parent is
+   retained only inside `HeadersSyncState`.
+2. The whole continuous batch lies strictly after the active period's boundary
+   and before its next boundary.
+3. The first parent and active tip have the **same block-index ancestor at the
+   period-start height**. This proves that the tuple was produced by the same
+   transition state while still allowing forks later in the period.
+4. No per-block min-difficulty exception applies. The current helper
+   conservatively declines all `fPowAllowMinDifficultyBlocks` networks, even
+   though a provable MEMORY week could be optimized later.
 
-**What this does and does not settle.** It makes a genuine work check reachable in
-the prefilter for the common case. It does not settle the harder question: for
-headers that connect to nothing we hold, `VerifyHeaderOnce` throws
-`VerificationStateError("CTAM has no retained verification lineage for the
-requested header parent")` → `BRANCH_STATE_MISMATCH`, which is *"cannot tell"*, not
-*"invalid"*. Calling `Misbehaving()` on a cannot-tell would let an attacker get
-honest peers banned by announcing a fork we have not yet seen. The split-the-batch
-design — gate the connecting case, fall through to the existing work threshold
-otherwise — is the open proposal; see §7.
+Those checks are implemented by `GetBranchPeriodWorkRequirementsForHeaderBatch` and
+are performed during the same brief `cs_main` acquisition that resolves the
+first parent. The tuple itself is copied before releasing the lock. A later
+active-tip movement does not invalidate it: it remains the trusted tuple for the
+already-resolved shared-boundary ancestry.
+
+#### Cannot-prefilter cases and their safe verdict
+
+| Case | Why the active-tip tuple is not authoritative | Current action |
+|---|---|---|
+| Candidate is the retarget-boundary header | its tuple must be calculated from the preceding period | compact-target sanity only; contextual derivation later |
+| Batch crosses into the next period | one tuple cannot describe the whole batch | compact-target sanity only |
+| Candidate belongs to an earlier period | the active tip carries a later period's tuple | compact-target sanity only |
+| Same height range but a different period-boundary ancestor | that branch may have computed different energy or memory difficulty | compact-target sanity only |
+| First parent is unknown to the block index | boundary ancestry and CTAM lineage are unavailable, even if headerssync separately tracks a nominal height | do not punish for tuple/digest uncertainty; retain compact-target sanity and then use the existing headerssync or unconnecting-header path |
+| Min-difficulty network | `nBits` may depend on each candidate timestamp and the last non-special block | compact-target sanity only |
+
+`PermittedDifficultyTransition` is only a coarse headerssync bound. It constrains
+`nBits` to equality between retargets and a factor-of-four range at a retarget;
+it does not derive the exact `nBits`, validate `nMajorWorkCtxSize`, or prove a
+CTA-SHA256 digest, and it returns `true` unconditionally on min-difficulty
+networks. It must not be described as resolving the cases above.
+
+#### What the prefilter proves
+
+The implemented early gate is the header-only overload of
+`CheckHeaderProofOfWork`: it binds `nBits`, `nMajorWorkCtxSize`, and
+`nMinorWorkRounds` to the trusted tuple and rejects an unusable compact target.
+For an eligible batch it prevents headerssync from accepting an invented
+difficulty claim, but it is **not yet a genuine proof-of-work check**. A peer can
+still fabricate a header carrying the correct tuple for free.
+
+Coverage is also message-local. The first low-work PRESYNC message can connect
+to `m_block_index` and use the active-period tuple, while the next message often
+connects only to `HeadersSyncState::m_last_header_received`. The block-index
+lookup then fails and `ProcessHeadersMessage` takes the conservative fallback.
+Inside PRESYNC, `PermittedDifficultyTransition` checks only coarse `nBits` and
+chainwork remains calculated from the claim; it does not bind
+`nMajorWorkCtxSize` or `nMinorWorkRounds`. Carrying a trusted branch-period
+cursor through `HeadersSyncState` is a separate remaining improvement.
+
+CTA-SHA256 replay remains later in `ContextualCheckBlockHeader`. There the
+daemon-produced digest is passed to the complete `CheckHeaderProofOfWork`
+overload. If that replay is ever moved into the early gate, its result must stay
+tri-state: `BRANCH_STATE_MISMATCH` for an unavailable lineage means *cannot
+tell*, not *invalid*. Calling `Misbehaving()` on that result could punish an
+honest peer for announcing an unknown fork. The round-trip cost and retained
+branch/generation-lock interaction must also be measured before such a move.
 
 ---
 
@@ -392,12 +432,12 @@ those should link here instead of restating status.
       Done on branch `fix/byte-order`; `compact_target_from_energy_difficulty` still expands
       the target most-significant-byte-first, only the digest's reading moved
 - [x] CTAM: bump `Cargo.toml` `0.5.0` → `0.5.1`, note the coupling in its changelog
-- [ ] BNG: `DigestMeetsTarget` reads the digest little-endian and
+- [x] BNG: `DigestMeetsTarget` reads the digest little-endian and
       `CompactTargetFromBits` is deleted
       ([`src/node/ctam_miner.cpp:41-70`](../../../../../src/node/ctam_miner.cpp)).
       **Phase 1 does not plumb `Consensus::Params`** — see the staging note in
       §3.1; full delegation to `CheckProofOfWorkImpl` lands in Phase 2
-- [ ] BNG: the functional test framework has a **third** copy of the comparator —
+- [x] BNG: the functional test framework has a **third** copy of the comparator —
       `_compact_target` plus the `int(digest_hex, 16) > target` test in
       [`test/functional/test_framework/ctam_block_solver.py:355-393`](../../../../../test/functional/test_framework/ctam_block_solver.py).
       It must move to the same convention or the invalid-PoW helpers will build
@@ -417,17 +457,22 @@ those should link here instead of restating status.
 
 ### Phase 2 — layering (§2)
 
-- [ ] Introduce `WorkRequirements` and decide where the per-period tuple is
-      cached (`CBlockIndex`, a `DifficultyState`, or a validation cursor)
-- [ ] Add `CheckHeaderProofOfWork` (layer 2) binding `nBits`,
-      `nMajorWorkCtxSize`, `nMinorWorkRounds` by equality
-- [ ] `VerifyHeader` consumes trusted `expected` instead of
+- [x] Introduce `WorkRequirements`. It is derived once at the contextual
+      validation site and once per eligible P2P batch; no dedicated cache was
+      added
+- [x] Add `CheckHeaderProofOfWork` (layer 2) binding `nBits`,
+      `nMajorWorkCtxSize`, `nMinorWorkRounds` by equality. The header-only
+      overload is the P2P tuple prefilter; the digest overload completes the
+      proof after CTA-SHA256 replay
+- [x] `VerifyHeader` consumes trusted `expected` instead of
       `BuildCtamDifficulty(header)` ([`src/node/ctam_miner.cpp:443`](../../../../../src/node/ctam_miner.cpp))
-- [ ] `HasValidProofOfWork` becomes an explicit compact-target well-formedness
-      check; drop the zero-digest call
-      ([`src/validation.cpp:4173`](../../../../../src/validation.cpp))
-- [ ] Decide the three items in §4 (`powLimit` enforcement, malformed-`nBits`
-      failure path, fuzz-determinism hook)
+- [x] `HasValidProofOfWork` receives the active-tip period requirement and
+      calls the header-only `CheckHeaderProofOfWork`; enumerated cannot-prefilter
+      cases retain compact-target well-formedness only. The zero-digest call is
+      gone ([`src/validation.cpp:4173`](../../../../../src/validation.cpp))
+- [x] Decide the three items in §4: the complete path enforces `powLimit`,
+      malformed `nBits` is a false verdict at the header gate, and the final
+      digest comparison deliberately retains `CheckProofOfWork`'s fuzz hook
 
 ### Phase 3 — tests and documentation
 
@@ -438,14 +483,22 @@ those should link here instead of restating status.
       if the proof formula's operands change
 - [ ] Open a separate note for the three-gate anti-DoS gap (§6) — it is not part
       of this activity. It must start from §6.1, not from the §6 table: the
-      period-constant property makes a tip-derived `expected` viable in the
-      prefilter, so the note's subject is the cannot-tell verdict problem and the
-      split-the-batch design, not "can we compute `expected` at all"
-- [ ] Prototype the split-the-batch gate (§6.1): hoist the
-      `LookupBlockIndex(headers[0].hashPrevBlock)` above `CheckHeadersPoW`; if it
-      connects and the batch lies in the tip's period, derive `expected` from
-      `ActiveChain().Tip()` and run the real CTAM check sequentially over the
-      batch, reusing the retained branch per header; if it does not connect, skip
-      the gate and fall through to `GetAntiDoSWorkThreshold` as today. Measure
-      before assuming the cost is prohibitive — the earlier "2000 daemon
-      round-trips" objection was asserted, never benchmarked
+      branch-period-constant property makes a tip-derived `expected` viable only
+      after proving shared boundary ancestry, so the note's subject is the
+      cannot-tell verdict problem and the split-the-batch design, not a blanket
+      claim that `expected` is unknowable or globally height-derived
+- [x] Hoist `LookupBlockIndex(headers[0].hashPrevBlock)` above
+      `CheckHeadersPoW`; when a connecting batch is wholly inside the active
+      tip's period and shares its boundary ancestor, derive `expected` once and
+      run the header-only `CheckHeaderProofOfWork` before headerssync consumes
+      claimed chainwork. Retarget, earlier-period, differing-boundary, and
+      min-difficulty cases retain the conservative compact-target check
+- [ ] Measure whether the real CTAM replay should also move into the early gate.
+      It currently remains in `ContextualCheckBlockHeader`, after the pure tuple
+      prefilter. Do not assume that up to 2000 daemon round-trips are prohibitive;
+      that claim has not been benchmarked
+- [ ] Extend the tuple gate across multi-message PRESYNC. A continuation's first
+      parent is normally held only by `HeadersSyncState`, so the current
+      block-index eligibility test falls back after the initial connecting
+      message. Any cursor must segment at retarget boundaries and preserve the
+      cannot-tell behavior for min-difficulty and unresolved branch state

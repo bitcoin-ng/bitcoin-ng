@@ -304,11 +304,12 @@ class InvalidMessagesTest(BitcoinTestFramework):
         assert_equal(chaintips[0]['status'], 'headers-only')
         assert_equal(chaintips[0]['hash'], blockheader.hash_hex)
 
-        # Invalidate PoW. The headers-message prefilter runs before any parent
-        # CBlockIndex (and so any CTAM lineage) is known, so the only proof
-        # claim it can refute from header bytes alone is a compact target that
-        # decodes to nothing usable — see HasValidProofOfWork() in
-        # src/validation.cpp. Exponent 33 overflows 256 bits.
+        # Invalidate PoW. This test runs on regtest, whose per-block
+        # min-difficulty exception deliberately disables the active-period
+        # tuple prefilter. Its conservative fallback can still reject a compact
+        # target that decodes to nothing usable. Fixed-difficulty networks also
+        # bind all three header work fields before CTA-SHA256 replay.
+        # Exponent 33 overflows 256 bits.
         blockheader.nBits = 0x21ffffff
         with self.nodes[0].assert_debug_log(['Misbehaving', 'header with invalid proof of work']):
             peer.send_without_ping(msg_headers([blockheader]))

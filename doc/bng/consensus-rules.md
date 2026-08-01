@@ -199,9 +199,12 @@ the code today holds one anyway, §8 says so explicitly.
 6. **The P2P headers prefilter** — `HasValidProofOfWork`
    ([`src/validation.cpp:4173`](../../src/validation.cpp#L4173)), reached from
    `PeerManagerImpl::CheckHeadersPoW`
-   ([`src/net_processing.cpp:2482`](../../src/net_processing.cpp#L2482)) with no 
-   lock held. It is currently a stub that only rejects malformed compact
-   targets, because it has no parent lineage to hash against.
+   ([`src/net_processing.cpp:2482`](../../src/net_processing.cpp#L2482)) with no
+   lock held. `ProcessHeadersMessage` first snapshots the known parent, active
+   tip, and period requirement under a brief `cs_main` acquisition. Eligible
+   same-period batches then bind all three work fields through the header-only
+   `CheckHeaderProofOfWork`; the enumerated cannot-prefilter cases retain only
+   compact-target sanity. No CTA-SHA256 digest is claimed at this stage.
 7. **Computing a CTA-SHA256 digest, on either side of the wire.** Server-side
    this is `cta_sha256_digest_payload(&mut branch, &trunk, …)`
    (`ctam:src/server/rest/crypto.rs:158`): a pure function of
@@ -462,12 +465,12 @@ place where a *validation* verdict depends on a *mutable local* fact.
 Not a plan, a direction. Put §3, §8.2 and §8.3 together and the question stops
 being "hoist or don't":
 
-1. **Split the verifier along the line the code already draws.** The stateless
-   half — header bytes plus `GET /status`, `keep_branch: false` — needs no lock
-   and can move into the prefilter slot that already exists and is stubbed
-   (`HasValidProofOfWork`, called lock-free from `CheckHeadersPoW`). The
-   trunk-match test doubles as a DoS gate: a header not building on the trunk
-   tip is rejected without ever hashing.
+1. **The pure tuple half has moved.** `ProcessHeadersMessage` resolves the first
+   parent and active period before `CheckHeadersPoW`; the lock-free
+   `HasValidProofOfWork` call then binds eligible batches to that trusted tuple.
+   The remaining decision is whether the stateless CTAM half — header bytes plus
+   `GET /status`, `keep_branch: false` — should also move earlier. The trunk-match
+   test could then reject a header not building on the trunk tip without hashing.
 2. **Apply snapshot-then-replay to the ancestry-dependent half.** Collect what
    is needed under a brief `cs_main`, release, replay lock-free. This is not
    hypothetical — the commit path already does exactly this, at

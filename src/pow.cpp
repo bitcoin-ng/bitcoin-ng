@@ -253,8 +253,39 @@ WorkRequirements GetNextWorkRequirements(const CBlockIndex* pindexPrev, const CB
     };
 }
 
+std::optional<WorkRequirements> GetBranchPeriodWorkRequirementsForHeaderBatch(
+    const CBlockIndex* first_parent, const CBlockIndex* active_tip,
+    size_t header_count, const Consensus::Params& params)
+{
+    if (first_parent == nullptr || active_tip == nullptr || header_count == 0 ||
+        header_count > static_cast<size_t>(std::numeric_limits<int64_t>::max()) ||
+        params.fPowAllowMinDifficultyBlocks) {
+        return std::nullopt;
+    }
+
+    const int64_t interval{params.DifficultyAdjustmentInterval()};
+    assert(interval > 0);
+    const int period_start{
+        active_tip->nHeight - static_cast<int>(active_tip->nHeight % interval)};
+    const int64_t first_height{static_cast<int64_t>(first_parent->nHeight) + 1};
+    const int64_t last_height{first_height + static_cast<int64_t>(header_count) - 1};
+    if (first_height <= period_start ||
+        last_height >= static_cast<int64_t>(period_start) + interval ||
+        first_parent->nHeight < period_start ||
+        first_parent->GetAncestor(period_start) != active_tip->GetAncestor(period_start)) {
+        return std::nullopt;
+    }
+
+    return WorkRequirements{
+        .nBits = active_tip->nBits,
+        .nMajorWorkCtxSize = std::max<uint16_t>(
+            active_tip->nMajorWorkCtxSize, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT),
+        .nMinorWorkRounds = BNG_MINOR_WORK_ROUNDS_FIXED,
+    };
+}
+
 bool CheckHeaderProofOfWork(const CBlockHeader& header, const WorkRequirements& expected,
-                            const uint256& work_hash, const Consensus::Params& params)
+                            const Consensus::Params& params)
 {
     if (header.nBits != expected.nBits ||
         header.nMajorWorkCtxSize != expected.nMajorWorkCtxSize ||
@@ -262,8 +293,16 @@ bool CheckHeaderProofOfWork(const CBlockHeader& header, const WorkRequirements& 
         return false;
     }
 
+    return DeriveTarget(expected.nBits, params.powLimit).has_value();
+}
+
+bool CheckHeaderProofOfWork(const CBlockHeader& header, const WorkRequirements& expected,
+                            const uint256& work_hash, const Consensus::Params& params)
+{
+    if (!CheckHeaderProofOfWork(header, expected, params)) return false;
+
     // expected.nBits, never header.nBits: the header's claim is only usable
-    // because the equality above just proved it equals the trusted value.
+    // because the header-only check above proved it equals the trusted value.
     return CheckProofOfWork(work_hash, expected.nBits, params);
 }
 

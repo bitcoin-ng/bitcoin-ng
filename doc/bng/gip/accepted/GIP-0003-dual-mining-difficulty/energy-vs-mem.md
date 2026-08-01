@@ -104,21 +104,21 @@ not to drift — which is the intent, not a shortcoming. Block timing is the sig
 The freezing described above is stronger than "one dial per week", and the stronger form
 matters for validation, so it is worth stating plainly:
 
-**Neither dial moves anywhere except at a retarget boundary.** Away from a boundary,
+**Neither dial normally moves between retarget boundaries.** Away from a boundary,
 `GetNextWorkRequired` returns the parent's `nBits` and `GetNextCtamMajor` returns the parent's
-`nMajorWorkCtxSize`, unchanged. `nMinorWorkRounds` is a consensus constant and never moves at
-all. So the complete work requirement for a block — all three fields — is a function of **which
-retarget period its height falls in**, and nothing else.
+`nMajorWorkCtxSize`, unchanged; the exception is per-block `nBits` on min-difficulty networks
+during an ENERGY week. `nMinorWorkRounds` is a consensus constant and never moves.
 
-In particular it does not depend on *which branch* the block is on. Two competing siblings at
-the same height in the same period are held to an identical requirement.
+The resulting invariant is branch-period constancy. A boundary computes its tuple from
+branch-local history, including its retarget window and parent median-time-past. Descendants
+sharing that boundary state then carry the tuple unchanged until the next boundary. Forks in
+the same numbered period may differ if they crossed it through different boundary blocks.
 
-That is what makes the requirement knowable without the block's own parent: any block in the
-period will do, including the current chain tip. See
-[`unified-pow-check.md` §6.1](unified-pow-check.md) for what that unlocks on the header-relay
-path, and for the four cases where it does not hold — retarget boundaries, forks reaching back
-into an earlier period, min-difficulty networks during energy weeks, and siblings straddling a
-week boundary with different median-time-past.
+That narrower property still lets the current chain tip supply the tuple for a connecting
+header batch once the node proves that the whole batch is inside the tip's period and that its
+known first parent shares the tip's period-boundary ancestor. See
+[`unified-pow-check.md` §6.1](unified-pow-check.md) for the exact eligibility test and safe
+cannot-prefilter cases.
 
 ## Status
 

@@ -9,6 +9,7 @@
 
 #include <consensus/params.h>
 
+#include <cstddef>
 #include <cstdint>
 
 class CBlockHeader;
@@ -46,10 +47,10 @@ uint16_t GetNextCtamMajor(const CBlockIndex* pindexPrev, const Consensus::Params
  *
  * GIP-0003 gives a block two difficulty dimensions plus a fixed round count, and
  * all three are peer-supplied claims when they arrive in a header. This tuple is
- * the *trusted* counterpart: it is fixed for a retarget period, established once
- * from chain state, and then compared against every header claiming to belong to
- * that period. Proof checking consumes it; it never rediscovers it from the
- * header being checked.
+ * the *trusted* counterpart. Once established at a retarget boundary it is
+ * fixed for descendants sharing that boundary state, subject to the network's
+ * min-difficulty exception. Proof checking consumes it; it never rediscovers it
+ * from the header being checked.
  */
 struct WorkRequirements {
     uint32_t nBits;
@@ -60,9 +61,31 @@ struct WorkRequirements {
 /** Derive the trusted work requirement for the block following `pindexPrev`. */
 WorkRequirements GetNextWorkRequirements(const CBlockIndex* pindexPrev, const CBlockHeader* pblock, const Consensus::Params&);
 
+/**
+ * Return the active tip's trusted requirement when every header in a connecting
+ * batch is provably inside that same retarget period.
+ *
+ * The boundary block, a different period boundary ancestor, and networks with
+ * per-block minimum difficulty return nullopt so callers do not turn uncertainty
+ * into peer punishment.
+ */
+std::optional<WorkRequirements> GetBranchPeriodWorkRequirementsForHeaderBatch(
+    const CBlockIndex* first_parent, const CBlockIndex* active_tip,
+    size_t header_count, const Consensus::Params&);
+
 /** Check whether a block hash satisfies the proof-of-work requirement specified by nBits */
 bool CheckProofOfWork(uint256 hash, unsigned int nBits, const Consensus::Params&);
 bool CheckProofOfWorkImpl(uint256 hash, unsigned int nBits, const Consensus::Params&);
+
+/**
+ * Header-only half of the complete proof check.
+ *
+ * Bind every peer-supplied work field to a trusted period requirement and
+ * reject an unusable energy target. This is pure and deliberately does not
+ * claim to have checked a CTA-SHA256 digest.
+ */
+bool CheckHeaderProofOfWork(const CBlockHeader& header, const WorkRequirements& expected,
+                            const Consensus::Params&);
 
 /**
  * The complete header proof check: bind every work field to the trusted period

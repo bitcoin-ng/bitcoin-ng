@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-present The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -52,6 +53,7 @@
 class Chainstate;
 class CTxMemPool;
 class ChainstateManager;
+struct WorkRequirements;
 struct ChainTxData;
 class DisconnectedBlockTransactions;
 struct PrecomputedTransactionData;
@@ -410,11 +412,14 @@ BlockValidationState TestBlockValidity(
     bool check_pow,
     bool check_merkle_root) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
-/** Check that each header claims a well-formed nBits target.
- * Stateful BNG CTAM proof validation requires the parent index and is performed
- * later by ContextualCheckBlockHeader.
+/**
+ * Prefilter a batch against a trusted, branch-period-constant work requirement.
+ * CTA-SHA256 digest validation is performed later by
+ * ContextualCheckBlockHeader.
  */
-bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams);
+bool HasValidProofOfWork(const std::vector<CBlockHeader>& headers,
+                         const WorkRequirements& expected,
+                         const Consensus::Params& consensusParams);
 
 /** Check if a block has been mutated (with respect to its merkle root and witness commitments). */
 bool IsBlockMutated(const CBlock& block, bool check_witness_root);

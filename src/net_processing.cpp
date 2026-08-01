@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-present The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -42,6 +43,7 @@
 #include <policy/fees.h>
 #include <policy/packages.h>
 #include <policy/policy.h>
+#include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <protocol.h>
@@ -643,8 +645,10 @@ private:
                                bool via_compact_block)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, !m_headers_presync_mutex, g_msgproc_mutex);
     /** Various helpers for headers processing, invoked by ProcessHeadersMessage() */
-    /** Return true if headers are continuous and have valid proof-of-work (DoS points assigned on failure) */
-    bool CheckHeadersPoW(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams, Peer& peer);
+    /** Return true if headers pass the available work prefilter (DoS points assigned on failure). */
+    bool CheckHeadersPoW(const std::vector<CBlockHeader>& headers,
+                         const WorkRequirements* expected,
+                         const Consensus::Params& consensusParams, Peer& peer);
     /** Calculate an anti-DoS work threshold for headers chains */
     arith_uint256 GetAntiDoSWorkThreshold();
     /** Deal with state tracking and headers sync for peers that send
@@ -2479,17 +2483,22 @@ void PeerManagerImpl::SendBlockTransactions(CNode& pfrom, Peer& peer, const CBlo
     MakeAndPushMessage(pfrom, NetMsgType::BLOCKTXN, resp);
 }
 
-bool PeerManagerImpl::CheckHeadersPoW(const std::vector<CBlockHeader>& headers, const Consensus::Params& consensusParams, Peer& peer)
+bool PeerManagerImpl::CheckHeadersPoW(const std::vector<CBlockHeader>& headers,
+                                      const WorkRequirements* expected,
+                                      const Consensus::Params& consensusParams, Peer& peer)
 {
-    // Do these headers have proof-of-work matching what's claimed?
-    if (!HasValidProofOfWork(headers, consensusParams)) {
+    // In the common case the active tip supplies the exact period requirement,
+    // even for a side branch. Bind all three header claims before the batch can
+    // enter headerssync's claimed-chainwork accounting. Boundary, old-period,
+    // and min-difficulty batches cannot safely use that snapshot; retain only
+    // compact-target sanity there and let contextual validation decide.
+    const bool valid{expected != nullptr
+        ? HasValidProofOfWork(headers, *expected, consensusParams)
+        : std::all_of(headers.cbegin(), headers.cend(), [&](const CBlockHeader& header) {
+              return DeriveTarget(header.nBits, consensusParams.powLimit).has_value();
+          })};
+    if (!valid) {
         Misbehaving(peer, "header with invalid proof of work");
-        return false;
-    }
-
-    // Are these headers connected to each other?
-    if (!CheckHeadersAreContinuous(headers)) {
-        Misbehaving(peer, "non-continuous headers sequence");
         return false;
     }
     return true;
@@ -2843,11 +2852,35 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         return;
     }
 
-    // Before we do any processing, make sure these pass basic sanity checks.
-    // We'll rely on headers having valid proof-of-work further down, as an
-    // anti-DoS criteria (note: this check is required before passing any
-    // headers into HeadersSyncState).
-    if (!CheckHeadersPoW(headers, m_chainparams.GetConsensus(), peer)) {
+    // Establish the batch shape before deriving heights from its first parent.
+    if (!CheckHeadersAreContinuous(headers)) {
+        Misbehaving(peer, "non-continuous headers sequence");
+        return;
+    }
+
+    const Consensus::Params& consensus{m_chainparams.GetConsensus()};
+    const CBlockIndex* chain_start_header{nullptr};
+    std::optional<WorkRequirements> period_work;
+    {
+        LOCK(::cs_main);
+        chain_start_header = m_chainman.m_blockman.LookupBlockIndex(headers.front().hashPrevBlock);
+        const CBlockIndex* active_tip{m_chainman.ActiveChain().Tip()};
+
+        // §6.1 of unified-pow-check.md: after a retarget boundary the full
+        // requirement is constant for descendants sharing that boundary state.
+        // The helper returns cannot-prefilter for every enumerated exception.
+        period_work = GetBranchPeriodWorkRequirementsForHeaderBatch(
+            chain_start_header, active_tip, headers.size(), consensus);
+    }
+
+    // This prefilter runs before HeadersSyncState consumes claimed chainwork.
+    // It calls the header-only CheckHeaderProofOfWork overload when the exact
+    // period requirement is available. Stateful CTA-SHA256 replay still occurs
+    // later in ContextualCheckBlockHeader, where its digest is passed to the
+    // complete overload. Thus CTA-SHA256 runs only after the cheap tuple gate;
+    // this stage rejects invented difficulty claims but does not itself claim
+    // that work has been proved.
+    if (!CheckHeadersPoW(headers, period_work ? &*period_work : nullptr, consensus, peer)) {
         // Misbehaving() calls are handled within CheckHeadersPoW(), so we can
         // just return. (Note that even if a header is announced via compact
         // block, the header itself should be valid, so this type of error can
@@ -2888,8 +2921,11 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
         have_headers_sync = !!peer.m_headers_sync;
     }
 
-    // Do these headers connect to something in our block index?
-    const CBlockIndex *chain_start_header{WITH_LOCK(::cs_main, return m_chainman.m_blockman.LookupBlockIndex(headers[0].hashPrevBlock))};
+    // HeadersSyncState may have replaced the received batch with its REDOWNLOAD
+    // batch. Resolve that batch's parent afresh; the earlier lookup deliberately
+    // described only the wire batch passed through the tuple prefilter.
+    chain_start_header = WITH_LOCK(::cs_main,
+        return m_chainman.m_blockman.LookupBlockIndex(headers.front().hashPrevBlock));
     bool headers_connect_blockindex{chain_start_header != nullptr};
 
     if (!headers_connect_blockindex) {
