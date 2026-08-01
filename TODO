@@ -1,5 +1,8 @@
 GIP-0003 dual-mining difficulty reorg follow-up tasks:
     
+    ☐ fix GetBlockProof to include the memory factor in chainwork, so that chainwork measures *attempts × cost per attempt* rather than attempts alone. 
+        see `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/getblockproof-memory-factor.md` for the current state of the discussion.
+
     ☐ restart from first principles and defined the consensus rules for dual-mining difficulty, and ensure that the codebase implements them correctly. See `doc/bng/consensus-rules.md` for the current state of the rules.
 
     ☐ review locking and concurrency in the codebase, especially around `cs_main` and CTAM trunk access, to ensure that the new dual-mining difficulty rules do not introduce regressions or deadlocks.

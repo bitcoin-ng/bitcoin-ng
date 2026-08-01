@@ -1,8 +1,21 @@
 # Fast-forward vs. rewind of the CTAM overlay
 
-Status: **problem statement and speculation.** Nothing here is decided or implemented.
+Status: **specification.** §1–§6 establish the analysis; §7 onward specify what BNG changes.
 
-Three questions, then the open problems they expose:
+## What this document commits BNG to
+
+| # | Change | Status | Section |
+|---|---|---|---|
+| C1 | `GetBlockProof` prices **both** dials: energy × memory, normalised to the memory floor | **specified, ready to implement** | §7 |
+| C2 | `BNG_MAJOR_WORK_CTX_SIZE_MAX = 63` becomes a **consensus** maximum, not a daemon detail | **specified** — forced by C1 | §7.4 |
+| C3 | Split `GetBlockProof` (consensus, both dials) from `GetBlockEnergyProof` (energy only, time estimates) | **specified** | §7.6 |
+| C4 | A fast-forward (FF) CTAM instance, managed, disposable, with no commit path | **designed, not specified** | §5 |
+| C5 | A work gate for PRESYNC | **open** — blocked on measurement | §6, OP1 |
+
+C1–C3 are a consensus change and land together. C4–C5 are the larger programme this document exists
+to scope.
+
+The analysis behind them answers three questions:
 
 1. Does Bitcoin Core actually validate that the winning chain took the *hardest* path, or only that
    it is the longest? (§1)
@@ -85,7 +98,11 @@ The magnitude is bounded — one exponent step is 2×, the dead zone means most 
 and reaching a `−1` requires the branch's retarget window to actually show slow blocks. It is not
 a break. But it is a real asymmetry between *what chain selection measures* and *what the chain
 cost to produce*, and it is the one place where BNG's two-dial model is strictly weaker than
-Bitcoin's one-dial model at the consensus layer. See §6, OP6.
+Bitcoin's one-dial model at the consensus layer.
+
+**This is C1, and §7 specifies the fix**: `GetBlockProof` gains the memory factor, so chainwork
+measures *attempts × cost per attempt* rather than attempts alone. The rest of this section
+describes the state of the code before that change.
 
 ---
 
@@ -330,11 +347,14 @@ the verification-generation mutex, and never takes the trunk mutex
 invariant to preserve is that no consensus path blocks on an FF instance's progress — an FF
 instance must be pollable and abandonable, never a barrier.
 
-**OP6 — Chainwork does not price the memory dial (§1.3).** Two branches with equal chainwork can
-have unequal real cost when they crossed a retarget boundary differently. Bounded at 2× per step
-and gated by the dead zone, so not urgent — but it is the one consensus-layer asymmetry the
-two-dial model introduces, and it interacts with FF: an FF instance verifying a competing branch
-must use *that branch's* dials, which is exactly the state it does not have until it replays.
+**OP6 — Chainwork does not price the memory dial (§1.3). → RESOLVED, specified as C1 in §7.**
+`GetBlockProof` becomes `attempts << (nMajorWorkCtxSize − 27)`, so a memory step is worth the 2× it
+actually costs. Two consequences survive as work rather than as questions: it forces a consensus
+maximum for the dial (C2, §7.4), and it requires splitting the energy-only proof back out for time
+estimation (C3, §7.6). The FF interaction remains: an FF instance verifying a competing branch must
+use *that branch's* dials, which is exactly the state it does not have until it replays — and with
+C1 those dials now also determine the branch's chainwork, so an unreplayed branch's *claimed* work
+is one more thing that cannot be trusted before verification.
 
 **OP7 — What is the right answer for a chain we cannot evaluate?** Today an unreachable CTAM state
 yields `BRANCH_STATE_MISMATCH` — *cannot tell* — and `Misbehaving()` is correctly withheld. If FF
@@ -347,3 +367,154 @@ mining path, including every resize transition applied in chain order
 (`feature_dual_pow.py` phase E already tests this on the trunk). Any divergence turns a valid chain
 into an apparently invalid one. This is testable and should be tested before FF is relied on for
 anything.
+
+---
+
+## 7. C1 — `GetBlockProof` prices both dials
+
+This closes OP6. It is a **consensus change** to chain selection and lands with C2 and C3.
+
+### 7.1 The formula
+
+Total mining cost is *attempts × cost-per-attempt* ([energy-vs-mem.md](energy-vs-mem.md)).
+Bitcoin's `GetBlockProof` computes the first factor and implicitly fixes the second at 1. BNG has a
+second factor and must state it:
+
+```c++
+//! Consensus floor for the memory dial, and the chainwork normalisation base.
+static constexpr uint16_t BNG_MAJOR_WORK_CTX_SIZE_DEFAULT = 27;   // existing
+//! Consensus maximum for the memory dial (C2, §7.4). Bounds the shift below.
+static constexpr uint16_t BNG_MAJOR_WORK_CTX_SIZE_MAX = 63;       // new
+
+arith_uint256 GetBlockProof(const CBlockIndex& block)
+{
+    arith_uint256 bnTarget;
+    bool fNegative, fOverflow;
+    bnTarget.SetCompact(block.nBits, &fNegative, &fOverflow);
+    if (fNegative || fOverflow || bnTarget == 0) return 0;
+
+    // Energy: expected hash attempts. Bitcoin Core's expression, unchanged.
+    const arith_uint256 attempts{(~bnTarget / (bnTarget + 1)) + 1};
+
+    // Memory: cost per attempt, expressed relative to the floor so a
+    // floor-context block scores exactly what Core would score it.
+    const uint16_t ctx{std::max(block.nMajorWorkCtxSize, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
+    if (ctx > BNG_MAJOR_WORK_CTX_SIZE_MAX) return 0;   // rejected upstream; defensive
+    const unsigned shift{static_cast<unsigned>(ctx - BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
+
+    // Deterministic saturation. Unreachable in practice — it needs
+    // attempts >= 2^220, i.e. a target <= 2^36 — but consensus code must not
+    // rest on unreachability.
+    if (shift != 0 && (attempts >> (256 - shift)) != 0) return ~arith_uint256(0);
+
+    return attempts << shift;
+}
+```
+
+One line of substance: `attempts << (ctx - 27)`. A `+1` memory step doubles the block's contribution
+to chainwork, matching the doubling of per-attempt memory cost.
+
+### 7.2 Why the multiplier is relative to the floor
+
+At `ctx == 27` the shift is 0 and the function returns exactly what Core returns. That matters
+practically: the memory dial is pinned at the floor today, so **every existing chainwork number,
+`nMinimumChainWork` constant and test expectation stays numerically identical** until the dial
+actually moves.
+
+The absolute form `attempts × 2^ctx` would multiply all chainwork by 2²⁷ ≈ 1.34×10⁸. Since a
+uniform scaling changes no comparison, that buys nothing and invalidates every hardcoded constant.
+
+### 7.3 Why normalisation must be by a constant, never by the chain
+
+Normalising by the minimum or mean `nMajorWorkCtxSize` *across the chain* was considered as an
+overflow remedy and must be rejected — not as a matter of taste, but because it breaks the three
+properties chainwork has to have:
+
+1. **Incremental.** `nChainWork = pprev->nChainWork + GetBlockProof(this)`, computed once when the
+   index entry is created and never revised (`src/chain.h:165`).
+2. **Monotonic.** Extending a chain never lowers its work.
+3. **Prefix-stable across branches.** Two branches sharing a prefix must assign that prefix the
+   same work, so comparing them reduces to comparing the divergent suffixes.
+
+A chain-wide minimum is a global property of the chain, so:
+
+- a new block with a lower `ctx` changes the divisor and **retroactively rewrites the contribution
+  of every earlier block** — breaking (1) and (2), and forcing a full recomputation per block;
+- two branches normalise by different minima, so their **shared prefix contributes differently to
+  each** — breaking (3), after which comparing two chains is no longer comparing their forks;
+- it is directly manipulable: including one very-low-`ctx` block lowers a branch's own divisor and
+  inflates its normalised total.
+
+The floor is a constant known at compile time. That is the only kind of divisor that is safe here.
+
+### 7.4 Overflow does not bind, but it forces C2
+
+The overflow concern that motivated normalisation does not survive arithmetic:
+
+| quantity | value |
+|---|---|
+| Bitcoin cumulative chainwork after ~16 years | order of 2⁹⁵ |
+| maximum shift (63 − 27) | 36 bits |
+| scaled worst case | 2⁹⁵ × 2³⁶ = **2¹³¹** |
+| headroom in `arith_uint256` | ~2¹²⁵ |
+
+Overflowing the accumulated sum would need a chain with ~2²²⁰ of pre-scaling work, roughly 2¹²⁵×
+Bitcoin's. So the simple multiplier is affordable and no normalisation is needed.
+
+**But the bound only exists if the maximum is consensus.** Today
+[ChangeLog.md](ChangeLog.md) §10 records "no consensus maximum for `nMajorWorkCtxSize` — only the
+daemon's physical ceiling of 63 is encoded. Open question." A shift width bounded by an
+implementation detail of one daemon build is not a bound at all. **C1 therefore forces C2**: 63
+becomes a consensus maximum, enforced in `ContextualCheckBlockHeader` beside the existing
+`bad-ctam-major` check. Closing that open item is a prerequisite, not a side effect.
+
+### 7.5 The trade being accepted, stated plainly
+
+Under the multiplier, a branch that takes a `+1` memory step **doubles its chainwork accrual rate
+without hashing any more than before**. A miner already holding ample RAM therefore gains twice
+from a high memory dial: it evicts competitors who cannot hold the context (the model puts a `+2`
+step at ~5.6× rather than 4× for exactly that reason, [model/README.md](model/README.md)) *and*
+now credits them double weight in chain selection. That strengthens a centralisation pressure the
+current design sidesteps by pricing memory at zero.
+
+The argument for accepting it anyway: chain selection's one job is to track cost, and without the
+multiplier a branch that legitimately ran at lower memory can outcompete one that cost strictly
+more to produce. A selection rule that ignores half the cost function is the worse failure, and
+the eviction pressure exists with or without the multiplier — the multiplier only makes the
+accounting honest about it.
+
+Recorded as a **knowingly accepted trade**, not an oversight. If it later proves too strong, the
+lever is the exponent step cap (`{-1, 0, +1}`, [plan.md](plan.md) §5.3), not the chainwork formula.
+
+### 7.6 C3 — split off the energy-only proof
+
+`GetBlockProofEquivalentTime` (`src/chain.cpp:141`) divides a chainwork difference by
+`GetBlockProof(tip)` to estimate *elapsed time*, and feeds the `fScriptChecks` decision at
+`src/validation.cpp:2498`. Time is proportional to attempts ÷ hashrate — memory is not in it. Once
+`GetBlockProof` carries the memory factor, the scaling no longer cancels whenever `ctx` varies
+across the range, and the estimate skews by the ratio of the dials.
+
+So:
+
+- `GetBlockProof(block)` — both dials. Consensus. Feeds `nChainWork` and chain selection.
+- `GetBlockEnergyProof(block)` — energy only, Core's exact expression. Feeds
+  `GetBlockProofEquivalentTime` and anything else estimating *time* rather than *cost*.
+
+Auditing every current caller of `GetBlockProof` and assigning it to one or the other is part of
+C3, not a follow-up.
+
+### 7.7 Implementation checklist
+
+- `src/chain.cpp`, `src/chain.h` — the new `GetBlockProof`, plus `GetBlockEnergyProof`.
+- `src/primitives/block.h` — `BNG_MAJOR_WORK_CTX_SIZE_MAX = 63`.
+- `src/validation.cpp` — enforce the consensus maximum next to `bad-ctam-major`.
+- `src/chain.cpp:141` and `src/validation.cpp:2498` — switch to `GetBlockEnergyProof`.
+- Audit all remaining `GetBlockProof` callers (`src/validation.cpp:2080` best-invalid comparison,
+  RPC chainwork reporting) for which of the two they mean.
+- `nMinimumChainWork` and `defaultAssumeValid` per network — unchanged while the dial sits at the
+  floor (§7.2), recomputed once it moves.
+- Tests: `pow_tests.cpp` gains chainwork cases at `ctx = 27, 28, 29` asserting exact doubling; a
+  case asserting `ctx = 27` matches Core's value bit for bit; a case at the consensus maximum; and
+  a rejection case above it. `feature_dual_pow.py` phase C should assert that a memory step changes
+  chainwork accrual, since that is now observable.
+- No migration: BNG is pre-launch, and `-reindex` recomputes chainwork from headers anyway.
