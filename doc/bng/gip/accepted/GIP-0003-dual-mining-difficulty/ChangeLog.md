@@ -137,8 +137,24 @@ parent's height/hash/context size, the parent index and the active tip.
 
 - `CheckBlockHeader` no longer runs a stateless `CheckProofOfWork` — BNG PoW is state-sensitive
   and can only be checked once the parent index is known.
-- `BlockTreeDB::LoadBlockIndexGuts` no longer rechecks PoW on reload; those headers were fully
-  validated before being written (`src/node/blockstorage.cpp`).
+- `BlockTreeDB::LoadBlockIndexGuts` no longer rechecks PoW on reload (`src/node/blockstorage.cpp`).
+  The old check was `CheckProofOfWork(hash, nBits, …)` — energy dial only, and stateless, which BNG
+  cannot do. **Removing it outright was wrong and is being replaced, not restored:** a startup
+  recheck over the last *N* blocks (Core's `DEFAULT_CHECKBLOCKS = 6`) using the *full* BNG work
+  check — the trusted `WorkRequirements` triple from `GetNextWorkRequirements`, bound by
+  `CheckHeaderProofOfWork`, then the CTA-SHA256 digest via `CtamMiningBackend::VerifyHeader`. That
+  covers `nMajorWorkCtxSize` and `nMinorWorkRounds`, which the deleted check never did.
+
+  `VerifyHeader` already supplies the hard parts: it rewinds a ctam branch (ctam overlay) to a historical parent,
+  handles a parent below the trunk (`parent_is_trunk_ancestor`), enforces the runway bound itself,
+  reuses one retained lineage across an ordered run, and — critically — reports
+  `BRANCH_STATE_MISMATCH` as *cannot tell* rather than invalid, which a startup check must not
+  treat as a corrupt index. So the work is wiring, not new validation logic.
+
+  It cannot live inside the leveldb iteration — there is no tip and no CTAM backend at that point —
+  so it runs after `LoadBlockIndex`, next to the one-time reconcile in `AppInitMain` (§4.4). Depth
+  is bounded by `rewind_usable_depth`, which is what the 288-entry journal is for. Tracked in
+  `TODO`.
 - `GenerateLegacySha256dBlock` is gone from `src/rpc/mining.cpp`; there is no non-CTAM mining path
   left. `CtamMiningBackend::Enabled()` and `-ctammining` were removed with it — CTAM is mandatory
   ([harden-ctam-mining.md](harden-ctam-mining.md)).

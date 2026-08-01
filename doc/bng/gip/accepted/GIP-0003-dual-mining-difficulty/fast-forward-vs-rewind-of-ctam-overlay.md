@@ -9,11 +9,16 @@ Status: **specification.** §1–§6 establish the analysis; §7 onward specify 
 | C1 | `GetBlockProof` prices **both** dials: energy × memory, normalised to the memory floor | **specified, ready to implement** | §7 |
 | C2 | `BNG_MAJOR_WORK_CTX_SIZE_MAX = 63` becomes a **consensus** maximum, not a daemon detail | **specified** — forced by C1 | §7.4 |
 | C3 | Split `GetBlockProof` (consensus, both dials) from `GetBlockEnergyProof` (energy only, time estimates) | **specified** | §7.6 |
-| C4 | A fast-forward (FF) CTAM instance, managed, disposable, with no commit path | **designed, not specified** | §5 |
-| C5 | A work gate for PRESYNC | **open** — blocked on measurement | §6, OP1 |
+| C4 | A fast-forward (FF) CTAM instance, managed, disposable, with no commit path, **with** admission control | **conditional on C5** — see §8.6 | §5, §8 |
+| C5 | A work gate for PRESYNC | **open** — gated on one measurement (§2.5) | §6, OP1 |
 
-C1–C3 are a consensus change and land together. C4–C5 are the larger programme this document exists
-to scope.
+C1–C3 are a consensus change and land together; they are ready now.
+
+C4 and C5 are **one decision, not two**. §8 shows that every other use anyone might imagine for an
+FF instance is already served by existing machinery (the retained verification lineage forward-
+replays from genesis today, §8.2) or occurs only under majority hashpower. PRESYNC verification is
+the sole genuine consumer. So the sequence is: take the §2.5 measurement → decide C5 → C4 follows
+or is dropped. Nothing in C4 should be built before that number exists.
 
 The analysis behind them answers three questions:
 
@@ -259,8 +264,9 @@ Rewinding backwards is not always enough, and the cases are not exotic:
   even if the block index knows the headers.
 - **PRESYNC verification (§2.4).** By construction the parents are not in the index, so there is no
   state to rewind from — only a chain to replay forward.
-- **Full validation from genesis.** `-reindex`, a corrupted CTAM state directory, or a deliberate
-  audit.
+- ~~**Full validation from genesis.**~~ `-reindex`, a corrupted CTAM state directory, or a
+  deliberate audit. **Struck** — §8.7 shows this case is better served by save/reset/replay on the
+  one daemon, since the node is not required to keep operating while it runs.
 
 In all of these the operation is not "go back" but "build forward from a known-good origin."
 
@@ -316,6 +322,10 @@ is deliberately ignored in this document so the orchestration shape can be discu
 ---
 
 ## 6. Open problems
+
+Read with §8, which narrows these considerably: **OP2–OP5 are all conditional on OP1** and dissolve
+if PRESYNC verification is not pursued. OP6 is resolved by §7. Only OP1, OP7 and OP8 stand on their
+own.
 
 **OP1 — PRESYNC has no work gate (§2.4).** The biggest hole. Options, none costed:
 *(a)* verify the presync chain with an FF instance, contiguously, one CXOR run per header — the
@@ -518,3 +528,168 @@ C3, not a follow-up.
   a rejection case above it. `feature_dual_pow.py` phase C should assert that a memory step changes
   chainwork accrual, since that is now observable.
 - No migration: BNG is pre-launch, and `-reindex` recomputes chainwork from headers anyway.
+
+---
+
+## 8. When does full-chain verification actually arise?
+
+Before answering OP2–OP5, the prior question: **does the trigger exist at all?** It is much narrower
+than §4 and §5 imply, and answering it collapses four of the five open problems into one.
+
+### 8.1 The mechanical constraint: branches go forward, only the journal goes back
+
+A branch is a sparse overlay whose reads fall back to the trunk (`BranchState::get_bit` →
+`trunk.states`, `ctam/src/state/branch.rs:69-76`). A branch therefore expresses *"trunk state plus
+these diffs"*. It can extend **forward** from the trunk's checkpoint arbitrarily far. It cannot
+express a state that existed **before** the trunk, because the fallback reads would return the
+trunk's present bits, not the historical ones.
+
+That is the one-sentence answer to "why can't I just branch to height 1000": branching is forward
+motion from wherever the trunk stands. Going backwards is a structurally different operation —
+the rewind journal, which stores what each commit overwrote.
+
+### 8.2 Forward replay is already implemented, and already used
+
+§4's route D is not as absent as it looked. `VerifyHeaderOnce`
+(`src/node/ctam_miner.cpp:423`) already does incremental fast-forward:
+
+- **Retained lineage.** `g_verification_branches`, keyed by `(endpoint, parent block hash)`, hands
+  header *N+1* the branch left behind by header *N* and clones from it. An ordered header run
+  extends **one** lineage — amortised one CXOR run per header, not a replay per header.
+- **Genesis is reachable.** `parent_is_zero_state` maps height 0 to CTAM's zero state with a
+  checkpoint-less `CreateBranch()`. Verification forward from genesis works today.
+- **Lineage replay.** `replay_known_lineage(base, target)` walks `pprev` back to a chosen base and
+  replays forward onto a disposable branch, so a side-chain parent is reachable as long as a base
+  is.
+
+So BNG already fast-forwards. What is missing is only the case where **no reachable base exists.**
+
+### 8.3 The trigger, stated exactly
+
+> A fast-forward *instance* is required precisely when the needed state is **neither
+> forward-reachable from the trunk nor inside the rewind journal** — i.e. when the fork's common
+> ancestor with the trunk is deeper than `rewind_usable_depth`.
+
+Every other case is served by machinery that exists.
+
+| Situation | Trunk sits at | Reachable how | Needs an FF instance? |
+|---|---|---|---|
+| IBD from genesis | zero state | forward | **No** — the retained lineage *is* the fast-forward |
+| Steady state, new tip child | the tip | forward | No |
+| Shallow reorg (≤ 288) | old tip | journal rewind | No |
+| Trunk lagging the index (restart, crash, offline) | behind | forward | No — an expensive forward replay, not a new mechanism |
+| `-reindex` | reset | forward | No |
+| Deep reorg (> 288) | old tip | **neither** | Yes — but see §8.5 |
+| **PRESYNC of an unaccepted chain** | the tip | **often neither** | **Yes** |
+
+### 8.4 What Bitcoin Core does, which is the answer to "why and when check the whole chain"
+
+**Core essentially never re-validates deep history.** Validity is recorded once, per block, in
+`CBlockIndex::nStatus` (`BLOCK_VALID_MASK`, `src/chain.h:111-119`); `IsValid(nUpTo)` reads the
+cached flag rather than re-deriving anything. At startup Core re-checks **six blocks**
+(`DEFAULT_CHECKBLOCKS = 6`, `src/validation.h:75`), not the chain.
+
+BNG removed the PoW recheck from `LoadBlockIndexGuts` entirely
+([ChangeLog.md](ChangeLog.md) §2.5). **That went too far and is being reversed — see §8.8.**
+
+Full-chain validation happens in Core exactly three times, and all three are **forward, once, from
+a known origin**:
+
+1. **IBD** — validate from genesis as headers and blocks arrive.
+2. **`-reindex`** — rebuild the index from block files.
+3. **assumeutxo background validation** — validate the history below a snapshot while operating on
+   the snapshot.
+
+None of them is a look-back. There is no operation in Core shaped like *"recompute the proof of
+work of block 1000 while standing at height 900,000"*, and there should be none in BNG. The
+height-1000 example is not a case the design has to serve — it is a case the design should make
+impossible to need.
+
+### 8.5 The deep-reorg row is not a real requirement
+
+A fork diverging more than 288 blocks back requires its author to have produced more work than the
+honest chain over that whole span. At a 1000-block divergence that is ~1000 blocks of competing
+work; at the height-1000-versus-900,000 example it is 899,000 blocks. That is not a DoS vector to
+engineer around — it is the majority-hashpower scenario, in which the chain has already lost and no
+verification strategy helps.
+
+What the deep-reorg row *does* justify is the bounded-reset work already recorded in
+[add-block-height-into-header.md](add-block-height-into-header.md) §4.6: if it ever happens, the
+recovery should be `O(distance to a snapshot)` rather than `O(chain length)`. That is a
+robustness improvement, not an FF instance.
+
+### 8.6 Conclusion: OP2–OP5 are conditional on OP1
+
+Strip out the cases that existing machinery serves and the cases that only occur under
+majority hashpower, and exactly one genuine consumer of an FF instance remains: **verifying a chain
+we have not accepted, during PRESYNC, which by construction may not descend from our trunk**
+(§2.4). That is precisely the "no reachable base" condition of §8.3.
+
+Therefore:
+
+- **If OP1 is not pursued**, the FF instance is not needed and OP2 (seeding), OP3 (admission),
+  OP4 (adopting FF state) and OP5 (lock discipline) dissolve with it.
+- **If OP1 is pursued**, all four become live simultaneously and must be designed as one bundle.
+
+They should be decided together as a single go/no-go on PRESYNC verification, not picked off
+individually. The gate on that decision is the measurement in §2.5 — whether verifying a
+2000-header run on one retained lineage is affordable — and nothing else should be built until that
+number exists.
+
+**Decision recorded:** if the bundle proceeds, it proceeds **with** an admission policy (OP3), not
+without one. An unbounded FF manager is a cheaper DoS surface than the one it defends against.
+
+### 8.7 Full-chain verification without a second instance
+
+There is a second approach to full-chain verification that needs no FF instance at all: **save the
+state, reset the trunk to zero, replay the whole chain on the one daemon, restore.** Every piece
+already exists in the CTAM 0.5 surface — `AdminSaveState`, `AdminReset`, `AdminLoadState`
+([ChangeLog.md](ChangeLog.md) §6).
+
+It is the better answer for what it covers, because it keeps the one-daemon invariant, needs no
+manager, no admission policy, and no second context allocation. But it carries one constraint that
+fixes its trigger completely.
+
+**The node is blind while it runs.** With the trunk away from the tip, mining cannot produce
+(`EnsureProducerReady` needs the tip's next-child context) and inbound header verification cannot
+resolve. The node is out of consensus service for the entire replay — `O(chain length)`.
+
+That is not a defect; it is the same trade Core makes. **`-reindex` is exactly this operation**:
+stop, rebuild forward from the origin, come back. Core does not re-verify during normal operation
+(§8.4), and neither should BNG.
+
+So the two mechanisms partition cleanly, and neither competes with the other:
+
+| Need | Mechanism | Node keeps operating? |
+|---|---|---|
+| Full-chain audit, or recovery from suspected corruption | save → reset → replay → restore, on the one daemon | **No** |
+| Verify a chain we have not accepted, while running | FF instance (§5) | Yes |
+
+This removes the "full validation from genesis" bullet from §5.1 — that case belongs here, not to
+FF — and shrinks the FF programme to PRESYNC alone.
+
+**What full-chain verification actually proves, which decides when to run it.** The trunk is a
+derived cache, never authoritative
+([persistence-n-reconciliation.md](persistence-n-reconciliation.md), Contract #1). Replaying it
+from the headers proves the *cache matches the headers*. It does not re-establish that the headers
+are valid — that was settled when each was accepted, and is recorded per block in `nStatus`
+(§8.4). So this is a **cache-integrity check**, the CTAM analogue of `-checklevel`, not a consensus
+re-validation.
+
+That resolves both open questions in one stroke:
+
+- **When to run it.** On operator demand; after a crash that left persistence known-dirty; on
+  suspicion of corruption. **Not on reorg, not on startup routinely, not on a timer.** A startup
+  flag in the shape of `-reindex` is the right interface.
+- **What to believe if the replay disagrees with the saved state.** The replay, unconditionally.
+  Headers are the authority and the trunk is derived from them, so a disagreement means the trunk
+  was wrong. There is no ambiguity to arbitrate — but the divergence must be logged loudly, because
+  the other explanation is a replay-determinism bug (OP8), and silently adopting either answer
+  would hide it.
+
+**Prerequisite: OP8 must be settled first.** This operation destroys a working trunk before it
+builds the replacement. Offering it while replay determinism is unverified means a determinism bug
+presents as chain corruption, with the evidence already deleted. Sequence: prove bit-identical
+replay, then durably `AdminSaveState` with `fsync=true`, then reset — and run the whole thing
+before `connman->Start()`, like the existing one-time reconcile in `AppInitMain`
+([ChangeLog.md](ChangeLog.md) §4.4).

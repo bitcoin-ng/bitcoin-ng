@@ -1,9 +1,77 @@
 GIP-0003 dual-mining difficulty reorg follow-up tasks:
     
+    ☐ add/implement `nHeight` as a part of the header
+        see `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md`
+
+    ☐ at this point, since the header is changed, we need to update all the cpp unit tests that use new hash digests, and add new unit tests for the new header field.
+
+    ☐ raise the rewind journal to 288 entries. DECIDED, not implemented.
+        `ctam/config.toml:5` still says rewind_history_depth = 16.
+        Ship at the *current* representation: ~80 MiB at depth 288 is a fixed additive constant -
+        flat in chain length and flat in ctx_size, while the trunk is exponential in the dial, so
+        the "5x the trunk" ratio is an artifact of sitting at the floor
+        (add-block-height-into-header.md §4.2.1, §9 Q1). 2048 was considered and rejected (§4.1).
+        The three compaction fixes (u32 keys ~10 MB / frozen sorted Vec ~4.7 MB / delta-encoded
+        ~3 MB) are costed and DEFERRED; none touches consensus, so they can land any time.
+        If fix (1) is ever taken: key by "narrowest integer holding ctx_size bits", never a
+        hardcoded u32, or the memory dial is silently capped at 32.
+        Still open, and measurement-shaped, not argument-shaped:
+            - side-file write time at 288 entries - lands on every commit, the one thing that
+              could still block. If it does, incremental journal persistence comes BEFORE any
+              in-memory compaction.
+            - Q2: granular replay tail = 288 vs keeping MAX_REPLAY_SEGMENT_BLOCKS = 16 for the
+              bulk prefix (§4.4). Settles together with the above.
+            - the ~50% mutation-rate and ~70 B/entry allocator assumptions behind the estimate.
+        BNG must keep reading rewind_usable_depth, never the configured depth
+        (`src/node/ctam_sync.cpp:349` already does).
+
+    ☐ implement full-chain verification as save -> reset -> replay -> restore. DECIDED, not implemented.
+        See fast-forward-vs-rewind-of-ctam-overlay.md §8.7. The "stop the ctam server, save state,
+        reset trunk to zero, re-run" idea was discussed and adopted: it keeps the one-daemon
+        invariant, needs no FF manager, no admission policy, no second context, and every piece
+        already exists in CTAM 0.5 (AdminSaveState / AdminReset / AdminLoadState, ChangeLog.md §6).
+        The node is blind for the whole replay. That is not a defect - it is the -reindex trade.
+        WHEN to run it: it is a *cache-integrity* check (the CTAM analogue of -checklevel), not
+        consensus re-validation - the trunk is derived, per-block validity is already in nStatus.
+        So: on operator demand, after a crash that left persistence known-dirty, on suspicion of
+        corruption. NOT on reorg, NOT routinely at startup, NOT on a timer. Interface in the shape
+        of a -reindex-style startup flag.
+        If the replay disagrees with the saved state, the replay wins unconditionally - but log it
+        loudly, because the other explanation is a replay-determinism bug.
+        PREREQUISITE: OP8 (replay determinism) must be settled first. This destroys a working
+        trunk before building its replacement, so an unverified determinism bug would present as
+        chain corruption with the evidence already deleted. Sequence: prove bit-identical replay,
+        then durable AdminSaveState(fsync=true), then reset - all before connman->Start(), beside
+        the one-time reconcile in AppInitMain (ChangeLog.md §4.4).
+        Unrelated to the FF instance (§5), which §8.6 shrinks to PRESYNC alone.
+
+    ☐ replace (not restore) the PoW recheck deleted from LoadBlockIndexGuts.
+        Deleted in 574d72bfba (2026-07-20), inside GIP-0003, as collateral of the CTAM-mandatory
+        sweep that removed Enabled()/-ctammining. Rewind landed server-side 2026-07-22, two days
+        later, so at the time there was genuinely nothing to check with. ChangeLog.md §2.5 updated.
+        The old check was energy-only and stateless: CheckProofOfWork(hash, nBits, ...).
+        The replacement is the full BNG work check over the last N blocks:
+            - GetNextWorkRequirements()  -> trusted WorkRequirements triple
+            - CheckHeaderProofOfWork()   -> binds nBits + nMajorWorkCtxSize + nMinorWorkRounds
+            - CtamMiningBackend::VerifyHeader() -> CTA-SHA256 digest
+        Use VerifyHeader (-> VerifyHeaderOnce) directly; it already does everything this needs:
+            - rewinds a branch to a historical parent          (ctam_miner.cpp:646 RewindBranch)
+            - handles parent-below-trunk, which IS this case   (:551 parent_is_trunk_ancestor)
+            - already enforces the runway bound                (:644 "outside the live rewind runway")
+            - retained lineage: N blocks in order = one branch extended N times, not N replays
+            - typed outcomes: BRANCH_STATE_MISMATCH is "cannot tell", NOT "index corrupt".
+              Startup must not abort on it - that distinction is the whole point of the taxonomy.
+        So this is wiring, not new validation logic.
+        N defaults to Core's DEFAULT_CHECKBLOCKS = 6, bounded above by rewind_usable_depth.
+        Cannot run inside the leveldb iteration (no tip, no CTAM backend yet) - runs after
+        LoadBlockIndex, beside the one-time reconcile in AppInitMain (ChangeLog.md §4.4).
+        NB decide deliberately: recheck BEFORE or AFTER that reconcile? After = trunk sits at the
+        tip, so all N checks rewind. Before = trunk wherever it persisted, possibly a forward replay.
+
     ☐ fix GetBlockProof to include the memory factor in chainwork, so that chainwork measures *attempts × cost per attempt* rather than attempts alone. 
         see `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/getblockproof-memory-factor.md` for the current state of the discussion.
 
-    ☐ restart from first principles and defined the consensus rules for dual-mining difficulty, and ensure that the codebase implements them correctly. See `doc/bng/consensus-rules.md` for the current state of the rules.
+    ☐ restart from first principles and define the consensus rules for dual-mining difficulty, and ensure that the codebase implements them correctly. See `doc/bng/consensus-rules.md` for the current state of the rules.
 
     ☐ review locking and concurrency in the codebase, especially around `cs_main` and CTAM trunk access, to ensure that the new dual-mining difficulty rules do not introduce regressions or deadlocks.
         see `doc/bng/diagrams/lock-analysis/README.md` and `doc/bng/diagrams/lock-analysis/w4-lock-scope/README.md` for the current state of lock analysis.
