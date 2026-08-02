@@ -1,3 +1,6 @@
+DEPRECATED: This document is retired. It is preserved for historical context only. The current rule is that a block's identity *is* its proof-of-work hash, and there is no separate identity hash.
+
+
 # GIP-0003: A block's identity *is* its proof-of-work hash
 
 **Status: decided.** This document supersedes the earlier "two hashes, keep them

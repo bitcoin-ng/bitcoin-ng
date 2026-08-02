@@ -447,14 +447,6 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
         }
 
         const auto status = client.Status();
-        if (CtamTrunkMatchesBlock(status, expected_parent_height + 1, header.GetHash(),
-                                  difficulty.major_ctam_difficulty_context_size)) {
-            return {
-                .status = CtamVerificationStatus::VALID,
-                .problem_code = {},
-                .detail = {},
-            };
-        }
 
         const auto post_on_observed_generation =
             [&](std::span<const unsigned char> work_bytes,

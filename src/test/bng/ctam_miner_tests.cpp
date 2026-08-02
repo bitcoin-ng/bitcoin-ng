@@ -998,7 +998,7 @@ BOOST_AUTO_TEST_CASE(solve_header_rejects_unavailable_ctam_server_without_fallba
     BOOST_CHECK_EQUAL(max_tries, 100U);
 }
 
-BOOST_AUTO_TEST_CASE(verify_header_short_circuits_when_ctam_status_matches_next_tip)
+BOOST_AUTO_TEST_CASE(verify_header_reuses_proof_for_exact_already_committed_candidate)
 {
     CBlockHeader header = Header();
     MockCtamServer server{{
@@ -1014,6 +1014,27 @@ BOOST_AUTO_TEST_CASE(verify_header_short_circuits_when_ctam_status_matches_next_
     BOOST_CHECK_EQUAL(requests[0].path, "/status");
     BOOST_CHECK(!HasRequestPath(requests, "/crypto/cta_sha256"));
     BOOST_CHECK(!HasBranchCommitRequest(requests));
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
+BOOST_AUTO_TEST_CASE(verify_header_does_not_let_committed_candidate_bypass_trusted_work_tuple)
+{
+    CBlockHeader header = Header();
+    MockCtamServer server{{}};
+    ArgsManager args;
+    ConfigureArgs(args, server);
+
+    const WorkRequirements wrong_expected{
+        .nBits = header.nBits,
+        .nMajorWorkCtxSize = static_cast<uint16_t>(header.nMajorWorkCtxSize + 1),
+        .nMinorWorkRounds = header.nMinorWorkRounds,
+    };
+    const auto result{node::CtamMiningBackend{args}.VerifyHeader(
+        header, wrong_expected, RegtestConsensus(),
+        /*expected_parent_height=*/0, uint256::ONE)};
+
+    BOOST_CHECK(result.status == node::CtamVerificationStatus::INVALID_HEADER);
+    BOOST_CHECK(server.Requests().empty());
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
@@ -1524,6 +1545,28 @@ BOOST_AUTO_TEST_CASE(verify_header_failure_taxonomy)
         BOOST_CHECK_EQUAL(CountRequestPath(server.Requests(), "/status"), 2U);
         BOOST_CHECK(!server.SawUnexpectedRequest());
     }
+}
+
+BOOST_AUTO_TEST_CASE(verify_header_timeout_obeys_millisecond_bound_and_is_not_invalid_pow)
+{
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status", StatusJson(), HTTP_OK, std::chrono::milliseconds{250}},
+    }};
+    ArgsManager args;
+    ConfigureArgs(args, server);
+    args.ForceSetArg("-ctamtimeoutms", "25");
+
+    const auto start{std::chrono::steady_clock::now()};
+    const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args},
+        Header(), /*expected_parent_height=*/0, uint256::ONE)};
+    const auto elapsed{std::chrono::steady_clock::now() - start};
+
+    BOOST_CHECK(result.status == node::CtamVerificationStatus::BACKEND_UNAVAILABLE);
+    BOOST_CHECK(result.status != node::CtamVerificationStatus::INVALID_HEADER);
+    BOOST_CHECK(result.detail.find("timeout reached") != std::string::npos);
+    // A seconds-only libevent timeout would take at least one second here.
+    BOOST_CHECK(elapsed < std::chrono::milliseconds{500});
+    BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
 BOOST_AUTO_TEST_CASE(verify_header_rejects_stale_ctam_trunk_without_hashing)

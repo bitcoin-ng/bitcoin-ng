@@ -14,7 +14,6 @@
 #include <event2/http.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -486,7 +485,15 @@ CtamRestClient::Transport& CtamRestClient::EnsureTransport() const
         auto transport = std::make_unique<Transport>();
         transport->base = obtain_event_base();
         transport->connection = obtain_evhttp_connection_base(transport->base.get(), m_host, m_port);
-        evhttp_connection_set_timeout(transport->connection.get(), std::max(1, static_cast<int>(std::ceil(m_timeout_ms / 1000.0))));
+        // libevent's integer timeout rounds sub-second values up to one full
+        // second. -ctamtimeoutms is the hard bound on a validation round-trip,
+        // including while cs_main is held, so preserve its millisecond
+        // resolution instead of silently widening that lock window.
+        const timeval timeout{
+            .tv_sec = m_timeout_ms / 1000,
+            .tv_usec = (m_timeout_ms % 1000) * 1000,
+        };
+        evhttp_connection_set_timeout_tv(transport->connection.get(), &timeout);
         m_transport = std::move(transport);
         LogDebug(BCLog::CTAM, "CTAM REST transport session created for %s:%u\n", m_host, m_port);
     }
