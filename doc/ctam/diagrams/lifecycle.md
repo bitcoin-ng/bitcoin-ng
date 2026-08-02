@@ -117,7 +117,10 @@ ancestor and then replay the competing headers forward on `R` with `keep_branch:
 first, chaining each call's `branch_key` into the next `clone_from`. Still nothing committed —
 BNG has not chosen yet.
 
-**Today:** not implemented. The daemon primitives are complete in CTAM 0.5.0; no BNG caller uses them.
+**Today:** implemented. `CtamMiningBackend::VerifyHeaderOnce()`
+([`ctam_miner.cpp:423`](../../../src/node/ctam_miner.cpp)) runs exactly this: it rewinds a
+disposable branch to a parent behind the trunk, or to `LastCommonAncestor()` for a side chain,
+then replays the competing lineage forward on that same branch. Nothing commits.
 See [OUC-001](../orchestration/OUC-001-branch-rewinding/README.md).
 
 ## Flow 3 — mining, and adopting the winner
@@ -174,8 +177,10 @@ selected chain oldest-first. CTAM 0.5.0 also permits a mutated rewind branch to 
 replacement tip atomically. BNG chooses first and must preserve the per-block checkpoint
 granularity it needs for later disconnects; CTAM never decides a tip.
 
-**Today:** implemented, but the disconnect path calls the retired `POST /admin/trunk/rewind` and
-404s against a 0.5.0 daemon. See [`integration.md`](../integration.md).
+**Today:** implemented on the branch API. `RewindDisconnectedBlock()` does the single-block pure
+pop, and `CommitReorgPivot()` ([`ctam_sync.cpp:317`](../../../src/node/ctam_sync.cpp)) takes the
+replacement-tip shape — rewind to the fork, hash the first adopted block onto that branch, commit
+*it* with the adopted height/hash. See [`integration.md`](../integration.md).
 
 ## Flow 5 — the two things that invalidate everything
 

@@ -17,9 +17,12 @@ The mechanism is implemented, so unlike the other use cases these are mostly abo
 
 ## Fallback boundary
 
-- [ ] Ahead-gap of exactly `rewind_history_depth` (16) reconciles by rewind; 17 falls through to
-      `AdminReset` + full replay. This boundary is a decision, not an accident, so it deserves a
-      test that fails loudly if the depth changes.
+- [ ] Ahead-gap of exactly `rewind_usable_depth` reconciles by rewind; one more falls through to
+      `AdminReset` + full replay. **Read the boundary from `GET /status` at runtime — do not
+      hardcode it.** The configured `rewind_history_depth` defaults to 288 since CTAM 0.6.0, the
+      regtest bootstrap pins it to 16, and `max_backing_drift_bits` can hold the *usable* depth
+      below either. A test asserting a literal depth pins the wrong thing and will break on a
+      config change rather than on a regression.
 - [ ] Common ancestor at genesis takes the reset path — the height-0 boundary that `Rewind`
       refuses by contract.
 - [ ] Corrupt or deleted `--state-path`: assert the node starts and reconciles, and specifically

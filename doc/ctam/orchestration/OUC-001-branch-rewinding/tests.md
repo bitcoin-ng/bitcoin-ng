@@ -1,10 +1,16 @@
 # OUC-001 — tests
 
-Currently-failing functional tests that bottom out in "the branch cannot start at `[p-k]`".
-Root-caused in [`broken_tests.md`](../../../../broken_tests.md) § B2. The daemon-side blocker is
-gone in CTAM 0.5.0; these should go green once `CtamRestClient` is ported off the retired
-`admin/trunk/rewind` route, sends the required checkpoint context sizes, and the verifier learns
-to rewind (see the use case).
+Functional tests that bottomed out in "the branch cannot start at `[p-k]`".
+
+**Both blockers are now gone**: the daemon side in CTAM 0.5.0, and the client side with the port
+described in the use case — `CtamRestClient::Rewind()` is the three-call branch sequence, and
+`VerifyHeaderOnce()` rewinds to a historical parent and replays a divergent lineage from the
+common ancestor.
+
+**These boxes are nevertheless still unchecked, and that is deliberate.** The functional suite
+has not been re-run since the v2 header change (119 bytes, `nHeight` at 111) invalidated every
+cached datadir and persisted CTAM state directory. Until those are dropped and the suite is
+re-run, "should pass now" is a prediction, not a result. Check a box only against an actual run.
 
 ## Confirmed — reproduced and traced to this cause
 

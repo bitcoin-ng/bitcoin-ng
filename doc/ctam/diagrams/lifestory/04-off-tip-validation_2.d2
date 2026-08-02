@@ -35,4 +35,4 @@ trunk -> R: "fork; the trunk is never touched" { class: free }
 R -> replay.b1: { class: chain }
 replay.b3 -> verdict: "digests for every competing header" { class: free }
 
-n: "Still nothing committed — BNG has not chosen yet. Today: not implemented; see OUC-001." { class: note }
+n: "Still nothing committed — BNG has not chosen yet.\nToday: VerifyHeaderOnce() rewinds to LastCommonAncestor(), then replays the competing lineage forward; see OUC-001." { class: note }

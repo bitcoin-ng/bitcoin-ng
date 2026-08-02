@@ -19,7 +19,7 @@ ro: "Read-only — runs on branches, throws them away" {
   style: { fill: "#f8fafc"; stroke: "#64748b"; stroke-width: 2; font-color: "#334155"; bold: true }
 
   f1: "Flow 1\nvalidate a peer header\nVerifyHeader()" { class: ro }
-  f2: "Flow 2\nvalidate off the tip\nnot implemented (OUC-001)" { class: todo }
+  f2: "Flow 2\nvalidate off the tip\nVerifyHeaderOnce() rewind + replay" { class: ro }
   f3s: "Flow 3, search half\nPOST /mining, poll\nSolveHeader()" { class: ro }
 }
 
@@ -29,7 +29,7 @@ rw: "Mutating — only after BNG has decided" {
   style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a"; bold: true }
 
   f3c: "Flow 3, adopt half\ncommit the winner W" { class: rw }
-  f4: "Flow 4\nconnect / disconnect / reorg\nimplemented; disconnect path still\ncalls the retired admin route" { class: rw }
+  f4: "Flow 4\nconnect / disconnect / reorg\nCommitConnectedBlock, RewindDisconnectedBlock,\nCommitReorgPivot" { class: rw }
   f6: "Flow 6\nstartup reconciliation\nEnsureCtamAlignedTo()" { class: rw }
 }
 

@@ -32,8 +32,8 @@ c. If that path is not available — the gap exceeds retained rewind history, or
 
 Since CTAM 0.4.0, "rewind to it" is three calls rather than one: create an empty branch, rewind
 that branch to the target checkpoint, commit it untouched without metadata (pure pop is
-automatic). The trunk result is
-identical to the retired `POST /admin/trunk/rewind`, seed included. Two things change for this use
+automatic). The resulting trunk is bit-identical to what a direct trunk-rewind primitive would
+have produced, restored context seed included. Two things change for this use
 case. The failure is now **diagnosable before it is destructive** — the rewind either produces a
 branch or refuses, and nothing has moved either way, so an over-deep jump can be detected without
 first having tried it. And the mining interlock sits on the commit, which is where it belongs at
@@ -48,7 +48,7 @@ The two recovery directions are not symmetric:
   Past that, recovery degrades to reset + full replay.
 
 And *ahead* is not the rare direction. Mining commits the CTAM winner **before** BNG finishes
-body validation and flush ([`ctam_miner.cpp:243`](../../../../src/node/ctam_miner.cpp)), so at
+body validation and flush ([`ctam_miner.cpp:359`](../../../../src/node/ctam_miner.cpp)), so at
 runtime CTAM is routinely ahead of BNG's durable tip. A crash lands in that window by default.
 
 **This was considered and deliberately not fixed.** Forcing a BNG flush before every CTAM commit
@@ -82,18 +82,20 @@ Three things follow, all already decided:
   brand-new node bootstrapping straight from a snapshot, with no prior CTAM state, hits the
   reset+replay fallback — a one-time bootstrap cost, not a recurring one.
 
-## Status: orchestration built, REST rewind port still required
+## Status: implemented end to end
 
-Unlike the other use cases here, the high-level reconciler is implemented.
+The high-level reconciler is implemented.
 [`EnsureCtamAlignedTo()`](../../../../src/node/ctam_sync.cpp) does the whole diagnose-and-act
 sequence — `LastCommonAncestor`, bounded rewind, `ReplayAndCommitRun`, with reset+replay as the
-catch — and [`init.cpp:2006`](../../../../src/init.cpp) calls it at startup, out of `cs_main`,
+catch — and [`init.cpp:2012`](../../../../src/init.cpp) calls it at startup, out of `cs_main`,
 after the block index loads and before mining or inbound blocks are accepted.
 
-Its rewind call is not yet usable against CTAM 0.5.0: `CtamRestClient::Rewind()` still targets
-the retired `/admin/trunk/rewind` route and has neither the branch-rewind sequence nor the
-required tip/target context-size assertions. Until that client port lands, the reset+replay
-fallback is the only working recovery path when CTAM is ahead or divergent.
+Its rewind call is now the branch sequence: `CtamRestClient::Rewind()`
+([`ctam_client.cpp:868`](../../../../src/crypto/ctam_client.cpp)) creates a branch, rewinds it
+with both checkpoints' context sizes asserted, and commits it as a pure pop. The bounded-rewind
+path is therefore live, and reset+replay is what it was designed to be — the fallback when the
+fork is at height 0 or outside `rewind_usable_depth`
+([`ctam_sync.cpp:125`](../../../../src/node/ctam_sync.cpp)), not the only working path.
 
 The pruned-node hazard the design record warned about (test-side sync reading via `ReadBlock`) is
 also resolved: `TestChain100Setup::SyncCtamToActiveChain` now delegates to the same function.
@@ -104,10 +106,13 @@ i.   **Durability granularity.** How often the daemon actually flushes sets the 
      post-crash rewind distance. Treated as a CTAM-side implementation detail, but noted for
      revisiting — `fsync` can lie, not merely cost.
 
-ii.  **A deeper rewind history would shrink the fallback.** Persisting more than 16 checkpoints,
-     or a rewind log alongside `--state-path`, would reduce both the probability and the cost of
-     hitting reset+replay. Explicitly deferred; today's answer is "live with occasional
-     reset+replay".
+ii.  **A deeper rewind history would shrink the fallback — done in CTAM 0.6.0.**
+     `rewind_history_depth` now defaults to 288 rather than 16: Core's `MIN_BLOCKS_TO_KEEP`, two
+     days at a 10-minute target, so the CTAM rewind runway and the Core prune runway fail at the
+     same depth. The fallback is correspondingly rarer. It cost ~0.5 GiB of retained overlay per
+     daemon, which is why regtest pins the window back to 16 via `--rewind-history-depth`.
+     Nothing here changed in BNG: this path already planned against `rewind_usable_depth`, which
+     `max_backing_drift_bits` can still hold below the configured depth.
 
 iii. **Pre-baked CTAM state alongside a UTXO snapshot.** `POST /admin/state/save` / `load` could
      make the unlucky bootstrap case cheap — ship a CTAM state dir with the snapshot instead of

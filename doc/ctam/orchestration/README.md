@@ -27,11 +27,15 @@ without touching the description.
 
 | ID | Use case | In one line | Status |
 |---|---|---|---|
-| [OUC-001](OUC-001-branch-rewinding/README.md) | Branch rewinding | Validate a peer's block against state `[p-k]`, behind or off the current trunk | Daemon-side complete in CTAM 0.5.0, including mixed-size and replacement reorg; C++ client still on the retired route |
-| [OUC-002](OUC-002-branch-fast-forward/README.md) | Branch fast-forward | Catch a cold trunk up to an existing local chain on one branch, one commit | Proposed; today's code loops branch→commit per block |
-| [OUC-003](OUC-003-restart-reconciliation/README.md) | Restart reconciliation | Two stores with no shared transaction — diagnose how they diverged, then rewind or replay | BNG orchestration exists but rewind client is stale; CTAM 0.5.0 removes the resize boundary |
-| [OUC-004](OUC-004-trunk-commit-impact/README.md) | The impact of a trunk commit | One commit destroys every other branch in the machine — the blast radius the others must tolerate | Behaviour understood; open on staleness signalling |
-| [OUC-005](OUC-005-context-resize-and-stale-work/README.md) | Context resize and stale work | Branch-owned logical sizes, prepared resize transitions, and mixed-size rewind | Daemon semantics shipped in CTAM 0.5.0; BNG resize authority/scheduling remains |
+| [OUC-001](OUC-001-branch-rewinding/README.md) | Branch rewinding | Validate a peer's block against state `[p-k]`, behind or off the current trunk | **Implemented both sides.** Daemon in CTAM 0.5.0 (mixed-size, replacement reorg); C++ client ported — `Rewind()` is the three-call sequence, and `VerifyHeaderOnce()` rewinds and replays divergent lineages |
+| [OUC-002](OUC-002-branch-fast-forward/README.md) | Branch fast-forward | Catch a cold trunk up to an existing local chain on one branch, one commit | **Implemented as segmented fast-forward.** `ReplayAndCommitRun()` chains one branch per segment via `clone_from`; segments end at 16 blocks, an epoch boundary, or a context change, with a per-block tail |
+| [OUC-003](OUC-003-restart-reconciliation/README.md) | Restart reconciliation | Two stores with no shared transaction — diagnose how they diverged, then rewind or replay | **Implemented end to end.** `EnsureCtamAlignedTo()` at startup; bounded rewind is live, reset+replay is the fallback it was meant to be. CTAM 0.6.0's 288-deep journal makes that fallback rarer |
+| [OUC-004](OUC-004-trunk-commit-impact/README.md) | The impact of a trunk commit | One commit destroys every other branch in the machine — the blast radius the others must tolerate | Behaviour understood; **open on staleness signalling** — how a running mining job becomes known-stale to BNG |
+| [OUC-005](OUC-005-context-resize-and-stale-work/README.md) | Context resize and stale work | Branch-owned logical sizes, prepared resize transitions, and mixed-size rewind | Daemon semantics shipped in CTAM 0.5.0; **BNG resize authority/scheduling remains open** |
+
+Statuses are against **CTAM 0.6.0** and the tree as of 2026-08-02. A version named in a status
+dates the change, not the current daemon. Note that "implemented" here means the C++ paths exist
+and carry unit coverage — the functional suite has not been re-run since the v2 header change.
 
 For the end-to-end sequences these use cases are cut out of, see
 [`../diagrams/lifecycle.md`](../diagrams/lifecycle.md).

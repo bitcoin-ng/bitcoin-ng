@@ -116,15 +116,31 @@ The second row is the normal case, not an edge case: a commit elsewhere destroys
 shifts `k` by one ([OUC-004](../OUC-004-trunk-commit-impact/README.md)). Asserting `tip_*` is what
 turns that race into a clean `409` instead of a silently wrong-depth answer.
 
-## Still to do on the BNG side
+## State on the BNG side — landed
 
-The daemon is ready; the C++ client is not. `CtamRestClient::Rewind()` still posts to the retired
-`admin/trunk/rewind` ([`ctam_client.cpp:686`](../../../../src/crypto/ctam_client.cpp)), called
-from [`ctam_sync.cpp:108`](../../../../src/node/ctam_sync.cpp) and `:206`. Against a 0.5.0 daemon
-those calls 404. The port must also send `tip_context_size` and `back_to_context_size`, parse the
-returned historical size, plan against `/status.rewind_usable_depth`, and use stable problem
-`code` values. It gives the client the non-mutating stateful verifier that
-[`../../integration.md`](../../integration.md) records as missing.
+The client port is complete. `CtamRestClient::Rewind()`
+([`ctam_client.cpp:868`](../../../../src/crypto/ctam_client.cpp)) is the three-call sequence —
+`CreateBranch`, `RewindBranch`, `CommitBranch` — sending `tip_context_size` and
+`back_to_context_size`, parsing the returned historical size, and raising typed
+`CtamRestError`s carrying the daemon's stable problem `code`.
+
+Callers:
+
+| Site | Use |
+|---|---|
+| [`ctam_sync.cpp:146`](../../../../src/node/ctam_sync.cpp) | startup alignment when CTAM is ahead of the BNG tip |
+| [`ctam_sync.cpp:306`](../../../../src/node/ctam_sync.cpp) | `RewindDisconnectedBlock()`, the steady-state single-block disconnect |
+| [`ctam_sync.cpp:361`](../../../../src/node/ctam_sync.cpp) | `CommitReorgPivot()` — dirty rewind, then a replacement commit at the first adopted block |
+| [`ctam_miner.cpp:646`](../../../../src/node/ctam_miner.cpp) | `VerifyHeaderOnce()` — the non-mutating stateful verifier this use case existed to enable |
+
+Every one of them plans against `/status.rewind_usable_depth` rather than a configured depth,
+which is why raising `rewind_history_depth` to 288 in CTAM 0.6.0 needed no BNG change.
+
+The verifier is the interesting caller: it covers both shapes this page distinguishes. *Behind
+the trunk* is a straight `RewindBranch` to the parent's checkpoint. *Off the trunk* is
+`LastCommonAncestor()`, a rewind to it, then uncommitted forward replay of the competing lineage
+on that same branch — exactly the composition argued for below, not a second daemon capability.
+See [`../../integration.md`](../../integration.md) for the full route table.
 
 ## See also
 

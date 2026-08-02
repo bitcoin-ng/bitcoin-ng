@@ -143,8 +143,11 @@ and hash with `clone_from: R`. The fold lands in
 `R`'s overlay: the trunk is untouched and the rewind journal is not consumed. This is where
 the trunk being in the wrong place stops being fatal.
 
-**Today:** not implemented. The daemon primitives are complete in CTAM 0.5.0; no BNG caller uses
-them. See [OUC-001](../../orchestration/OUC-001-branch-rewinding/README.md).
+**Today:** implemented. `CtamMiningBackend::VerifyHeaderOnce()`
+([`ctam_miner.cpp:423`](../../../../src/node/ctam_miner.cpp)) forks the disposable branch,
+asserts both checkpoints' context sizes, rewinds, and hashes with `clone_from`. It first checks
+the distance against `rewind_usable_depth` and refuses rather than guessing.
+See [OUC-001](../../orchestration/OUC-001-branch-rewinding/README.md).
 
 ![Validating off the tip](04-off-tip-validation_1.png)
 
@@ -205,8 +208,10 @@ rather than taking as a flag. Commit exactly one checkpointed branch per adopted
 corresponds to one rewind operand. At height 1 there is nothing to pop: the height-zero
 boundary is `POST /admin/reset`, not a rewind.
 
-**Today:** implemented, but the disconnect path calls the retired `POST /admin/trunk/rewind`
-and 404s against a 0.5.0 daemon. See [`integration.md`](../../integration.md).
+**Today:** implemented on the branch API — `RewindDisconnectedBlock()` for the single-block pure
+pop, `CommitReorgPivot()` for the replacement-tip shape
+([`ctam_sync.cpp:279`, `:317`](../../../../src/node/ctam_sync.cpp)).
+See [`integration.md`](../../integration.md).
 
 ![Connect and disconnect](07-connect-disconnect.png)
 

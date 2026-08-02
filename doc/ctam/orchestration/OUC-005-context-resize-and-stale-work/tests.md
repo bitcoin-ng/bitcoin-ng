@@ -38,8 +38,10 @@ work already in flight.
       `back_to_context_size`; wrong assertions fail atomically — shared with
       [OUC-003](../OUC-003-restart-reconciliation/tests.md), which is where the failure would
       actually be felt.
-- [ ] A fast-forward run crossing an epoch boundary on a single branch — shared with
-      [OUC-002](../OUC-002-branch-fast-forward/tests.md) § ii. Whether the run must segment at
-      the boundary is undecidable from tests until this exists.
+- [ ] A fast-forward run crossing an epoch boundary — shared with
+      [OUC-002](../OUC-002-branch-fast-forward/tests.md) § ii. The question of *whether* a run
+      must segment at the boundary is settled: it must, and `ReplayAndCommitRun` does. What is
+      untested is the live-daemon behaviour — that the resize lands between segments and is
+      consumed by the segment's own checkpoint commit.
 - [ ] An epoch boundary arriving during a long mining job: assert the chosen client behavior
       (wait or stop), the daemon's `409` interlock, and absence of deadlock.

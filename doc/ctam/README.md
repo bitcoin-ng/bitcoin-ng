@@ -103,35 +103,40 @@ The interface has two layers that must not be conflated.
 ### Calls
 
 Each HTTP request is one indivisible daemon operation from the caller's perspective. The BNG
-client surface consists of these 14 route forms:
+client surface consists of these 20 route forms:
 
 | Call | Purpose in the C++ client |
 |---|---|
 | `GET /health` | Liveness check. |
-| `GET /status` | Read live context size, trunk generation, BNG checkpoint, and branch count. |
-| `POST /crypto/cta_sha256` | Hash on a fresh or cloned CTAM branch; discard or retain it. |
-| `POST /branches` | Create the empty branch that a rewind is materialised onto. |
+| `GET /status` | Read live context size, trunk generation, BNG checkpoint, branch count, and the live rewind runway. |
+| `POST /crypto/cta_sha256` | Hash on a fresh or cloned CTAM branch; discard or retain it. Carries the paired tip precondition. |
+| `POST /branches` | Create an empty branch — the base a rewind is materialised onto, or a verification lineage's root. |
+| `GET /branches` | List live branches. |
+| `GET /branches/{key}` | Read one branch's context size, overlay size, and orphan state — how a retained verification lineage is revalidated. |
+| `POST /branches/{key}/clone` | Fork an existing branch. |
 | `POST /branches/{key}/rewind` | Materialise an earlier BNG ancestor's state on that branch, without touching the trunk. |
 | `POST /branches/{key}/commit` | Fold retained work into the trunk and attach BNG checkpoint metadata; a rewind-aware commit either moves back or atomically replaces a suffix. |
 | `DELETE /branches/{key}` | Release abandoned branch work without changing trunk or history. |
 | `DELETE /branches` | Release all live branch work without changing trunk or history. |
 | `POST /admin/reset` | Return to the zero-block state before replay. |
 | `POST /admin/context-size` | Reconcile the live context size with a header's major difficulty. |
+| `GET /admin/state` | Inspect the persisted checkpoint without loading it. |
+| `POST /admin/state/save` | Force a durable checkpoint and surface I/O errors the commit path only records. |
+| `POST /admin/state/load` | Load a persisted checkpoint. |
 | `POST /mining` | Start an asynchronous nonce-search job. |
 | `GET /mining/{job_id}` | Poll a mining job. |
 | `POST /mining/{job_id}/stop` | Request cooperative cancellation. |
 | `POST /crypto/mine_csha256` | Synchronous compatibility mining call. |
 
-The complete daemon API additionally exposes `GET /branches`, `GET /branches/{key}`,
-`POST /branches/{key}/clone`, `POST /branches/{key}/cxor`, `GET /mining`, context inspection,
-and persisted-state inspection/save/load. The complete route and DTO reference is in
+The complete daemon API additionally exposes `POST /branches/{key}/cxor` and `GET /mining`, which
+the C++ client does not call. The complete route and DTO reference is in
 [`api/`](api/README.md); the implementation mapping of these surfaces belongs in
 [`integration.md`](integration.md).
 
 > **Retired in 0.4.0.** `POST /admin/trunk/rewind` no longer exists. Undoing committed blocks is
 > `POST /branches` → `POST /branches/{key}/rewind` → `POST /branches/{key}/commit`, where the last
-> step automatically takes rewind-aware mode from the branch's provenance. The C++ client has not
-> caught up — see [`integration.md`](integration.md).
+> step automatically takes rewind-aware mode from the branch's provenance. That is exactly what
+> `CtamRestClient::Rewind()` does.
 
 A sequence of successful calls is not automatically a single atomic operation. Callers must
 inspect every response, preserve ordering, and reconcile after an ambiguous failure. In
@@ -319,8 +324,9 @@ as a pure pop. Callers cannot request rewind-aware behavior for an ordinary bran
 are rejected with `409 mining-job-running` while mining is active; building the rewound branch
 itself remains safe.
 
-The trunk result is identical to the retired `POST /admin/trunk/rewind`, including the restored
-context seed. See [`state-algebra.md`](state-algebra.md) for why.
+The resulting trunk — bitspace *and* restored context seed — is bit-identical to what a direct
+trunk-rewind primitive would have produced, which is why removing that primitive cost nothing.
+See [`state-algebra.md`](state-algebra.md) for why XOR makes that true.
 
 ## Expected BNG/CTAM behavior
 
