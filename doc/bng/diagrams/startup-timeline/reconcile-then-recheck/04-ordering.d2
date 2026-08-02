@@ -1,0 +1,43 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+vars: { d2-config: { layout-engine: elk } }
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  goodbox: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 3; font-color: "#052e16"; bold: true } }
+  badbox: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  step: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  answer: { style: { fill: "#ffffff"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  ambig: { style: { fill: "#ffffff"; stroke: "#b91c1c"; stroke-width: 2; stroke-dash: 3; font-color: "#450a0a" } }
+}
+
+t: "4 — Why the recheck runs AFTER the reconcile, never before" { class: title }
+
+after: "CHOSEN — recheck after reconcile\ntrunk position is KNOWN" {
+  class: goodbox
+
+  s: "trunk == active tip\n(by construction, slide 3)" { class: step }
+  op: "verify block h\n= REWIND from tip to h's parent" { class: step }
+  why: "the direction the 288-entry journal\nand rewind_usable_depth exist to serve" { class: step }
+  r: "a negative result means\nTHE HEADER IS BAD" { class: answer }
+
+  s -> op -> why -> r
+}
+
+before: "REJECTED — recheck before reconcile\ntrunk position is ARBITRARY" {
+  class: badbox
+
+  s: "trunk sits wherever it persisted:\nbehind the range, ahead of it,\nor on an abandoned branch" { class: step }
+  op: "verify block h\n= FORWARD REPLAY from an unaudited state" { class: step }
+  why: "the state whose integrity\nis the open question" { class: step }
+  r: "a negative result means\nBAD HEADER or STALE TRUNK —\nindistinguishable" { class: ambig }
+
+  s -> op -> why -> r
+}
+
+after -> before: "the one distinction\nthis check exists to make" { style: { stroke: "#64748b"; stroke-dash: 3 } }
+
+n: "BRANCH_STATE_MISMATCH is \"cannot tell\", not \"invalid\". Run before the reconcile, every result collapses into\ncannot-tell — the check destroys its own signal. Ordering is what makes the answer readable." { class: note }

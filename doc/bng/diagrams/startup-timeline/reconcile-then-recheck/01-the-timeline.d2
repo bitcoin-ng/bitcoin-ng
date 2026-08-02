@@ -1,0 +1,50 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+vars: { d2-config: { layout-engine: elk } }
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  step: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  focus: { style: { fill: "#ffedd5"; stroke: "#c2410c"; stroke-width: 3; font-color: "#431407"; bold: true } }
+  gone: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 2; stroke-dash: 3; font-color: "#450a0a" } }
+  phase: { style: { fill: "#ffffff"; stroke: "#94a3b8"; stroke-width: 2; font-color: "#0f172a"; bold: true } }
+}
+
+t: "1 — It all happens inside one function: AppInitMain (init.cpp:1370)" { class: title }
+
+main: "AppInitMain" {
+  class: phase
+
+  s7: "Step 7 — load block chain\ninit.cpp:1742" {
+    class: phase
+
+    cm: "ChainstateManager constructed\ninit.cpp:1300" { class: step }
+    be: "CtamMiningBackend constructed\ninit.cpp:1309" { class: focus }
+    it: "BlockTreeDB::LoadBlockIndexGuts\nthe leveldb iteration" { class: step }
+    del: "Core checked PoW here.\nBNG deleted it — the proof\nis not a pure function\nof the header." { class: gone }
+    lt: "LoadChainTip()\nchainstate.cpp:122\nfirst active tip exists" { class: step }
+
+    cm -> be -> it -> lt
+    it -> del: "was" { style: { stroke: "#b91c1c"; stroke-dash: 3 } }
+  }
+
+  s11: "Step 11 — import blocks,\nwait for a tip block" { class: step }
+
+  s12: "Step 12 — start node\ninit.cpp:1980" {
+    class: phase
+
+    rec: "RECONCILE\nEnsureAlignedTo(chainman, tip)\ninit.cpp:2012" { class: focus }
+    chk: "RECHECK\nRecheckRecentBlockProofs\ninit.cpp:2030" { class: focus }
+    hk: "CTAM validation-interface\nhooks registered\ninit.cpp:2047" { class: step }
+    net: "connman->Start()\ninbound P2P possible" { class: step }
+
+    rec -> chk -> hk -> net
+  }
+
+  s7 -> s11 -> s12
+}
+
+n: "\"Before AppInitMain\" is not a distinction any of this turns on — the leveldb iteration and the\nrecheck are both inside it. The real statement is: the recheck runs in Step 12, after chainstate\nload, after the reconcile, and before the node accepts a peer." { class: note }

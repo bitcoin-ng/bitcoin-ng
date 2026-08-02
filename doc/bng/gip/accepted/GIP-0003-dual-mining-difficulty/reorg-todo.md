@@ -145,14 +145,15 @@ All resolved. Nothing in this list is gated on a pending decision.
   branch, so that exception is energy-week-only) and `GetNextCtamMajor` short-circuits through the
   whole energy week. Retarget tests are unblocked; the reorg scenarios that turn on parity
   (tests 1 and 7) assume this rule.
-- **D6 — chainwork stays `nBits`-only.** Recorded in [`plan.md` §5.2](plan.md).
-  `GetBlockProof` ([`chain.cpp:126`](../../../../../src/chain.cpp)) keeps deriving a block's work
-  from `nBits` alone; `nMajorWorkCtxSize` never weights it and no per-block memory term is added.
-  A single block carries no information from which memory cost could be approximated — memory is
-  priced per epoch instead, in aggregate: a +1 exponent step makes every attempt 2× more
-  expensive, network throughput falls by that factor, blocks slow, and the next energy retarget
-  reads that from the timing. Unblocks item 26 (assert chain selection never consults CTAM) and
-  reorg test 6.
+- **D6 — chainwork prices both dials. REVERSED 2026-08-02.** The original decision ("chainwork
+  stays `nBits`-only") was reversed; see [`plan.md` §5.2](plan.md) for why the double-counting
+  argument behind it does not hold, and
+  [fast-forward-vs-rewind-of-ctam-overlay.md §7](fast-forward-vs-rewind-of-ctam-overlay.md) for the
+  formula. `GetBlockProof` ([`chain.cpp`](../../../../../src/chain.cpp)) now returns
+  `attempts << (nMajorWorkCtxSize − 27)`. What still holds: chain selection never consults CTAM —
+  the memory factor comes from the header field, and `FindMostWorkChain` still compares
+  `nChainWork` only (item 26). Reorg test 6, which asserted the `nBits`-only rule directly, is
+  invalidated and must be rewritten to assert the doubling instead.
 - **D7 — memory step range is `{-1, 0, +1}`.** Recorded in
   [`plan.md` §5.3](plan.md). Use the KISS controller from
   [`model/02-convergence.ipynb`](model/02-convergence.ipynb): keep the existing timing thresholds,
@@ -398,6 +399,11 @@ the rest oldest-first with one checkpointed commit per block.
     `nChainWork`. `pow_tests` now explicitly gives the higher-memory candidate less
     `nBits`-derived work and asserts that the lower-memory, higher-work candidate wins. Together
     with the equal-`nBits` `GetBlockProof` assertion, this pins both contribution and selection.
+    **Both assertions are invalidated by D6's reversal** and must be restated: with the memory
+    factor in `GetBlockProof`, equal `nBits` at different context sizes no longer give equal work,
+    and the "lower-memory, higher-work candidate wins" case must be rebuilt so the `nBits` gap
+    still dominates after the memory shift. The property being pinned — selection reads
+    `nChainWork` and never CTAM — is unchanged.
 
 27. **assumeutxo / background chainstate — client mechanism shipped; topology boundary
     documented — done.** `BlockConnected`

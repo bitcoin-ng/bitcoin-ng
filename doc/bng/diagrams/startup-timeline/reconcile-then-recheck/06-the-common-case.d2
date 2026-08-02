@@ -1,0 +1,30 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+vars: { d2-config: { layout-engine: elk } }
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  step: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  zero: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 3; font-color: "#052e16"; bold: true } }
+  rare: { style: { fill: "#f1f5f9"; stroke: "#64748b"; stroke-width: 2; stroke-dash: 3; font-color: "#0f172a" } }
+  claim: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+}
+
+t: "6 — On a normal restart the reconcile hashes nothing at all" { class: title }
+
+objection: "THE OBJECTION\n\"the reconcile already replayed every header\nblock by block, so the work is already checked\"" { class: claim }
+
+paths: "What the reconcile actually executes" {
+  clean: "CLEAN SHUTDOWN — the usual case\nGET /status → height and hash already match the tip\n→ return at ctam_sync.cpp:102\n\n0 headers replayed · 0 hashes computed" { class: zero }
+
+  reorg: "after a reorg / unclean shutdown\nrewind to the common ancestor,\nreplay the divergent suffix" { class: rare }
+
+  reset: "no usable checkpoint\nreset + replay from genesis\n(this is the one the objection pictures)" { class: rare }
+}
+
+objection -> paths: "assumes the rare path\nis the normal one" { style: { stroke: "#b91c1c"; stroke-width: 3; bold: true } }
+
+n: "Even the genesis reset+replay proves nothing about the work (slide 5) — but on almost every boot it does not run at all.\n\"It already hashed everything\" is false twice over: wrong about what the replay checks, and wrong about whether it ran." { class: note }

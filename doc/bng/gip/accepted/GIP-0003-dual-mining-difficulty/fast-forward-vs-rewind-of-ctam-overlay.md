@@ -6,13 +6,13 @@ Status: **specification.** §1–§6 establish the analysis; §7 onward specify 
 
 | # | Change | Status | Section |
 |---|---|---|---|
-| C1 | `GetBlockProof` prices **both** dials: energy × memory, normalised to the memory floor | **specified, ready to implement** | §7 |
-| C2 | `BNG_MAJOR_WORK_CTX_SIZE_MAX = 63` becomes a **consensus** maximum, not a daemon detail | **specified** — forced by C1 | §7.4 |
-| C3 | Split `GetBlockProof` (consensus, both dials) from `GetBlockEnergyProof` (energy only, time estimates) | **specified** | §7.6 |
+| C1 | `GetBlockProof` prices **both** dials: energy × memory, normalised to the memory floor | **implemented** 2026-08-02 | §7 |
+| C2 | `BNG_MAJOR_WORK_CTX_SIZE_MAX = 63` becomes a **consensus** maximum, not a daemon detail | **implemented** 2026-08-02 | §7.4 |
+| C3 | Split `GetBlockProof` (consensus, both dials) from `GetBlockEnergyProof` (energy only, time estimates) | **implemented with one deviation** — see §7.6 | §7.6 |
 | C4 | A fast-forward (FF) CTAM instance, managed, disposable, with no commit path, **with** admission control | **conditional on C5** — see §8.6 | §5, §8 |
 | C5 | A work gate for PRESYNC | **open** — gated on one measurement (§2.5) | §6, OP1 |
 
-C1–C3 are a consensus change and land together; they are ready now.
+C1–C3 are a consensus change and landed together on 2026-08-02.
 
 C4 and C5 are **one decision, not two**. §8 shows that every other use anyone might imagine for an
 FF instance is already served by existing machinery (the retained verification lineage forward-
@@ -511,11 +511,61 @@ across the range, and the estimate skews by the ratio of the dials.
 So:
 
 - `GetBlockProof(block)` — both dials. Consensus. Feeds `nChainWork` and chain selection.
-- `GetBlockEnergyProof(block)` — energy only, Core's exact expression. Feeds
-  `GetBlockProofEquivalentTime` and anything else estimating *time* rather than *cost*.
+- `GetBlockEnergyProof(block)` — energy only, Core's exact expression. The attempts factor that
+  `GetBlockProof` scales, and the right quantity anywhere the answer is proportional to *time* or
+  to *hashrate* rather than to *cost*.
 
 Auditing every current caller of `GetBlockProof` and assigning it to one or the other is part of
 C3, not a follow-up.
+
+#### 7.6.1 Deviation as implemented: `GetBlockProofEquivalentTime` keeps the full divisor
+
+The paragraph above prescribed switching `GetBlockProofEquivalentTime`'s divisor to
+`GetBlockEnergyProof(tip)`. **That was not done, deliberately, because it makes the estimate worse
+rather than better.**
+
+The function computes
+
+```
+r = |to.nChainWork − from.nChainWork| × nPowTargetSpacing / D
+```
+
+The numerator is a **chainwork** difference, so under C1 every term in it already carries the
+memory factor. The quotient is therefore a count of *tip-equivalent blocks*, and it is correct
+exactly when `D` is the tip's chainwork contribution — i.e. `GetBlockProof(tip)`. With that
+divisor the memory factor cancels perfectly whenever `nMajorWorkCtxSize` is constant across the
+span, which is the overwhelmingly common case: the dial moves by at most one step per retarget
+period. The residual error is bounded by the ratio of the dials across the span.
+
+With an energy-only divisor and a two-dimensional numerator the units no longer match, and the
+estimate is inflated by `2^(ctx − 27)` even at a **constant** dial — an error that grows with the
+dial instead of being bounded by its variation. §7.6's diagnosis ("the scaling no longer cancels
+whenever `ctx` varies") was right about the residual; the prescribed remedy addressed it by
+breaking the case that did cancel.
+
+Removing the residual entirely would require a second cumulative accumulator on `CBlockIndex`
+holding energy-only chain work, so that numerator and divisor could both be energy-only. That is a
+disk-format field for an estimate whose only consumers are the `fScriptChecks` shortcut
+(`src/validation.cpp`) and `STALE_RELAY_AGE_LIMIT` (`src/net_processing.cpp`), neither of which is
+consensus-critical. Not taken.
+
+`GetBlockEnergyProof` is therefore introduced as specified — it is what `GetBlockProof` scales —
+but no current caller consumes it directly. Every other audited caller wants cost, not time:
+
+| caller | wants | uses |
+|---|---|---|
+| `blockstorage.cpp` `nChainWork` accumulation (both sites) | cost | `GetBlockProof` |
+| `validation.cpp` best-invalid "~6 blocks longer" warning | cost | `GetBlockProof` |
+| `CalculateClaimedHeadersWork` | cost (compared against `nMinimumChainWork`) | `GetBlockProof` |
+| `net_processing.cpp` `GetAntiDoSWorkThreshold` | cost (compared against `nChainWork`) | `GetBlockProof` |
+| `headerssync.cpp` presync / redownload work totals | cost (compared against required work) | `GetBlockProof` |
+| `GetBlockProofEquivalentTime` divisor | block count | `GetBlockProof` — see above |
+
+Note for the four peer-header callers: they build a `CBlockIndex` from an **unvalidated** header,
+so `nMajorWorkCtxSize` there is an attacker-chosen `uint16_t`. `GetBlockProof` is defensive against
+that — an out-of-range dial scores zero, which can only under-count — but a claimed dial inside the
+range still inflates claimed work by up to 2³⁶ before any proof exists. That is
+[presync.md](presync.md) §3.1's gap, and C1 is what makes it urgent.
 
 ### 7.7 Implementation checklist
 

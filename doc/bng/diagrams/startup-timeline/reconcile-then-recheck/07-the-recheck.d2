@@ -1,0 +1,45 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+vars: { d2-config: { layout-engine: elk } }
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  step: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  focus: { style: { fill: "#ffedd5"; stroke: "#c2410c"; stroke-width: 3; font-color: "#431407"; bold: true } }
+  ok: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 3; font-color: "#052e16"; bold: true } }
+  maybe: { style: { fill: "#fffbeb"; stroke: "#b45309"; stroke-width: 3; stroke-dash: 3; font-color: "#451a03"; bold: true } }
+  bad: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  lock: { style: { fill: "#fecaca"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a"; bold: true } }
+}
+
+t: "7 — RecheckRecentBlockProofs: bound the depth, walk oldest-first, three outcomes" { class: title }
+
+setup: "Setup — validation.cpp:4823" {
+  s: "GET /status → rewind_usable_depth\nONE call, taken BEFORE cs_main" { class: focus }
+  l: "LOCK(cs_main) for the whole batch —\na trunk commit between two headers\nwould clear CTAM's branch registry mid-run" { class: lock }
+  d: "depth = min(-checkblocks, tip height)\ndefault DEFAULT_CHECKBLOCKS = 6; ≤ 0 = whole chain\nbounded to rewind_usable_depth + 1\n(verifying the tip is a rewind of zero blocks)" { class: step }
+  o: "walk OLDEST-FIRST: each header's verification branch\nis the next one's clone source — one branch extended N times,\nnot N replays of the ancestry.\nGenesis is excluded: no parent, so no period requirement." { class: step }
+
+  s -> l -> d -> o
+}
+
+per: "Per block" {
+  e: "ExpectedWorkRequirements(pindexPrev, header)" { class: step }
+  c: "CheckHeaderProofOfWork — pure,\nso a mismatch costs no round-trip" { class: step }
+  v: "VerifyHeader — rewind a branch to the parent,\nre-derive the CTA-SHA256 digest" { class: step }
+
+  e -> c -> v
+}
+
+out: "Outcome — init.cpp:2032" {
+  a: "OK\nLogInfo, continue" { class: ok }
+  b: "CANNOT_TELL\nrunway too short · daemon unreachable ·\nBRANCH_STATE_MISMATCH · TRUNK_MOVED\nLogWarning \"not evidence of a corrupt\nblock index\", continue" { class: maybe }
+  c: "INVALID\na stored header fails its own period's requirement\nInitError: \"Block index corruption …\nRestart with -reindex\"" { class: bad }
+}
+
+setup -> per -> out
+
+n: "The middle column is the reason the ordering on slide 4 matters: cannot-tell must stay distinguishable from corrupt.\nThe same taxonomy protects P2P — punishing a peer for a cannot-tell would let an attacker get honest nodes banned." { class: note }

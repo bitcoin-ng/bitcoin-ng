@@ -157,9 +157,16 @@ This gap was already flagged, but left unresolved, earlier in this GIP's
 > trusted CTAM snapshot/checkpoint and replay the new branch, or rebuild from
 > genesis if no rewind support exists.
 
-This section originally proposed a new endpoint to fill that gap. It is now
-implemented on the CTAM server as `POST /admin/trunk/rewind`; the shape below
-reflects the implemented transport contract.
+This section originally proposed a new endpoint to fill that gap, and it shipped
+as `POST /admin/trunk/rewind`. **That route was retired in CTAM 0.4.0 and no
+longer exists.** The capability did not go away — it became a branch operation:
+`POST /branches` → `POST /branches/{key}/rewind` → `POST /branches/{key}/commit`,
+where the commit takes rewind-aware mode from the branch's provenance rather
+than from a flag. `CtamRestClient::Rewind()` is that sequence. The request tuple
+below survived the move almost unchanged, so the shape is still the right way to
+read the contract; only the transport differs, and it now also carries both
+checkpoints' context sizes. See
+[`doc/ctam/orchestration/OUC-001-branch-rewinding/`](../../../../ctam/orchestration/OUC-001-branch-rewinding/README.md).
 
 ### Concrete failure this causes today
 
@@ -347,10 +354,13 @@ PoW."
 ### Reference implementation touch points
 
 - CTAM server (separate Rust project, outside this repository's `src/` tree):
-  the `/admin/trunk/rewind` endpoint, the retained committed-branch LIFO stack
-  and its XOR-based rewind logic, and `rewind_history_depth` wiring are
-  implemented there. This is the part of this note that is not implementable
-  from the BNG side alone.
+  the rewind endpoint, the retained committed-branch LIFO stack and its
+  XOR-based rewind logic, and `rewind_history_depth` wiring are implemented
+  there. This is the part of this note that is not implementable from the BNG
+  side alone. (The endpoint is now `POST /branches/{key}/rewind`, not the
+  `/admin/trunk/rewind` named above; `rewind_history_depth` defaults to 288
+  since CTAM 0.6.0, and callers plan against `rewind_usable_depth` from
+  `/status` rather than the configured value.)
 - `src/crypto/ctam_client.h` / `.cpp`: a `Rewind` wrapper carrying the request
   tuple, alongside the existing `AdminReset` and `CommitBranch` wrappers:
   `RewindResult Rewind(uint64_t tip_height, std::string_view tip_block_hash, uint64_t back_to_height, std::string_view back_to_block_hash, std::optional<uint64_t> num_of_commits = std::nullopt) const;`

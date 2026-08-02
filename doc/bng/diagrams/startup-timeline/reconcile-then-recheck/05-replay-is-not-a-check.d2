@@ -1,0 +1,45 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+vars: { d2-config: { layout-engine: elk } }
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  replaybox: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  checkbox: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 3; font-color: "#052e16"; bold: true } }
+  step: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  digest: { shape: document; style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 2; font-color: "#2e1065" } }
+  drop: { style: { fill: "#ffffff"; stroke: "#b91c1c"; stroke-width: 2; stroke-dash: 3; font-color: "#450a0a" } }
+  verdict: { style: { fill: "#ffffff"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16"; bold: true } }
+}
+
+t: "5 — The replay hashes every header and proves nothing about the work" { class: title }
+
+replay: "ReplayAndCommitRun — ctam_client.cpp:974\nthe reconcile's per-header step" {
+  class: replaybox
+
+  d: "difficulty = BuildCtamDifficulty(header)\nctam_sync.cpp:68 — read straight off\nthe header being replayed" { class: step }
+  p: "POST /crypto/cta_sha256" { class: step }
+  g: "CtaSha256Result { digest, branch_key, branch_kept }" { class: digest }
+  i: "inspects branch_kept / branch_key only.\nNo DigestMeetsTarget anywhere on this path." { class: drop }
+  v: "establishes: the state machine\ncan consume this header.\nA garbage nonce replays happily." { class: drop }
+
+  d -> p -> g -> i -> v
+}
+
+check: "RecheckRecentBlockProofs — validation.cpp:4878\nthe startup per-header step" {
+  class: checkbox
+
+  d: "expected = ExpectedWorkRequirements(pindexPrev, …)\nthe triple the RETARGET RULE demands,\nrecomputed — not read off the header" { class: step }
+  h: "CheckHeaderProofOfWork(header, expected)\npure: nBits, nMajorWorkCtxSize, nMinorWorkRounds" { class: step }
+  p: "VerifyHeader → branch rewound to the parent\n→ CTA-SHA256 → DigestMeetsTarget" { class: step }
+  v: "establishes: this header carries\nthe work the rules require." { class: verdict }
+
+  d -> h -> p -> v
+}
+
+replay -> check: "different question,\nnot a repeat of one" { style: { stroke: "#64748b"; stroke-width: 3; bold: true } }
+
+n: "Compare ctam_miner.cpp:355, where the mining path does check DigestMeetsTarget explicitly — the primitive exists,\nthe replay just does not use it. A chain of headers all claiming an easy nBits replays as cleanly as the honest one." { class: note }

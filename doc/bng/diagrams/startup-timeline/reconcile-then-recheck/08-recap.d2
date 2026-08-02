@@ -1,0 +1,43 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+vars: { d2-config: { layout-engine: elk } }
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  settled: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 3; font-color: "#052e16"; bold: true } }
+  wrong: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a"; bold: true } }
+  open: { style: { fill: "#fffbeb"; stroke: "#b45309"; stroke-width: 3; stroke-dash: 3; font-color: "#451a03"; bold: true } }
+  item: { style: { fill: "#ffffff"; stroke: "#64748b"; font-color: "#0f172a" } }
+}
+
+t: "8 — Recap: settled, corrected, open" { class: title }
+
+s: "SETTLED" {
+  class: settled
+  a: "Reconcile then recheck, in that order,\nin Step 12 of AppInitMain." { class: item }
+  b: "The reconcile makes CTAM match the chain.\nIt does not check the chain." { class: item }
+  c: "The recheck asks a different question:\ndoes each header carry the work\nthe retarget rule requires?" { class: item }
+  d: "Cannot-tell never aborts startup;\nonly INVALID does." { class: item }
+}
+
+w: "CORRECTED — doc says this, code says otherwise" {
+  class: wrong
+  a: "\"no CTAM backend at that point\"\nIt exists from init.cpp:1309.\nThe real blockers: no tip, no linked\nancestry, no reconciled trunk." { class: item }
+  b: "\"so it runs in AppInitMain\"\nSo does the leveldb iteration.\nThe distinction is Step 12,\nafter chainstate load." { class: item }
+  c: "Sites: validation.h:459-460,\nChangeLog.md §2.5" { class: item }
+}
+
+o: "OPEN — idea, not a decision" {
+  class: open
+  a: "ReplayAndCommitRun already holds each\nstep's digest and drops it. Asserting\nDigestMeetsTarget per step is free." { class: item }
+  b: "Would make reset+replay self-verifying\nfor the energy dial." { class: item }
+  c: "Would NOT retire the startup recheck:\nstill reads difficulty off the header,\nstill does nothing on the no-op path." { class: item }
+}
+
+s -> w: { style: { stroke: "#94a3b8"; stroke-dash: 3 } }
+w -> o: { style: { stroke: "#94a3b8"; stroke-dash: 3 } }
+
+n: "Full reasoning, with line references, in ../README.md." { class: note }

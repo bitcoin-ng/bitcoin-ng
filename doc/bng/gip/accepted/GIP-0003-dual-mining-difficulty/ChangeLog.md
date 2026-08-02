@@ -47,19 +47,32 @@ New `GetNextCtamMajor(pindexPrev, params)`. It moves only at a retarget boundary
 
 - observed timespan clamped to `[target/4, target×4]` (Core's rule, verbatim);
 - `≤ target/2` → `+1`; `≥ target×2` → `−1`; anything between → `0` (the deliberate dead zone);
-- result clamped to `[BNG_MAJOR_WORK_CTX_SIZE_DEFAULT (27), UINT16_MAX]`;
+- result clamped to `[BNG_MAJOR_WORK_CTX_SIZE_DEFAULT (27), BNG_MAJOR_WORK_CTX_SIZE_MAX (63)]`;
 - integer arithmetic only — no floating point on a consensus path.
 
 The `{-1, 0, +1}` cap (§5.3) halves the nominal 4× jump limit to 2× per adjustment, because a
 memory step also *evicts* miners who cannot hold the context; see [model/README.md](model/README.md)
 for why a `+2` step measures nearer 5.6× than 4×.
 
-### 1.4 Chainwork is unchanged
+### 1.4 Chainwork prices both dials
 
-`nBits` alone feeds chainwork (§5.2). `nMajorWorkCtxSize` contributes nothing, by design — a
-per-block joules-to-bytes exchange rate on the chain-selection path was rejected. Memory acts in
-aggregate: raising the exponent slows the network, and the next energy week reads that slowdown
-out of the timings.
+**Reversed 2026-08-02.** Chainwork was originally `nBits`-only; it now measures *attempts × cost
+per attempt*:
+
+```
+GetBlockProof(block) = attempts << (nMajorWorkCtxSize − BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)
+```
+
+A `+1` memory step doubles a block's contribution. At the floor the shift is zero, so the value is
+bit-for-bit Bitcoin Core's and every existing chainwork constant stays valid until the dial moves.
+`GetBlockEnergyProof` keeps Core's attempts-only expression under its own name.
+
+The original argument — memory acts in aggregate, so a per-block term would double-count — does not
+survive: the energy retarget is a controller over inter-block *time*, not over cost, so after a
+memory step and the following retarget, blocks cost twice as much and accrue the same `nBits`
+work as before. See [plan.md §5.2](plan.md) and
+[fast-forward-vs-rewind-of-ctam-overlay.md §7](fast-forward-vs-rewind-of-ctam-overlay.md), which
+also records the accepted centralisation trade.
 
 ### 1.5 Timespan and chainparams
 
@@ -183,8 +196,9 @@ parent's height/hash/context size, the parent index and the active tip.
   and can only be checked once the parent index is known.
 - `BlockTreeDB::LoadBlockIndexGuts` no longer rechecks PoW on reload (`src/node/blockstorage.cpp`).
   The old check was `CheckProofOfWork(hash, nBits, …)` — energy dial only, and stateless, which BNG
-  cannot do. **Removing it outright was wrong and is being replaced, not restored:** a startup
-  recheck over the last *N* blocks (Core's `DEFAULT_CHECKBLOCKS = 6`) using the *full* BNG work
+  cannot do. **Removing it outright was wrong and has been replaced, not restored** (2026-08-02):
+  `RecheckRecentBlockProofs` (`src/validation.h`) rechecks the last *N* blocks (`-checkblocks`,
+  default Core's `DEFAULT_CHECKBLOCKS = 6`; `0` means the whole chain) with the *full* BNG work
   check — the trusted `WorkRequirements` triple from `GetNextWorkRequirements`, bound by
   `CheckHeaderProofOfWork`, then the CTA-SHA256 digest via `CtamMiningBackend::VerifyHeader`. That
   covers `nMajorWorkCtxSize` and `nMinorWorkRounds`, which the deleted check never did.
@@ -196,9 +210,24 @@ parent's height/hash/context size, the parent index and the active tip.
   treat as a corrupt index. So the work is wiring, not new validation logic.
 
   It cannot live inside the leveldb iteration — there is no tip and no CTAM backend at that point —
-  so it runs after `LoadBlockIndex`, next to the one-time reconcile in `AppInitMain` (§4.4). Depth
-  is bounded by `rewind_usable_depth`, which is what the 288-entry journal is for. Tracked in
-  `TODO`.
+  so it runs in `AppInitMain` (§4.4). Depth is bounded by `rewind_usable_depth`, read from one
+  `/status` call before `cs_main` is taken; that runway is what the 288-entry journal is for.
+
+  **Ordering, decided deliberately: it runs *after* the one-time reconcile, not before.** After the
+  reconcile the trunk sits at the active tip, so all *N* checks are rewinds from a state the node
+  has just declared aligned. Before it, the trunk sits wherever it persisted, so a check could be a
+  forward replay from exactly the state whose integrity is in question — and a failure could not be
+  told apart from a stale trunk, which is the one distinction this check exists to make.
+
+  Blocks are checked oldest-first so CTAM's retained verification lineage extends one branch *N*
+  times rather than replaying the ancestry *N* times. `cs_main` is held across the whole batch,
+  because a trunk commit between two headers would clear CTAM's branch registry mid-run — the same
+  reason `ProcessNewBlockHeaders` holds it across its batch.
+
+  The full startup-order analysis — the reconcile's three paths, why a replay is *not* a proof
+  check, and a correction to the "no CTAM backend at that point" clause above — is in
+  [`diagrams/startup-timeline/`](../../../diagrams/startup-timeline/README.md), with a diagram deck
+  in [`reconcile-then-recheck/`](../../../diagrams/startup-timeline/reconcile-then-recheck/README.md).
 - `GenerateLegacySha256dBlock` is gone from `src/rpc/mining.cpp`; there is no non-CTAM mining path
   left. `CtamMiningBackend::Enabled()` and `-ctammining` were removed with it — CTAM is mandatory
   ([harden-ctam-mining.md](harden-ctam-mining.md)).
@@ -393,7 +422,7 @@ separate open question (§4.4 / Q2).
 ### Unit (`src/test/`)
 
 `pow_tests.cpp` (+259) — week parity from parent MTP; memory clamp and floor; dead-zone
-boundaries; the inactive dial carrying forward; chainwork ignoring the memory dial;
+boundaries; the inactive dial carrying forward; chainwork pricing the memory dial (§1.4);
 `CheckHeaderProofOfWork` binding the period requirement before the digest; the batch prefilter
 using the active tip only inside a shared period.
 
@@ -463,9 +492,12 @@ retained for provenance only.
 
 ## 10. Deliberately not done
 
-- No consensus maximum for `nMajorWorkCtxSize` — only the daemon's physical ceiling of 63 is
-  encoded. Open question.
-- No memory contribution to chainwork (§5.2).
+- ~~No consensus maximum for `nMajorWorkCtxSize`~~ — **closed 2026-08-02.**
+  `BNG_MAJOR_WORK_CTX_SIZE_MAX = 63` is now a consensus bound, enforced statelessly in
+  `CheckBlockHeader` beside the floor and clamped in `GetNextCtamMajor`. It had to close: it is
+  what bounds `GetBlockProof`'s chainwork shift (§1.4), and a bound living in one daemon build is
+  not a bound.
+- ~~No memory contribution to chainwork~~ — **closed 2026-08-02**, see §1.4 and §5.2.
 - Regtest retargeting stays opt-in behind `-test=powretargeting`; upstream frozen-difficulty
   behaviour remains the regtest default.
 - Remaining known gaps are tracked in [open-work-items-post-reorg.md](open-work-items-post-reorg.md)

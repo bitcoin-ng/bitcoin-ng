@@ -191,8 +191,8 @@ the code today holds one anyway, §8 says so explicitly.
    `DigestMeetsTarget`. Pure integer math over values already in hand.
 4. **Context-free header checks** — `CheckBlockHeader`
    ([`src/validation.cpp:3966`](../../src/validation.cpp#L3966)): serialized
-   size, `nMajorWorkCtxSize` floor, `nMinorWorkRounds` fixed value. Deliberately
-   carries no lock annotation.
+   size, `nMajorWorkCtxSize` floor and consensus maximum, `nMinorWorkRounds`
+   fixed value. Deliberately carries no lock annotation.
 5. **Context-free block checks** — `CheckBlock`
    ([`src/validation.cpp:4067`](../../src/validation.cpp#L4067)) and
    `IsBlockMutated`. Structure, merkle, size, coinbase shape.

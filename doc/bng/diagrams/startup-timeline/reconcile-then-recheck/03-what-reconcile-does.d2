@@ -1,0 +1,41 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+vars: { d2-config: { layout-engine: elk } }
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  step: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+  focus: { style: { fill: "#ffedd5"; stroke: "#c2410c"; stroke-width: 3; font-color: "#431407"; bold: true } }
+  done: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 3; font-color: "#052e16"; bold: true } }
+  costly: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 2; font-color: "#450a0a" } }
+  authority: { shape: cylinder; style: { fill: "#ede9fe"; stroke: "#6d28d9"; stroke-width: 3; font-color: "#2e1065"; bold: true } }
+}
+
+t: "3 — The reconcile: force CTAM to match the chain (EnsureCtamAlignedTo, ctam_sync.cpp:87)" { class: title }
+
+dir: "Direction of authority" {
+  chain: "BNG block index on disk\nAUTHORITATIVE" { class: authority }
+  ctam: "CTAM trunk\nderived cache, never the source of truth\n(persistence-n-reconciliation.md, Contract #1)" { class: step }
+  chain -> ctam: "is made to match" { style: { stroke: "#6d28d9"; stroke-width: 3; bold: true } }
+}
+
+algo: "The three paths" {
+  q: "GET /status\nbng_height + bng_block_hash == target?" { class: focus }
+
+  p1: "1. YES → return\n(one AdminSaveState first if live state\nand persistence disagree)\nZERO headers hashed" { class: done }
+
+  p2: "2. NO, but LastCommonAncestor is reachable\nrewind the trunk to it via the journal,\nthen ReplayAndCommitRun forward to the target" { class: step }
+
+  p3: "3. No usable checkpoint\nAdminReset(persist=true),\nreplay from genesis" { class: costly }
+
+  q -> p1: "the normal restart" { style: { stroke: "#15803d"; stroke-width: 3; bold: true } }
+  q -> p2: "after a reorg /\nunclean shutdown"
+  q -> p3: "fallback" { style: { stroke: "#b91c1c"; stroke-dash: 3 } }
+}
+
+dir -> algo
+
+n: "The reconcile never checks the chain against CTAM — it declares the chain correct and rebuilds CTAM to agree.\nAfterwards the trunk sits at the active tip by construction. That is the precondition slide 4 needs." { class: note }

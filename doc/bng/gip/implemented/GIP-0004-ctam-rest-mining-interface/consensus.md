@@ -612,16 +612,23 @@ which turns the DoS into a hard liveness failure:
 For these nodes, a forced backward move with no rewind primitive is
 unrecoverable, not just slow.
 
-### Mitigation: bounded recovery via `POST /admin/trunk/rewind`
+### Mitigation: bounded recovery via branch rewind
 
-The `/admin/trunk/rewind` primitive specified in `protocol-extension.md` bounds
-recovery cost to the size of the disturbance instead of the size of history:
+> **Route renamed since this was written.** The primitive specified in
+> `protocol-extension.md` as `POST /admin/trunk/rewind` was retired in CTAM
+> 0.4.0 and is now the three-call branch sequence. The argument below is
+> unaffected — only step 2's transport changed.
+
+The rewind primitive bounds recovery cost to the size of the disturbance instead
+of the size of history:
 
 1. Compare CTAM's live `(bng_height, bng_block_hash)` against the node's active
    chain to find the common ancestor.
-2. `POST /admin/trunk/rewind` with the current tip `(tip_height, tip_block_hash)`
-   and the common-ancestor target `(back_to_height, back_to_block_hash)` to move
-   the trunk backward to the fork point in a single jump.
+2. Create an empty branch, `POST /branches/{key}/rewind` with the current tip
+   `(tip_height, tip_block_hash)` and the common-ancestor target
+   `(back_to_height, back_to_block_hash)` — plus both checkpoints' context sizes
+   — then commit that branch to move the trunk backward to the fork point in a
+   single jump.
 3. Fast-forward only the new branch's blocks with the existing keep-branch +
    commit replay loop.
 

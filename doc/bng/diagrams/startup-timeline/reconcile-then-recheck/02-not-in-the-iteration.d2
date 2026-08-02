@@ -1,0 +1,45 @@
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+vars: { d2-config: { layout-engine: elk } }
+
+classes: {
+  title: { shape: text; near: top-center; style: { font-size: 26; bold: true; font-color: "#0f172a" } }
+  note: { shape: text; near: bottom-center; style: { font-size: 14; italic: true; font-color: "#475569" } }
+  wrong: { style: { fill: "#fef2f2"; stroke: "#b91c1c"; stroke-width: 3; font-color: "#450a0a" } }
+  blocker: { style: { fill: "#ffedd5"; stroke: "#c2410c"; stroke-width: 3; font-color: "#431407"; bold: true } }
+  fact: { style: { fill: "#f0fdf4"; stroke: "#15803d"; stroke-width: 2; font-color: "#052e16" } }
+  need: { style: { fill: "#f1f5f9"; stroke: "#64748b"; font-color: "#0f172a" } }
+}
+
+t: "2 — Why the check cannot run inside the leveldb iteration (one stated reason is wrong)" { class: title }
+
+claimed: "STATED IN ChangeLog §2.5 / validation.h:459\n\"there is no tip and no CTAM backend at that point\"" {
+  class: wrong
+
+  half: "✗ \"no CTAM backend\" is FALSE" { class: wrong }
+  ev: "CtamMiningBackend is constructed at init.cpp:1309,\nbefore LoadChainstate is even called.\nThe daemon is a hard prerequisite and is already running." { class: fact }
+
+  half -> ev: "because"
+}
+
+real: "THE THREE REAL BLOCKERS" {
+  class: blocker
+
+  b1: "1. No tip\nLoadChainTip() runs after LoadBlockIndex().\nThe recheck walks back N from the tip." { class: blocker }
+  b2: "2. No linked ancestry mid-loop\nEntries arrive in leveldb key order; pprev / nHeight\nare assigned by the sort pass afterwards." { class: blocker }
+  b3: "3. No reconciled trunk\nThe daemon being UP ≠ its trunk pointing at THIS chain.\nCtamNodeSync is not constructed until init.cpp:2008." { class: blocker }
+
+  n1: "→ nothing to walk back from" { class: need }
+  n2: "→ no pindexPrev, so no ExpectedWorkRequirements" { class: need }
+  n3: "→ the trunk sits wherever it persisted,\npossibly on an abandoned branch" { class: need }
+
+  b1 -> n1
+  b2 -> n2
+  b3 -> n3
+}
+
+claimed -> real: "the interesting reasons\nare the other ones" { style: { stroke: "#c2410c"; stroke-width: 3; bold: true } }
+
+n: "Blocker 3 is what forces the ordering on slide 4. Blocker 2 matters because BNG's work requirement is\nbranch-period-constant, not a function of height — it cannot be derived without the connected parent." { class: note }

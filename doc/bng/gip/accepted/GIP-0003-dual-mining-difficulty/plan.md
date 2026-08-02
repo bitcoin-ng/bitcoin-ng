@@ -186,36 +186,59 @@ Consequences, all deliberate:
 - `PermittedDifficultyTransition` needs no change: a carry-forward at an interval height is
   always inside the permitted band, and off-interval it is exact equality.
 
-### 5.2 Chainwork — **`nBits`-only. Decided 2026-07-28.**
+### 5.2 Chainwork — **both dials. Decided 2026-08-02, superseding the `nBits`-only rule of 2026-07-28.**
 
-`GetBlockProof` ([`src/chain.cpp:126`](../../../../../src/chain.cpp#L126)) stays exactly as
-inherited: a block's chainwork contribution is `2^256 / (target + 1)`, derived from `nBits` and
-nothing else. `nMajorWorkCtxSize` does **not** weight it, and `FindMostWorkChain` never consults
-CTAM.
+`GetBlockProof` ([`src/chain.cpp`](../../../../../src/chain.cpp)) prices *attempts × cost per
+attempt*:
 
-Why there is no per-block memory term:
+```
+attempts << (nMajorWorkCtxSize − BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)
+```
 
-- `nBits` is a per-attempt success probability, so a single header *does* carry enough information
-  to state its own expected cost. `nMajorWorkCtxSize` prices how expensive an attempt is, not how
-  many were made — there is nothing in one block to approximate or correct against. Any per-block
-  conversion would be an invented normalization constant between joules and bytes, and it would sit
-  on the chain-selection path, where it is precisely the wrong place to be arguing about units.
-- Memory is priced **per epoch, in aggregate**, and needs no chainwork term to do it. Raising
-  the exponent by 1 step makes every attempt 2× more expensive, so the network's effective
-  throughput falls by that factor. Blocks slow down, and the next energy retarget observes exactly
-  that — averaged across the whole period, over every miner at once. The memory dial is
-  already fully expressed in the timing that `nBits` reads; adding a per-miner term on top would
-  count it twice.
+A `+1` memory step doubles the block's chainwork contribution. At the floor the shift is zero and
+the value is bit-for-bit what Bitcoin Core would compute, so every existing chainwork constant
+stays valid until the dial actually moves. The full specification, including why the normalisation
+base must be a compile-time constant rather than a chain-wide minimum, is
+[fast-forward-vs-rewind-of-ctam-overlay.md §7](fast-forward-vs-rewind-of-ctam-overlay.md).
 
-Consequences:
+`FindMostWorkChain` still never consults CTAM: it compares `nChainWork`, and the memory factor
+enters through the header field, not through daemon state.
+
+#### What the superseded rule got wrong
+
+The 2026-07-28 argument was that memory is priced *per epoch, in aggregate* — a `+1` step makes
+every attempt 2× more expensive, throughput falls, blocks slow, and the next energy retarget reads
+that from the timing — so a per-block memory term would count it twice.
+
+The double-counting claim does not hold. The energy retarget moves `nBits` so that *blocks arrive
+on schedule*; it does not restore the pre-step chainwork accrual rate, because it is a controller
+over inter-block time, not over cost. After a `+1` step and the following energy retarget, blocks
+cost twice as much to produce and accrue the same `nBits`-derived work as before. A branch that
+legitimately ran at a lower memory dial could therefore outcompete one that cost strictly more to
+produce. Chain selection's one job is to track cost; a rule that ignores half the cost function is
+the worse failure.
+
+The "invented normalization constant between joules and bytes" objection also mis-stated the
+choice. The multiplier is not a units conversion: it is the *same* unit — expected attempts —
+scaled by how many times more expensive one attempt became, which the protocol already defines
+exactly as `2^Δexponent`.
+
+#### Consequences that survive unchanged
 
 - Both dials are consensus-determined from the parent chain, so a miner has no freedom to pick
   either one and no way to buy chainwork with a memory choice.
 - Two competing branches *can* disagree on week parity — parity comes from parent MTP, and the
   branches' MTPs can fall on opposite sides of a week boundary — so one branch retargets energy
-  while the other freezes it. Chain selection still compares `nBits`-derived work only, and the
-  gap between them is bounded by the same 4× clamp. This is what reorg test 1 (parity divergence)
-  pins, and reorg test 6 asserts the `nBits`-only rule directly.
+  while the other freezes it. The gap between their energy targets stays bounded by the same 4×
+  clamp; the memory dials now also differ by at most one step per period, bounded the same way.
+
+#### The trade being accepted
+
+A miner already holding ample RAM now gains twice from a high memory dial: it evicts competitors
+who cannot hold the context, *and* its blocks count double weight in chain selection. This is a
+knowingly accepted centralisation pressure, argued in
+[fast-forward-vs-rewind-of-ctam-overlay.md §7.5](fast-forward-vs-rewind-of-ctam-overlay.md). If it
+proves too strong the lever is the exponent step cap (§5.3), not the chainwork formula.
 
 ### 5.3 Memory step range — **`{-1, 0, +1}`. Decided 2026-07-28.**
 
