@@ -104,6 +104,27 @@ std::optional<unsigned int> CtamTestDiffBitsOverride()
     return static_cast<unsigned int>(bits);
 }
 
+//! The trusted work requirement for the block following `pindexPrev`, including
+//! the `-ctamtestdiffbits` exception.
+//!
+//! Every path that needs the expected tuple goes through here, so the startup
+//! recheck cannot drift from what ContextualCheckBlockHeader enforced when the
+//! same block was first accepted.
+WorkRequirements ExpectedWorkRequirements(const CBlockIndex* pindexPrev, const CBlockHeader& block,
+                                          const Consensus::Params& consensusParams)
+{
+    WorkRequirements expected{GetNextWorkRequirements(pindexPrev, &block, consensusParams)};
+
+    // -ctamtestdiffbits lets the functional suite pin an easy energy target.
+    // Fold the exception into the trusted tuple here so the rest of validation
+    // still consumes exactly one expected value.
+    if (const std::optional<unsigned int> ctam_test_bits{CtamTestDiffBitsOverride()};
+        ctam_test_bits && block.nBits == *ctam_test_bits) {
+        expected.nBits = *ctam_test_bits;
+    }
+    return expected;
+}
+
 node::CtamVerificationResult CheckCtamProofOfWork(const CBlockHeader& block,
                                                   const WorkRequirements& expected,
                                                   const CBlockIndex* pindexPrev,
@@ -3973,6 +3994,14 @@ static bool CheckBlockHeader(const CBlockHeader& block, BlockValidationState& st
     if (block.nMajorWorkCtxSize < BNG_MAJOR_WORK_CTX_SIZE_DEFAULT) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-major-work-ctx-size", "major work context size is below the BNG floor");
     }
+    // The consensus ceiling on the memory dial. Stateless, so it belongs beside
+    // the floor rather than next to the contextual "bad-ctam-major" equality
+    // check: it must hold for every header on every path, including ones that
+    // never connect to a parent, because GetBlockProof() shifts chainwork by
+    // (nMajorWorkCtxSize - floor) and only this bound keeps that shift finite.
+    if (block.nMajorWorkCtxSize > BNG_MAJOR_WORK_CTX_SIZE_MAX) {
+        return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-major-work-ctx-size", "major work context size is above the BNG consensus maximum");
+    }
     if (block.nMinorWorkRounds > BNG_MINOR_WORK_ROUNDS_MAX) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-minor-work-rounds", "minor work rounds exceed the SHA-256 round limit");
     }
@@ -4248,15 +4277,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     // nMinorWorkRounds are peer-supplied claims until the equality checks prove
     // otherwise. See doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/unified-pow-check.md.
     const Consensus::Params& consensusParams = chainman.GetConsensus();
-    WorkRequirements expected{GetNextWorkRequirements(pindexPrev, &block, consensusParams)};
-
-    // -ctamtestdiffbits lets the functional suite pin an easy energy target.
-    // Fold the exception into the trusted tuple here so the rest of validation
-    // still consumes exactly one expected value.
-    if (const std::optional<unsigned int> ctam_test_bits{CtamTestDiffBitsOverride()};
-        ctam_test_bits && block.nBits == *ctam_test_bits) {
-        expected.nBits = *ctam_test_bits;
-    }
+    const WorkRequirements expected{ExpectedWorkRequirements(pindexPrev, block, consensusParams)};
 
     if (block.nBits != expected.nBits) {
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-diffbits", "incorrect proof of work");
@@ -4797,6 +4818,98 @@ bool Chainstate::LoadChainTip()
     }
 
     return true;
+}
+
+RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, int nblocks)
+{
+    node::CtamMiningBackend* backend{chainman.GetCtamMiningBackend()};
+    if (backend == nullptr) {
+        return {RecentProofRecheckStatus::CANNOT_TELL, 0, "node-scoped CTAM backend is not initialized"};
+    }
+
+    // One /status read, outside cs_main, to learn how far back the daemon can
+    // actually rewind. Asking for more than the runway allows would produce a
+    // "cannot tell" we could have predicted, so bound the depth instead.
+    uint64_t rewind_runway{0};
+    try {
+        rewind_runway = backend->SharedClient()->Status().rewind_usable_depth;
+    } catch (const std::exception& e) {
+        return {RecentProofRecheckStatus::CANNOT_TELL, 0,
+                strprintf("could not read CTAM status: %s", e.what())};
+    }
+
+    LOCK(cs_main);
+
+    const CBlockIndex* tip{chainman.ActiveChain().Tip()};
+    if (tip == nullptr || tip->nHeight == 0) {
+        return {RecentProofRecheckStatus::OK, 0, {}};
+    }
+
+    // Genesis has no parent, so it has no period requirement to be checked
+    // against; the deepest checkable block is height 1.
+    int depth{nblocks <= 0 ? tip->nHeight : std::min(nblocks, tip->nHeight)};
+    std::string bound_note;
+    if (static_cast<uint64_t>(depth) > rewind_runway + 1) {
+        // Verifying the tip itself is a rewind of zero blocks, so a runway of
+        // `d` reaches `d + 1` blocks back from the tip.
+        depth = static_cast<int>(rewind_runway) + 1;
+        bound_note = strprintf(" (bounded by CTAM rewind runway of %u)", rewind_runway);
+    }
+    if (depth <= 0) {
+        return {RecentProofRecheckStatus::CANNOT_TELL, 0, "CTAM has no live rewind runway"};
+    }
+
+    // Oldest-first: each header's verification branch becomes the next one's
+    // clone source, so this is one branch extended `depth` times rather than
+    // `depth` independent replays of the ancestry.
+    std::vector<const CBlockIndex*> to_check;
+    to_check.reserve(depth);
+    for (const CBlockIndex* walk{tip}; walk != nullptr && std::ssize(to_check) < depth; walk = walk->pprev) {
+        if (walk->pprev == nullptr) break;
+        to_check.push_back(walk);
+    }
+    std::reverse(to_check.begin(), to_check.end());
+
+    const Consensus::Params& consensusParams{chainman.GetConsensus()};
+    int checked{0};
+    for (const CBlockIndex* pindex : to_check) {
+        const CBlockIndex* pindexPrev{pindex->pprev};
+        const CBlockHeader header{pindex->GetBlockHeader()};
+        const WorkRequirements expected{ExpectedWorkRequirements(pindexPrev, header, consensusParams)};
+
+        // The header half of the rule first: it is pure, so a mismatch here is
+        // unambiguous index corruption and costs no daemon round-trip.
+        if (!CheckHeaderProofOfWork(header, expected, consensusParams)) {
+            return {RecentProofRecheckStatus::INVALID, checked,
+                    strprintf("block %s at height %d does not match its period's work requirement",
+                              pindex->GetBlockHash().ToString(), pindex->nHeight)};
+        }
+
+        const node::CtamVerificationResult result{
+            backend->VerifyHeader(header, expected, consensusParams,
+                                  pindexPrev->nHeight, pindexPrev->GetBlockHash(),
+                                  pindexPrev->nMajorWorkCtxSize, pindexPrev, tip)};
+        switch (result.status) {
+        case node::CtamVerificationStatus::VALID:
+            ++checked;
+            break;
+        case node::CtamVerificationStatus::INVALID_HEADER:
+            return {RecentProofRecheckStatus::INVALID, checked,
+                    strprintf("block %s at height %d: %s",
+                              pindex->GetBlockHash().ToString(), pindex->nHeight, result.detail)};
+        case node::CtamVerificationStatus::BRANCH_STATE_MISMATCH:
+        case node::CtamVerificationStatus::TRUNK_MOVED:
+        case node::CtamVerificationStatus::BACKEND_UNAVAILABLE:
+            // Cannot tell. The taxonomy exists precisely so this is not
+            // reported as corruption, and startup does not abort on it.
+            return {RecentProofRecheckStatus::CANNOT_TELL, checked,
+                    strprintf("block %s at height %d: %s (code=%s)",
+                              pindex->GetBlockHash().ToString(), pindex->nHeight,
+                              result.detail, result.problem_code)};
+        }
+    }
+
+    return {RecentProofRecheckStatus::OK, checked, bound_note};
 }
 
 CVerifyDB::CVerifyDB(Notifications& notifications)

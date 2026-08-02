@@ -81,31 +81,34 @@ GIP-0003 dual-mining difficulty reorg follow-up tasks:
         the one-time reconcile in AppInitMain (ChangeLog.md §4.4).
         Unrelated to the FF instance (§5), which §8.6 shrinks to PRESYNC alone.
 
-    ☐ replace (not restore) the PoW recheck deleted from LoadBlockIndexGuts.
-        Deleted in 574d72bfba (2026-07-20), inside GIP-0003, as collateral of the CTAM-mandatory
-        sweep that removed Enabled()/-ctammining. Rewind landed server-side 2026-07-22, two days
-        later, so at the time there was genuinely nothing to check with. ChangeLog.md §2.5 updated.
-        The old check was energy-only and stateless: CheckProofOfWork(hash, nBits, ...).
-        The replacement is the full BNG work check over the last N blocks:
-            - GetNextWorkRequirements()  -> trusted WorkRequirements triple
-            - CheckHeaderProofOfWork()   -> binds nBits + nMajorWorkCtxSize + nMinorWorkRounds
-            - CtamMiningBackend::VerifyHeader() -> CTA-SHA256 digest
-        Use VerifyHeader (-> VerifyHeaderOnce) directly; it already does everything this needs:
-            - rewinds a branch to a historical parent          (ctam_miner.cpp:646 RewindBranch)
-            - handles parent-below-trunk, which IS this case   (:551 parent_is_trunk_ancestor)
-            - already enforces the runway bound                (:644 "outside the live rewind runway")
-            - retained lineage: N blocks in order = one branch extended N times, not N replays
-            - typed outcomes: BRANCH_STATE_MISMATCH is "cannot tell", NOT "index corrupt".
-              Startup must not abort on it - that distinction is the whole point of the taxonomy.
-        So this is wiring, not new validation logic.
-        N defaults to Core's DEFAULT_CHECKBLOCKS = 6, bounded above by rewind_usable_depth.
-        Cannot run inside the leveldb iteration (no tip, no CTAM backend yet) - runs after
-        LoadBlockIndex, beside the one-time reconcile in AppInitMain (ChangeLog.md §4.4).
-        NB decide deliberately: recheck BEFORE or AFTER that reconcile? After = trunk sits at the
-        tip, so all N checks rewind. Before = trunk wherever it persisted, possibly a forward replay.
+    ☑ replace (not restore) the PoW recheck deleted from LoadBlockIndexGuts. DONE 2026-08-02.
+        RecheckRecentBlockProofs() in src/validation.{h,cpp}; wired into AppInitMain right after
+        the one-time CTAM reconcile. Runs the full BNG work check (GetNextWorkRequirements ->
+        CheckHeaderProofOfWork -> CtamMiningBackend::VerifyHeader) over the last -checkblocks
+        blocks (default 6, 0 = whole chain), oldest-first so the retained lineage extends one
+        branch N times. Depth bounded by rewind_usable_depth from one /status read taken before
+        cs_main; cs_main is then held across the whole batch so a commit cannot clear CTAM's
+        branch registry mid-run. Typed outcome: INVALID -> InitError, CANNOT_TELL -> log and
+        continue, OK -> log. The BEFORE/AFTER question is decided AFTER, and why is recorded in
+        ChangeLog.md §2.5.
 
-    ☐ fix GetBlockProof to include the memory factor in chainwork, so that chainwork measures *attempts × cost per attempt* rather than attempts alone. 
-        see `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/getblockproof-memory-factor.md` for the current state of the discussion.
+    ☑ fix GetBlockProof to include the memory factor in chainwork, so that chainwork measures
+      *attempts × cost per attempt* rather than attempts alone. DONE 2026-08-02.
+        GetBlockProof = attempts << (nMajorWorkCtxSize - 27); GetBlockEnergyProof keeps Core's
+        attempts-only expression. BNG_MAJOR_WORK_CTX_SIZE_MAX = 63 became a consensus bound
+        (CheckBlockHeader, and GetNextCtamMajor's clamp) because it is what keeps the shift finite.
+        Spec is fast-forward-vs-rewind-of-ctam-overlay.md §7 (C1/C2/C3) -- the file named here
+        previously, getblockproof-memory-factor.md, never existed. One deliberate deviation from
+        §7.6, recorded there as §7.6.1: GetBlockProofEquivalentTime keeps GetBlockProof(tip) as its
+        divisor, because its numerator is a chainwork difference and an energy-only divisor would
+        skew by 2^(ctx-27) even at a constant dial.
+        FOLLOW-UP (left for the test pass, per instruction):
+          - src/test/pow_tests.cpp:188 asserts equal work at unequal ctx -- now false by design;
+            :197-203 "lower memory, more work wins" needs its nBits gap widened to still dominate.
+          - reorg test 6 asserted the nBits-only rule; rewrite to assert the doubling.
+          - feature_dual_pow.py phase C can now observe chainwork accrual changing on a memory step.
+          - presync.md §3.1 gets more urgent: claimed headers work now scales by an unproven,
+            attacker-chosen dial (bounded at 2^36).
 
     ☐ restart from first principles and define the consensus rules for dual-mining difficulty, and ensure that the codebase implements them correctly. See `doc/bng/consensus-rules.md` for the current state of the rules.
 
@@ -119,4 +122,40 @@ GIP-0003 dual-mining difficulty reorg follow-up tasks:
 
     ☐ fix the rest of the broken functional tests in `broken_tests.md` and ensure that all tests pass with the new dual-mining difficulty rules.  
 
+Follow-ups checks of potential bugs/oddities in the codebase:
+    (surfaced while mapping `doc/bng/diagrams/consensus-call-graph/`; reasoned from code, none run)
+
+    ☐ reachable `assert(pindexLast)` on a CTAM cannot-tell.
+        net_processing.cpp ProcessHeadersMessage: the `return` is inside `if (state.IsInvalid())`.
+        ContextualCheckBlockHeader turns BRANCH_STATE_MISMATCH / TRUNK_MOVED / BACKEND_UNAVAILABLE
+        into state.Error() = M_ERROR, so IsInvalid() is false and control falls through.
+        ProcessNewBlockHeaders only writes *ppindex for accepted headers, so a cannot-tell on the
+        FIRST header of a batch leaves pindexLast == nullptr at the assert. Daemon down + one
+        HEADERS message is enough. Core never reaches this state.
+        Likely fix: `if (!processed) { ...; return; }` unconditionally, logging the cannot-tell and
+        dropping the batch without touching the peer (same policy as CheckHeadersPoW's untrusted case).
+
+    ☐ memory dial is unconstrained during headers presync.
+        HeadersSyncState accumulates the 2-D GetBlockProof but its only difficulty rule,
+        PermittedDifficultyTransition, constrains nBits only. During IBD the batch's parent is not
+        in our index and the claimed heights are past the tip's period, so the tuple prefilter
+        degrades to DeriveTarget(nBits) and says nothing about nMajorWorkCtxSize.
+        Bounded at 2^36 by BNG_MAJOR_WORK_CTX_SIZE_MAX and backstopped by "bad-ctam-major" in
+        REDOWNLOAD, so this is cost, not soundness. Same item as presync.md §3.1.
+        Decide: add a ±1-per-period memory-dial transition rule to presync, or declare the
+        REDOWNLOAD backstop sufficient and write that down.
+
+    ☐ two `fCheckPOW` parameters, one dead one live, in the same file.
+        CheckBlockHeader's is unnamed/unused (BNG does no PoW there);
+        ContextualCheckBlockHeader's still gates the CTAM call. Rename or drop the dead one.
+
+    ☐ measure how often GetClaimedPeriodWorkRequirementsForHeaderBatch actually fires.
+        It needs an unconnectable batch whose claimed first height lands strictly inside the active
+        tip's current period - a narrow window. Confirm it earns its complexity before treating it
+        as a real anti-DoS layer.
+
+    ☐ confirm branch divergence vs master on block identity.
+        This branch has CBlockHeader::GetHash() live as the identity hash and src/headerssync.cpp
+        intact; a recorded master-side decision retired GetHash() for GetPowHash() and deleted
+        headerssync. Reconcile before merging either way.
 

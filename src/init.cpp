@@ -2014,6 +2014,36 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             return InitError(Untranslated(strprintf("Failed to align CTAM trunk state to the active chain: %s", e.what())));
         }
     }
+    // Re-verify the work proof of the most recent blocks in the index. This
+    // replaces the stateless nBits recheck Core runs inside
+    // BlockTreeDB::LoadBlockIndexGuts, which BNG cannot do there: the proof is
+    // a CTA-SHA256 replay against CTAM state.
+    //
+    // Deliberately *after* the reconcile above: the trunk then sits at the
+    // active tip, so every check is a rewind from a state the node has just
+    // declared aligned. Running before it would start from whatever persisted,
+    // and a failure could not be told apart from a stale trunk -- which is the
+    // one distinction this check exists to make.
+    //
+    // A "cannot tell" result is not a corrupt index and must not abort startup.
+    {
+        const RecentProofRecheckResult recheck{
+            RecheckRecentBlockProofs(chainman, args.GetIntArg("-checkblocks", DEFAULT_CHECKBLOCKS))};
+        switch (recheck.status) {
+        case RecentProofRecheckStatus::OK:
+            LogInfo("Re-verified the CTAM work proof of the last %d block(s)%s", recheck.blocks_checked, recheck.detail);
+            break;
+        case RecentProofRecheckStatus::CANNOT_TELL:
+            LogWarning("Could not re-verify recent CTAM work proofs after %d block(s): %s. "
+                       "This is not evidence of a corrupt block index; continuing.\n",
+                       recheck.blocks_checked, recheck.detail);
+            break;
+        case RecentProofRecheckStatus::INVALID:
+            return InitError(Untranslated(strprintf(
+                "Block index corruption: %s. Restart with -reindex to recover.", recheck.detail)));
+        }
+    }
+
     node.ctam_notifications = std::make_unique<node::CtamChainNotifications>(*node.ctam_sync);
     validation_signals.RegisterValidationInterface(node.ctam_notifications.get());
 

@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2022 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -123,7 +124,7 @@ void CBlockIndex::BuildSkip()
         pskip = pprev->GetAncestor(GetSkipHeight(nHeight));
 }
 
-arith_uint256 GetBlockProof(const CBlockIndex& block)
+arith_uint256 GetBlockEnergyProof(const CBlockIndex& block)
 {
     arith_uint256 bnTarget;
     bool fNegative;
@@ -138,6 +139,26 @@ arith_uint256 GetBlockProof(const CBlockIndex& block)
     return (~bnTarget / (bnTarget + 1)) + 1;
 }
 
+arith_uint256 GetBlockProof(const CBlockIndex& block)
+{
+    // Energy: expected hash attempts.
+    const arith_uint256 attempts{GetBlockEnergyProof(block)};
+    if (attempts == 0) return 0;
+
+    // Memory: cost per attempt, expressed relative to the floor.
+    const uint16_t ctx{std::max(block.nMajorWorkCtxSize, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
+    if (ctx > BNG_MAJOR_WORK_CTX_SIZE_MAX) return 0;
+    const unsigned shift{static_cast<unsigned>(ctx - BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
+    if (shift == 0) return attempts;
+
+    // Deterministic saturation. Unreachable in practice -- it needs
+    // attempts >= 2**220, i.e. a target <= 2**36 -- but consensus code must not
+    // rest on unreachability.
+    if ((attempts >> (256 - shift)) != 0) return ~arith_uint256(0);
+
+    return attempts << shift;
+}
+
 int64_t GetBlockProofEquivalentTime(const CBlockIndex& to, const CBlockIndex& from, const CBlockIndex& tip, const Consensus::Params& params)
 {
     arith_uint256 r;
@@ -148,6 +169,19 @@ int64_t GetBlockProofEquivalentTime(const CBlockIndex& to, const CBlockIndex& fr
         r = from.nChainWork - to.nChainWork;
         sign = -1;
     }
+    // Divide by the tip's *full* proof, not GetBlockEnergyProof(tip). The
+    // numerator is a chainwork difference, which now carries the memory factor
+    // in every term, so this quotient is a count of tip-equivalent blocks and
+    // the memory factor cancels exactly whenever nMajorWorkCtxSize is constant
+    // across the span -- which is the overwhelmingly common case, since the
+    // dial moves by at most one step per retarget period.
+    //
+    // Dividing a two-dimensional numerator by an energy-only denominator would
+    // instead overestimate by 2^(ctx-27) even at a *constant* dial, which is
+    // strictly worse than the residual skew left here. Removing that residual
+    // needs a separate cumulative energy-only accumulator on CBlockIndex; it is
+    // not worth a disk-format field for an estimate feeding only fScriptChecks
+    // and the stale-relay age limit.
     r = r * arith_uint256(params.nPowTargetSpacing) / GetBlockProof(tip);
     if (r.bits() > 63) {
         return sign * std::numeric_limits<int64_t>::max();

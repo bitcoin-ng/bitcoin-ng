@@ -250,9 +250,13 @@ public:
         bool starts_new_epoch{false};
     };
 
-    //! One retained fast-forward operand spans at most this many BNG blocks.
-    //! The daemon's default 16-operand journal can therefore cover up to 256
-    //! historical blocks, while the final segment-sized tail stays per-block.
+    //! One retained fast-forward operand spans at most this many BNG blocks,
+    //! while the final segment-sized tail stays per-block. Since CTAM 0.6.0 the
+    //! daemon's journal defaults to 288 operands, so a bulk prefix at this
+    //! segment size reaches far past any window a caller plans against. Never
+    //! infer the reachable depth from this constant and the configured journal
+    //! depth: plan against rewind_usable_depth from /status, which
+    //! max_backing_drift_bits can hold below the configured value.
     static constexpr size_t MAX_REPLAY_SEGMENT_BLOCKS{16};
 
     explicit CtamRestClient(const CTAMClientOptions& options);

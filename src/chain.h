@@ -1,5 +1,6 @@
 // Copyright (c) 2009-2010 Satoshi Nakamoto
 // Copyright (c) 2009-2022 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -161,7 +162,10 @@ public:
     //! Byte offset within rev?????.dat where this block's undo data is stored
     unsigned int nUndoPos GUARDED_BY(::cs_main){0};
 
-    //! (memory only) Total amount of work (expected number of hashes) in the chain up to and including this block
+    //! (memory only) Total amount of work in the chain up to and including this
+    //! block. Under GIP-0003 this is *cost*, not a hash count: each block
+    //! contributes its expected number of hashes scaled by its per-attempt
+    //! memory cost. See GetBlockProof().
     arith_uint256 nChainWork{};
 
     //! Number of transactions in this block. This will be nonzero if the block
@@ -355,6 +359,43 @@ protected:
     CBlockIndex& operator=(CBlockIndex&&) = delete;
 };
 
+/**
+ * The energy half of a block's proof: the expected number of CTA-SHA256
+ * attempts needed to meet `nBits`. Bitcoin Core's `GetBlockProof` expression,
+ * unchanged.
+ *
+ * This is *not* the chainwork contribution — see GetBlockProof(). Use this only
+ * where the quantity wanted is proportional to elapsed time or to hashrate,
+ * where the memory dial does not appear.
+ */
+arith_uint256 GetBlockEnergyProof(const CBlockIndex& block);
+
+/**
+ * A block's contribution to chainwork: *attempts × cost per attempt*.
+ *
+ * GIP-0003 gives mining two cost dimensions, and chain selection's one job is
+ * to track cost, so both appear here:
+ *
+ *   attempts << (nMajorWorkCtxSize - BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)
+ *
+ * A `+1` memory step doubles the block's contribution, matching the doubling of
+ * per-attempt memory cost. The shift is relative to the floor, so a
+ * floor-context block scores exactly what Bitcoin Core would score it and every
+ * existing chainwork number stays numerically identical while the dial sits at
+ * the floor.
+ *
+ * The normalisation base must be a compile-time constant, never a property of
+ * the chain: chainwork has to stay incremental, monotonic and prefix-stable
+ * across branches, and a chain-wide minimum or mean breaks all three (and is
+ * directly manipulable by including one low-context block).
+ *
+ * Defensive against an out-of-range dial: `block` may be a dummy index built
+ * from an unvalidated peer header (CalculateClaimedHeadersWork,
+ * HeadersSyncState), so this cannot assume CheckBlockHeader has run. Such a
+ * header scores zero, which can only under-count.
+ *
+ * See doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/fast-forward-vs-rewind-of-ctam-overlay.md §7.
+ */
 arith_uint256 GetBlockProof(const CBlockIndex& block);
 /** Return the time it would take to redo the work difference between from and to, assuming the current hashrate corresponds to the difficulty at tip, in seconds. */
 int64_t GetBlockProofEquivalentTime(const CBlockIndex& to, const CBlockIndex& from, const CBlockIndex& tip, const Consensus::Params&);

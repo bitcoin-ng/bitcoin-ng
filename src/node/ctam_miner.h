@@ -122,8 +122,10 @@ bool CtamTrunkMatchesBlock(const CtamRestClient::StatusResult& status, int heigh
 //!
 //! This is the **energy** dimension only. The memory dimension
 //! (`nMajorWorkCtxSize`) is not a target comparison at all: it is an equality
-//! check against the epoch's scheduled context size, and chainwork ignores it by
-//! design. `CheckHeaderProofOfWork` binds that dimension.
+//! check against the epoch's scheduled context size, bound by
+//! `CheckHeaderProofOfWork`. It is *priced* separately, in `GetBlockProof`,
+//! which multiplies these attempts by the per-attempt memory cost so chainwork
+//! measures total cost rather than attempts alone.
 //!
 //! Throws if `bits` does not encode a usable target. Unreachable while
 //! ContextualCheckBlockHeader binds nBits to the expected schedule first.

@@ -17,7 +17,20 @@
 
 static constexpr size_t BNG_HEADER_V2_SIZE = 119;
 static constexpr size_t BNG_HEADER_V2_NONCE_OFFSET = 115;
+//! Consensus floor for the memory dial, and the chainwork normalisation base
+//! used by GetBlockProof().
 static constexpr uint16_t BNG_MAJOR_WORK_CTX_SIZE_DEFAULT = 27;
+//! Consensus maximum for the memory dial.
+//!
+//! This is a *consensus* bound, not a restatement of the CTAM daemon's physical
+//! ceiling that happens to share the value. GetBlockProof() prices the memory
+//! dial as `attempts << (nMajorWorkCtxSize - BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)`,
+//! so the shift width — and with it the headroom of the cumulative chainwork
+//! sum — is only bounded because this maximum is enforced by every node. A
+//! bound that lived in one daemon build would not be a bound at all. See
+//! doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/fast-forward-vs-rewind-of-ctam-overlay.md
+//! §7.4.
+static constexpr uint16_t BNG_MAJOR_WORK_CTX_SIZE_MAX = 63;
 static constexpr uint8_t BNG_MINOR_WORK_ROUNDS_MAX = 64;
 static constexpr uint8_t BNG_MINOR_WORK_ROUNDS_FIXED = 16;
 

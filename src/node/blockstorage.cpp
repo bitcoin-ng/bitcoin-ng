@@ -139,10 +139,17 @@ bool BlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& /*consensusParams*
                 pindexNew->nStatus        = diskindex.nStatus;
                 pindexNew->nTx            = diskindex.nTx;
 
-                // CTAM-backed proof-of-work is state-sensitive and cannot be
-                // re-derived from the header hash alone; these headers were
-                // fully validated before being written to the index, so no
-                // stateless nBits recheck happens on reload.
+                // No proof-of-work recheck here. Core's stateless
+                // CheckProofOfWork(hash, nBits) has no BNG equivalent: the
+                // proof is a CTA-SHA256 replay against CTAM state, which this
+                // loop has neither (no tip, no backend, no trunk) and could not
+                // acquire without breaking the leveldb iteration.
+                //
+                // The replacement is RecheckRecentBlockProofs() (validation.h),
+                // run once at startup after the trunk reconcile. It checks the
+                // full BNG rule -- trusted period tuple, header field binding,
+                // CTA-SHA256 digest -- over the last -checkblocks blocks,
+                // instead of one stateless field over all of them.
                 pcursor->Next();
             } else {
                 LogError("%s: failed to read value\n", __func__);
@@ -1025,6 +1032,7 @@ bool BlockManager::ReadBlock(CBlock& block, const FlatFilePos& pos, const std::o
     // is performed by validation when the previous block index is available.
     if (::GetSerializeSize(block.GetBlockHeader()) != BNG_HEADER_V2_SIZE ||
         block.nMajorWorkCtxSize < BNG_MAJOR_WORK_CTX_SIZE_DEFAULT ||
+        block.nMajorWorkCtxSize > BNG_MAJOR_WORK_CTX_SIZE_MAX ||
         block.nMinorWorkRounds != BNG_MINOR_WORK_ROUNDS_FIXED) {
         LogError("Errors in block header at %s while reading block", pos.ToString());
         return false;

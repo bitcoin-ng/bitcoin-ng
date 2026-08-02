@@ -175,35 +175,70 @@ BOOST_AUTO_TEST_CASE(dual_pow_carries_inactive_difficulty)
     BOOST_CHECK_EQUAL(GetNextWorkRequired(parent, &candidate, consensus), parent->nBits);
 }
 
-BOOST_AUTO_TEST_CASE(chainwork_ignores_ctam_memory_difficulty)
+BOOST_AUTO_TEST_CASE(chainwork_prices_ctam_memory_difficulty)
 {
-    CBlockIndex low_memory;
-    low_memory.nBits = 0x207fffff;
-    low_memory.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT;
+    // GIP-0003 C1: chainwork is attempts x cost-per-attempt, normalised to the
+    // memory floor, so GetBlockProof(block) == attempts << (ctx - floor).
+    CBlockIndex at_floor;
+    at_floor.nBits = 0x207fffff;
+    at_floor.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT;
 
-    CBlockIndex high_memory;
-    high_memory.nBits = low_memory.nBits;
-    high_memory.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 8;
+    CBlockIndex scratch;
+    scratch.nBits = at_floor.nBits;
+    const auto proof_at = [&](uint16_t ctx) {
+        scratch.nMajorWorkCtxSize = ctx;
+        return GetBlockProof(scratch);
+    };
+    const auto energy_at = [&](uint16_t ctx) {
+        scratch.nMajorWorkCtxSize = ctx;
+        return GetBlockEnergyProof(scratch);
+    };
 
-    BOOST_CHECK_EQUAL(GetBlockProof(low_memory), GetBlockProof(high_memory));
+    // At the floor the shift is zero, so the value is bit-for-bit Core's.
+    BOOST_CHECK_EQUAL(GetBlockProof(at_floor), GetBlockEnergyProof(at_floor));
+
+    // One memory step doubles the block's contribution.
+    BOOST_CHECK_EQUAL(proof_at(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 1), GetBlockProof(at_floor) * 2);
+    BOOST_CHECK_EQUAL(proof_at(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 8), GetBlockProof(at_floor) << 8);
+
+    // The energy-only accessor keeps Core's attempts-only expression, so it is
+    // blind to the memory dial by construction.
+    BOOST_CHECK_EQUAL(energy_at(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 8), GetBlockEnergyProof(at_floor));
+
+    // Below the consensus floor clamps up; above the consensus maximum scores
+    // zero (such a header is rejected upstream -- this is the defensive path).
+    BOOST_CHECK_EQUAL(proof_at(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT - 1), GetBlockProof(at_floor));
+    BOOST_CHECK_EQUAL(proof_at(BNG_MAJOR_WORK_CTX_SIZE_MAX + 1), arith_uint256{0});
 
     // FindMostWorkChain takes the reverse end of a
-    // CBlockIndexWorkComparator-ordered candidate set. A high-memory
-    // candidate with less nBits-derived work must therefore lose to a
-    // low-memory candidate with more work; the memory dial never enters
-    // chain selection.
-    CBlockIndex high_memory_less_work;
-    high_memory_less_work.nBits = 0x207fffff;
-    high_memory_less_work.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 8;
-    high_memory_less_work.nChainWork = GetBlockProof(high_memory_less_work);
+    // CBlockIndexWorkComparator-ordered candidate set. At equal nBits the
+    // higher memory dial now wins: it cost strictly more to produce.
+    CBlockIndex high_memory;
+    high_memory.nBits = 0x207fffff;
+    high_memory.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT + 8;
+    high_memory.nChainWork = GetBlockProof(high_memory);
 
+    CBlockIndex low_memory;
+    low_memory.nBits = high_memory.nBits;
+    low_memory.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT;
+    low_memory.nChainWork = GetBlockProof(low_memory);
+
+    std::set<CBlockIndex*, node::CBlockIndexWorkComparator> by_memory{
+        &high_memory,
+        &low_memory,
+    };
+    BOOST_CHECK_EQUAL(*by_memory.rbegin(), &high_memory);
+
+    // But the multiplier is bounded by the step cap, so it does not overturn a
+    // large energy gap: 8 memory steps are worth 2^8, and the energy dial here
+    // differs by far more than that.
     CBlockIndex low_memory_more_work;
     low_memory_more_work.nBits = 0x1d00ffff;
     low_memory_more_work.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT;
     low_memory_more_work.nChainWork = GetBlockProof(low_memory_more_work);
 
     std::set<CBlockIndex*, node::CBlockIndexWorkComparator> candidates{
-        &high_memory_less_work,
+        &high_memory,
         &low_memory_more_work,
     };
     BOOST_CHECK_EQUAL(*candidates.rbegin(), &low_memory_more_work);

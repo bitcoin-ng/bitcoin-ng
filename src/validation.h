@@ -427,6 +427,52 @@ bool IsBlockMutated(const CBlock& block, bool check_witness_root);
 /** Return the sum of the claimed work on a given set of headers. No verification of PoW is done. */
 arith_uint256 CalculateClaimedHeadersWork(std::span<const CBlockHeader> headers);
 
+/** Outcome of RecheckRecentBlockProofs(). */
+enum class RecentProofRecheckStatus {
+    //! Every header examined re-proved against its own period's requirement.
+    OK,
+    //! CTAM could not be brought to a state in which the answer is knowable
+    //! (typically the runway does not reach far enough back, or the daemon is
+    //! unreachable). Explicitly **not** evidence that the index is corrupt --
+    //! see the BRANCH_STATE_MISMATCH taxonomy in node/ctam_miner.h. Startup
+    //! must not abort on this.
+    CANNOT_TELL,
+    //! A header already in the block index fails its own period's work
+    //! requirement. The index is corrupt.
+    INVALID,
+};
+
+struct RecentProofRecheckResult {
+    RecentProofRecheckStatus status{RecentProofRecheckStatus::OK};
+    //! How many blocks were actually examined; may be below the requested depth
+    //! because of the chain's height or CTAM's live rewind runway.
+    int blocks_checked{0};
+    std::string detail;
+};
+
+/**
+ * Re-verify the complete BNG work proof of the last `nblocks` blocks of the
+ * active chain.
+ *
+ * This is the replacement for the stateless `CheckProofOfWork(hash, nBits)`
+ * that used to run inside `BlockTreeDB::LoadBlockIndexGuts`. BNG's proof is
+ * CTAM-state-sensitive, so it cannot run during the leveldb iteration -- there
+ * is no tip and no CTAM backend at that point. It runs once at startup instead,
+ * *after* the one-time trunk reconcile, so every check is a rewind from a trunk
+ * the node has already declared aligned rather than a forward replay from
+ * whatever happened to persist.
+ *
+ * The blocks are checked oldest-first so CTAM's retained verification lineage
+ * extends one branch `nblocks` times instead of replaying the ancestry once per
+ * block. `nblocks <= 0` means the whole chain; either way the depth is bounded
+ * above by CTAM's live rewind runway.
+ *
+ * Takes cs_main for the whole batch -- deliberately, since a trunk commit
+ * between two headers would clear CTAM's branch registry mid-run.
+ */
+RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, int nblocks)
+    LOCKS_EXCLUDED(cs_main);
+
 enum class VerifyDBResult {
     SUCCESS,
     CORRUPTED_BLOCK_DB,

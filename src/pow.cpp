@@ -130,8 +130,12 @@ uint16_t GetNextCtamMajor(const CBlockIndex* pindexPrev, const Consensus::Params
     if (actual_timespan <= params.nPowTargetTimespan / 2) delta = 1;
     else if (actual_timespan >= params.nPowTargetTimespan * 2) delta = -1;
 
+    // Clamp to the consensus range, not to the width of the field. The upper
+    // bound is what keeps GetBlockProof()'s chainwork shift finite, and
+    // CheckBlockHeader rejects anything above it, so the schedule must never
+    // demand a value consensus would refuse.
     const int adjusted{std::clamp<int>(static_cast<int>(previous) + delta,
-        BNG_MAJOR_WORK_CTX_SIZE_DEFAULT, std::numeric_limits<uint16_t>::max())};
+        BNG_MAJOR_WORK_CTX_SIZE_DEFAULT, BNG_MAJOR_WORK_CTX_SIZE_MAX)};
     return static_cast<uint16_t>(adjusted);
 }
 
