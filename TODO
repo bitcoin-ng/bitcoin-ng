@@ -126,8 +126,55 @@ GIP-0003 dual-mining difficulty reorg follow-up tasks:
     ☐ restart from first principles and define the consensus rules for dual-mining difficulty, and ensure that the codebase implements them correctly. See `doc/bng/consensus-rules.md` for the current state of the rules.
 
     ☐ review locking and concurrency in the codebase, especially around `cs_main` and CTAM trunk access, to ensure that the new dual-mining difficulty rules do not introduce regressions or deadlocks.
-        see `doc/bng/diagrams/lock-analysis/README.md` and `doc/bng/diagrams/lock-analysis/w4-lock-scope/README.md` for the current state of lock analysis.
-    
+        REVIEWED 2026-08-03, written up in `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/review_locking.md`.
+        That note is now the single entry point: it indexes the seven places the lock material was
+        scattered across (consensus-rules.md §3-§8, diagrams/lock-analysis/README.md + note.md +
+        w4-lock-scope/, trunk-write-discipline.md, open-work-items-post-reorg.md W4,
+        GetHash-contract.md §2.2), and carries the consolidated task list L1-L8 below.
+        NO CODE CHANGED YET. Nothing below is measured; L1-L3 are correctness, not performance.
+
+        THE FINDING: hashing a header can observe TRUNK_MOVED, and it should not be able to.
+        BNG is the sole controller of the CTAM daemon, so a 409 tip-mismatch means two parts of
+        BNG issued conflicting instructions to a daemon that has no scheduler of its own.
+        Mechanism: hashing takes only GetCtamVerificationGenerationMutex(); most trunk mutators
+        take only GetCtamTrunkMutex(). Disjoint sets. The window is between client.Status()
+        (ctam_miner.cpp:449) and the POST carrying expect_height/expect_block_hash (:453).
+        cs_main does NOT close it - the trunk is daemon state and every mutator is
+        LOCKS_EXCLUDED(cs_main) by design (ctam_sync.h:36,53,64,69,75).
+        Two mutators already do it right and are the proof the fix works: CommitConnectedBlock's
+        steady-state path (ctam_sync.cpp:234) and the miner's winner commit (ctam_miner.cpp:335)
+        cross cs_main, take the generation mutex, then commit.
+        Also noted: mining reads g_ctam_tip_generation to abandon stale jobs (ctam_miner.cpp:246,
+        256,271,341); hashing never reads it. Mining knows when the controller moved. Hashing
+        finds out from a 409.
+
+        ☐ L1  cheap mutators take the generation mutex. RewindDisconnectedBlock, CommitReorgPivot,
+              RepairActiveTip and CommitConnectedBlock's dirty path (ctam_sync.cpp:222) are O(1)
+              trunk moves; give them the cs_main -> generation -> trunk order the steady-state
+              commit already uses. Done when: a test moves the trunk on the VI thread during a
+              header batch and no TRUNK_MOVED is produced.
+        ☐ L2  fail fast during long realignments. EnsureAlignedTo, EnsureProducerReady's reconcile
+              and -ctamverifychain are O(chain) and must NOT take the generation mutex (cs_main
+              would sit behind a full replay). Set a "realigning" flag instead; hashing checks it
+              before any REST call and returns BRANCH_STATE_MISMATCH. Cheaper than today, where
+              the same case costs a round-trip and gets a 409.
+        ☐ L3  make a surviving TRUNK_MOVED loud. After L1+L2 it can only mean an external writer
+              or a daemon restart. Log at warning with the endpoint.
+        ☐ L4  write the operator rule down: one daemon per node, one controller per daemon.
+              Already true in test/ctam/ctam_server_bootstrap.py, not stated for operators.
+        ☐ L5  record the W4 verdict in HasValidProofOfWork-vs-ContextualCheckBlockHeader.md -
+              hoist the round-trip out of cs_main, or write down that it stays and why. Open since
+              the mechanics landed. NOTE: L1 weakens one argument against hoisting, because it
+              makes the "commit cannot clear the retained lineage mid-batch" gate explicit in the
+              generation mutex instead of implicit in cs_main's batch scope.
+        ☐ L6  annotate the verify path. CtamMiningBackend carries no Clang thread-safety
+              annotations at all - that is how it drifted while ctam_sync.h stayed disciplined.
+        ☐ L7  measure before touching lock *scope*. Nothing in any of these docs is a measurement;
+              the earlier "this round-trip caused RPC timeouts" claim was asserted and retracted.
+        ☐ L8  re-check the tooling's ~30 "LOCKS_EXCLUDED reachable from a lock scope" hits with
+              clang-query. lock-analysis/README.md §6 says the scripts are scope-unaware and every
+              hit inspected so far was a false positive. Low priority; the manual walk was done.
+
     ☐ complete open work items in post-reorg tracking sheet (W1 - W4) and close the sheet when done.:
         `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/open-work-items-post-reorg.md`
 
