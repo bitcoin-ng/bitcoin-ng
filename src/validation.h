@@ -473,6 +473,69 @@ struct RecentProofRecheckResult {
 RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, int nblocks)
     LOCKS_EXCLUDED(cs_main);
 
+/** Outcome of VerifyCtamChainByReplay(). */
+enum class ChainReplayVerifyStatus {
+    //! The trunk was rebuilt from height 0 and every header re-proved against
+    //! the state the rebuild produced.
+    OK,
+    //! At least one header that this node already accepted failed to re-prove
+    //! against the rebuilt state. The rebuilt state is kept regardless -- the
+    //! headers are the authority and the trunk is derived from them -- but this
+    //! is either a replay-determinism bug or a trunk that had been wrong, and
+    //! neither may pass quietly.
+    DIVERGED,
+    //! A header in the index contradicts its own period's work schedule. This
+    //! is decided without CTAM, so it is unambiguous block-index corruption.
+    INDEX_CORRUPT,
+    //! The replay could not be run or could not be finished (no backend, daemon
+    //! failure, persistence refused the pre-replay checkpoint). Says nothing
+    //! about the chain. If the reset had already landed the trunk is left on a
+    //! shorter prefix of the same chain, which the ordinary reconcile completes.
+    INCOMPLETE,
+};
+
+struct ChainReplayVerifyResult {
+    ChainReplayVerifyStatus status{ChainReplayVerifyStatus::OK};
+    //! Blocks replayed onto the rebuilt trunk. Exact on OK; on INCOMPLETE it is
+    //! a lower bound, since the failing batch may have committed part of itself.
+    int blocks_replayed{0};
+    //! Total headers that failed to re-prove, and the shallowest of them.
+    int divergences{0};
+    int first_divergent_height{-1};
+    std::string detail;
+};
+
+/**
+ * Rebuild the CTAM trunk from BNG height 0 and re-prove the whole active chain
+ * against it: durably checkpoint the live trunk, reset it to the zero state,
+ * then replay every header in order, checking each header's CTA-SHA256 digest
+ * against its own period's requirement as the state that produced it is built.
+ *
+ * This is a **cache-integrity** check -- the CTAM analogue of `-checklevel`, not
+ * consensus re-validation. Per-block validity was settled when each block was
+ * accepted and is recorded in `CBlockIndex::nStatus`; what this proves is that
+ * the derived trunk matches the headers. It therefore never marks a block
+ * invalid, whatever it finds.
+ *
+ * Destructive and `O(chain length)`. The trunk is away from the tip for the
+ * whole run, so the node can neither mine nor resolve inbound header
+ * verification while it proceeds -- the same trade `-reindex` makes. Call it
+ * only from startup, before `connman->Start()`, and never on a reorg, on a
+ * timer, or routinely.
+ *
+ * Nothing is destroyed until the daemon has confirmed a durable pre-replay
+ * checkpoint, and an abort part-way through leaves the trunk on a shorter prefix
+ * of the same chain, which the ordinary reconcile finishes forward.
+ *
+ * Reads headers out of the block index only (`CBlockIndex::GetBlockHeader()`),
+ * never a block body, so it works on a pruned node.
+ *
+ * See doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/
+ * fast-forward-vs-rewind-of-ctam-overlay.md §8.7.
+ */
+ChainReplayVerifyResult VerifyCtamChainByReplay(ChainstateManager& chainman)
+    LOCKS_EXCLUDED(cs_main);
+
 enum class VerifyDBResult {
     SUCCESS,
     CORRUPTED_BLOCK_DB,

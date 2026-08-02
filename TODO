@@ -61,24 +61,37 @@ GIP-0003 dual-mining difficulty reorg follow-up tasks:
               not taken because it makes the runway reset at every shrink and §4.6's bounded
               fallback (Q3) does not exist yet.
 
-    ☐ implement full-chain verification as save -> reset -> replay -> restore. DECIDED, not implemented.
-        See fast-forward-vs-rewind-of-ctam-overlay.md §8.7. The "stop the ctam server, save state,
-        reset trunk to zero, re-run" idea was discussed and adopted: it keeps the one-daemon
-        invariant, needs no FF manager, no admission policy, no second context, and every piece
-        already exists in CTAM 0.5 (AdminSaveState / AdminReset / AdminLoadState, ChangeLog.md §6).
-        The node is blind for the whole replay. That is not a defect - it is the -reindex trade.
-        WHEN to run it: it is a *cache-integrity* check (the CTAM analogue of -checklevel), not
-        consensus re-validation - the trunk is derived, per-block validity is already in nStatus.
-        So: on operator demand, after a crash that left persistence known-dirty, on suspicion of
-        corruption. NOT on reorg, NOT routinely at startup, NOT on a timer. Interface in the shape
-        of a -reindex-style startup flag.
-        If the replay disagrees with the saved state, the replay wins unconditionally - but log it
-        loudly, because the other explanation is a replay-determinism bug.
-        PREREQUISITE: OP8 (replay determinism) must be settled first. This destroys a working
-        trunk before building its replacement, so an unverified determinism bug would present as
-        chain corruption with the evidence already deleted. Sequence: prove bit-identical replay,
-        then durable AdminSaveState(fsync=true), then reset - all before connman->Start(), beside
-        the one-time reconcile in AppInitMain (ChangeLog.md §4.4).
+    ☑ implement full-chain verification as save -> reset -> replay -> restore. DONE 2026-08-02.
+        -ctamverifychain (opt-in startup flag) -> VerifyCtamChainByReplay() in src/validation.{h,cpp},
+        called from AppInitMain right after the one-time reconcile and before the -checkblocks
+        recheck, so the checkpoint it saves is one the node has just declared aligned. Spec is
+        fast-forward-vs-rewind-of-ctam-overlay.md §8.7 (now also §8.7.1 and table row C6);
+        ChangeLog.md §2.5.1 / §4.4 / §6 / §8 record it.
+        AdminSaveState(fsync=true) -> AdminReset(persist=true) -> ReplayAndCommitRun from height 0,
+        chunked 4096 blocks per cs_main acquisition, under GetCtamTrunkMutex() for the whole run.
+        FOUR THINGS §8.7 LEFT OPEN, DECIDED HERE (written up in §8.7.1):
+          - "the replay disagrees with the saved state" had no observable meaning: CTAM exposes no
+            state digest, and AdminSaveState writes only to the configured path, so two states can
+            never be held side by side and diffed. Given meaning instead by a new optional
+            ReplayStepObserver on ReplayAndCommitRun: every header's digest is checked against its
+            own period's trusted WorkRequirements at the moment the state that produced it exists.
+            A plain replay would rebuild *a* trunk and prove nothing.
+          - a divergence does NOT stop the replay (the state transition does not depend on the
+            digest), so the trunk ends aligned rather than a stump. First 10 heights logged, rest
+            counted, then InitError. No block is ever marked invalid - this is cache integrity.
+          - CheckHeaderProofOfWork's pure half runs per chunk BEFORE the replay: it needs no daemon,
+            so a failure is index corruption outright and aborts without building on top of it.
+          - "restore" costs nothing. AdminReset(persist=true) overwrites the save by design, so the
+            save is not a thing to load back; its value is that an unwritable state directory is
+            found with the trunk intact. After that an abort leaves a shorter prefix of the same
+            chain, which EnsureCtamAlignedTo finishes forward on the next start.
+        PREREQUISITE OP8 (replay determinism) SETTLED FIRST, as required: feature_dual_pow.py
+        phase G restarts with the flag and re-proves all 28 blocks of the chain A-F builds,
+        including its ordered 27 -> 28 -> 29 -> 28 -> 29 context transitions - the exact case OP8
+        names. §6 OP8 updated to "settled for the trunk".
+        NOT COVERED, deliberately: the negative direction. No test forces a divergence and observes
+        DIVERGED, because nothing in the CTAM surface lets a test perturb trunk bits. The
+        demonstration is also 28 regtest blocks, not scale.
         Unrelated to the FF instance (§5), which §8.6 shrinks to PRESYNC alone.
 
     ☑ replace (not restore) the PoW recheck deleted from LoadBlockIndexGuts. DONE 2026-08-02.

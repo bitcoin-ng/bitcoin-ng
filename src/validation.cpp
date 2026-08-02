@@ -4912,6 +4912,184 @@ RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, i
     return {RecentProofRecheckStatus::OK, checked, bound_note};
 }
 
+namespace {
+//! How many headers the full-chain replay pulls out of the block index under
+//! one cs_main acquisition and hands to the daemon as one run. This bounds the
+//! driver's own memory only; which commits CTAM checkpoints is decided per
+//! segment inside ReplayAndCommitRun and is unaffected by this.
+constexpr int CHAIN_REPLAY_CHUNK_BLOCKS{4096};
+
+//! How many divergent heights are named individually before reporting collapses
+//! to a count. Past the first, a divergence normally means every later block
+//! diverges too, and a warning per block helps nobody.
+constexpr int CHAIN_REPLAY_MAX_LOGGED_DIVERGENCES{10};
+} // namespace
+
+ChainReplayVerifyResult VerifyCtamChainByReplay(ChainstateManager& chainman)
+{
+    node::CtamMiningBackend* backend{chainman.GetCtamMiningBackend()};
+    if (backend == nullptr) {
+        return {ChainReplayVerifyStatus::INCOMPLETE, 0, 0, -1, "node-scoped CTAM backend is not initialized"};
+    }
+    CtamRestClient& client{*backend->SharedClient()};
+
+    const CBlockIndex* tip{WITH_LOCK(::cs_main, return chainman.ActiveChain().Tip())};
+    if (tip == nullptr || tip->nHeight == 0) {
+        return {ChainReplayVerifyStatus::OK, 0, 0, -1, "chain has no block above genesis"};
+    }
+    const int tip_height{tip->nHeight};
+    const Consensus::Params& consensusParams{chainman.GetConsensus()};
+    const int epoch_length{static_cast<int>(consensusParams.DifficultyAdjustmentInterval())};
+    if (epoch_length <= 0) {
+        return {ChainReplayVerifyStatus::INCOMPLETE, 0, 0, -1, "consensus difficulty epoch length is not positive"};
+    }
+
+    // Held for the whole run, like every other trunk-mutating sequence
+    // (node/ctam_miner.h). Nothing else should be running this early in
+    // startup, but the run is long and the discipline is cheap to keep.
+    LOCK(node::GetCtamTrunkMutex());
+
+    ChainReplayVerifyResult result;
+    try {
+        const auto before{client.Status()};
+
+        // Checkpoint the live trunk before anything is destroyed. Its real
+        // value is the failure it can still report: an unwritable state
+        // directory is discovered here, with the trunk intact, instead of
+        // after the reset.
+        const auto saved{client.AdminSaveState(/*fsync=*/true)};
+        if (saved.status != "saved") {
+            return {ChainReplayVerifyStatus::INCOMPLETE, 0, 0, -1,
+                    "CTAM refused to checkpoint the pre-replay trunk"};
+        }
+        LogInfo("CTAM full-chain replay: checkpointed the pre-replay trunk at height=%s (generation %u); "
+                "rebuilding and re-proving %d block(s) from the zero state. The node cannot mine or "
+                "verify inbound headers until this completes.",
+                before.bng_height ? util::ToString(*before.bng_height) : "none",
+                saved.generation, tip_height);
+
+        // persist=true, so a crash part-way through cannot bring the daemon
+        // back on the very trunk this run set out to rebuild.
+        const auto reset{client.AdminReset(CTAMDifficultyTriple::DEFAULT_MAJOR_CONTEXT_SIZE, /*persist=*/true)};
+        if (reset.status != "reset" || !reset.persisted || !reset.state_in_sync) {
+            return {ChainReplayVerifyStatus::INCOMPLETE, 0, 0, -1,
+                    "CTAM durable reset failed at the start of the full-chain replay"};
+        }
+        node::InvalidateCtamVerificationBranches(backend->Endpoint());
+
+        for (int base_height{0}; base_height < tip_height; base_height += CHAIN_REPLAY_CHUNK_BLOCKS) {
+            const int chunk_end{std::min(tip_height, base_height + CHAIN_REPLAY_CHUNK_BLOCKS)};
+            const size_t chunk_size{static_cast<size_t>(chunk_end - base_height)};
+
+            std::vector<CBlockHeader> headers;
+            std::vector<WorkRequirements> expectations;
+            std::vector<CtamHeaderMiningWork> works;
+            std::vector<CtamRestClient::CtamReplayStep> steps;
+            headers.reserve(chunk_size);
+            expectations.reserve(chunk_size);
+            works.reserve(chunk_size);
+            steps.reserve(chunk_size);
+
+            {
+                LOCK(::cs_main);
+                const CChain& chain{chainman.ActiveChain()};
+                for (int height{base_height + 1}; height <= chunk_end; ++height) {
+                    const CBlockIndex* pindex{chain[height]};
+                    if (pindex == nullptr || pindex->pprev == nullptr) {
+                        return {ChainReplayVerifyStatus::INCOMPLETE, result.blocks_replayed, 0, -1,
+                                strprintf("active chain has no block index at height %d", height)};
+                    }
+                    headers.push_back(pindex->GetBlockHeader());
+                    const CBlockHeader& header{headers.back()};
+                    expectations.push_back(ExpectedWorkRequirements(pindex->pprev, header, consensusParams));
+
+                    // The pure half of the rule, ahead of the replay: it needs
+                    // no daemon and no state, so a failure here is block-index
+                    // corruption outright, not something a replay could weigh
+                    // in on. Reject the whole run rather than rebuild a trunk
+                    // on top of a header that contradicts its own schedule.
+                    if (!CheckHeaderProofOfWork(header, expectations.back(), consensusParams)) {
+                        return {ChainReplayVerifyStatus::INDEX_CORRUPT, result.blocks_replayed, 0, -1,
+                                strprintf("block %s at height %d does not match its period's work requirement",
+                                          pindex->GetBlockHash().ToString(), height)};
+                    }
+
+                    works.push_back(BuildCtamHeaderMiningWork(header));
+                    steps.push_back(CtamRestClient::CtamReplayStep{
+                        .work_bytes = works.back().work_bytes,
+                        // From the trusted period requirement, never the
+                        // header's own claims -- the equality check just above
+                        // is what makes those the same thing.
+                        .difficulty = node::BuildCtamDifficulty(expectations.back()),
+                        .bng_height = static_cast<uint64_t>(height),
+                        .bng_block_hash = pindex->GetBlockHash().ToString(),
+                        .starts_new_epoch = height % epoch_length == 0,
+                    });
+                }
+            }
+
+            // The whole point of the operation: every header is re-proved
+            // against the state this rebuild produced for its parent, at the
+            // moment that state exists. A divergence is recorded, never thrown
+            // -- the state transition does not depend on the digest, so the
+            // replay carries on to the tip and leaves the node with an aligned
+            // trunk instead of a stump.
+            const auto observe_step =
+                [&](const CtamRestClient::CtamReplayStep& step,
+                    const std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>& digest) {
+                    const size_t idx{static_cast<size_t>(step.bng_height) - static_cast<size_t>(base_height) - 1};
+                    if (CheckHeaderProofOfWork(headers[idx], expectations[idx], uint256{digest}, consensusParams)) {
+                        return;
+                    }
+                    ++result.divergences;
+                    if (result.first_divergent_height < 0) {
+                        result.first_divergent_height = static_cast<int>(step.bng_height);
+                    }
+                    if (result.divergences <= CHAIN_REPLAY_MAX_LOGGED_DIVERGENCES) {
+                        LogWarning("CTAM full-chain replay diverged at height %u (%s): rebuilt state yields "
+                                   "digest=%s, which does not meet the period's required nBits=%08x. The "
+                                   "rebuilt state is authoritative -- headers are, and the trunk is derived "
+                                   "from them -- but this is either a replay-determinism bug or a trunk that "
+                                   "was wrong.\n",
+                                   step.bng_height, step.bng_block_hash, HexStr(digest),
+                                   expectations[idx].nBits);
+                    }
+                };
+
+            client.ReplayAndCommitRun(steps, observe_step);
+            result.blocks_replayed = chunk_end;
+            LogInfo("CTAM full-chain replay: rebuilt %d/%d block(s)", chunk_end, tip_height);
+        }
+
+        const auto after{client.Status()};
+        if (!after.bng_height || *after.bng_height != static_cast<uint64_t>(tip_height) ||
+            !after.bng_block_hash || *after.bng_block_hash != tip->GetBlockHash().ToString()) {
+            return {ChainReplayVerifyStatus::INCOMPLETE, result.blocks_replayed, result.divergences,
+                    result.first_divergent_height,
+                    "the rebuilt CTAM trunk did not come to rest on the active tip"};
+        }
+        node::InvalidateCtamVerificationBranches(backend->Endpoint());
+    } catch (const std::exception& e) {
+        // Nothing to unwind. The trunk is derived, and what the reset and the
+        // committed chunks left behind is a shorter prefix of this same chain,
+        // which EnsureCtamAlignedTo completes by replaying forward.
+        return {ChainReplayVerifyStatus::INCOMPLETE, result.blocks_replayed, result.divergences,
+                result.first_divergent_height,
+                strprintf("CTAM full-chain replay stopped after %d block(s): %s", result.blocks_replayed, e.what())};
+    }
+
+    if (result.divergences > 0) {
+        result.status = ChainReplayVerifyStatus::DIVERGED;
+        result.detail = strprintf("%d of %d block(s) failed to re-prove against the rebuilt trunk, "
+                                  "shallowest at height %d",
+                                  result.divergences, result.blocks_replayed, result.first_divergent_height);
+    } else {
+        result.status = ChainReplayVerifyStatus::OK;
+        result.detail = strprintf("%d block(s) rebuilt and re-proved", result.blocks_replayed);
+    }
+    return result;
+}
+
 CVerifyDB::CVerifyDB(Notifications& notifications)
     : m_notifications{notifications}
 {

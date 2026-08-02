@@ -971,7 +971,8 @@ CtamRestClient::LoadStateResult CtamRestClient::AdminLoadState(
     };
 }
 
-CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const CtamReplayStep> run) const
+CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const CtamReplayStep> run,
+                                                                const ReplayStepObserver& observe_step) const
 {
     StatusResult status = Status();
     if (run.empty()) {
@@ -1016,6 +1017,9 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
                 }
                 if (branch_key != 0) DeleteBranch(branch_key);
                 branch_key = branch.branch_key;
+                // After the retained branch has been recorded, so a throw from
+                // here still releases it through the catch below.
+                if (observe_step) observe_step(step, branch.digest);
             }
 
             const CtamReplayStep& checkpoint{run[end - 1]};

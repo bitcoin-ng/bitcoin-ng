@@ -38,6 +38,13 @@ Six phases, choreographed with ``setmocktime`` (no wall-clock waiting):
      transitions, prepared-transition consumption, and soft backing release.
   F. Invalidate/reconsider across a resize twice, then rewind beyond CTAM's
      retained runway and require reset plus ordered replay to reconverge.
+  G. Settle OP8 (replay determinism) on the chain A-F built: restart with
+     ``-ctamverifychain``, which saves the trunk, resets it to the zero state,
+     and rebuilds it by replaying every header while re-proving each one against
+     the state the rebuild produced for its parent. That chain carries the
+     retargets *and* the 27 -> 28 -> 29 -> 28 -> 29 transitions in chain order,
+     which is exactly what OP8 asks to be shown deterministic; a single bit that
+     a resize reproduced differently would flip a digest and fail its target.
 """
 
 from __future__ import annotations
@@ -326,6 +333,42 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
         )
         self.log.info("  deep rewind beyond the retained runway reset/replayed and reconverged")
 
+    def phase_g_full_chain_replay_audit(self, ctam):
+        node = self.nodes[0]
+        self.log.info("Phase G - -ctamverifychain rebuilds the trunk from zero and re-proves every block")
+
+        tip = node.getbestblockhash()
+        height = node.getblockcount()
+        tip_ctx = node.getblockheader(tip)["major_work_ctx_size"]
+        generation_before = ctam.request("GET", "admin/state")["generation"]
+
+        with node.assert_debug_log(
+            expected_msgs=[
+                "CTAM full-chain replay: checkpointed the pre-replay trunk",
+                f"CTAM full-chain replay verified the trunk against the active chain: {height} block(s) rebuilt and re-proved",
+            ],
+            unexpected_msgs=["CTAM full-chain replay diverged"],
+            timeout=10,
+        ):
+            self.restart_node(0, extra_args=self.extra_args[0] + ["-ctamverifychain"])
+        node = self.nodes[0]
+
+        # The audit really did destroy and rebuild: save, durable reset, and a
+        # checkpoint per committed segment all bump the persisted generation.
+        assert_greater_than(ctam.request("GET", "admin/state")["generation"], generation_before + 2)
+
+        status = ctam.status()
+        assert_equal(status["bng_height"], height)
+        assert_equal(status["bng_block_hash"], tip)
+        assert_equal(status["context_size"], tip_ctx)
+        assert_equal(status["state_in_sync"], True)
+
+        # The rebuilt state is not merely self-consistent: it is the state the
+        # next block has to be mined against.
+        self.mine_block(node.getblockheader(tip)["time"] + FAST_SPACING)
+        assert_equal(node.getblockcount(), height + 1)
+        self.log.info("  %d block(s) replayed from the zero state, all re-proved, mining resumed", height)
+
     def run_test(self):
         with self.running_ctam_server() as ctam:
             self.reset_ctam_state(ctam)
@@ -338,6 +381,7 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
             self.phase_d_reject_invalid_ctx_size()
             self.phase_e_shrink_then_regrow(ctam)
             self.phase_f_reorg_across_resize_and_history_runway(ctam, memory_headers)
+            self.phase_g_full_chain_replay_audit(ctam)
 
             self.stop_node(0)
             # Leave the (possibly shared) daemon at the default context so

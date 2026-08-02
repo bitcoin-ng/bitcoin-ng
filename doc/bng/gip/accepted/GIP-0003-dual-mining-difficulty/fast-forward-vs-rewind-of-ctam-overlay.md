@@ -11,8 +11,10 @@ Status: **specification.** §1–§6 establish the analysis; §7 onward specify 
 | C3 | Split `GetBlockProof` (consensus, both dials) from `GetBlockEnergyProof` (energy only, time estimates) | **implemented with one deviation** — see §7.6 | §7.6 |
 | C4 | A fast-forward (FF) CTAM instance, managed, disposable, with no commit path, **with** admission control | **conditional on C5** — see §8.6 | §5, §8 |
 | C5 | A work gate for PRESYNC | **open** — gated on one measurement (§2.5) | §6, OP1 |
+| C6 | Full-chain verification as save → reset → replay on the one daemon, behind a `-reindex`-shaped startup flag | **implemented** 2026-08-02 as `-ctamverifychain` | §8.7, §8.7.1 |
 
-C1–C3 are a consensus change and landed together on 2026-08-02.
+C1–C3 are a consensus change and landed together on 2026-08-02. C6 is not a consensus change: it
+audits derived CTAM state and never marks a block invalid.
 
 C4 and C5 are **one decision, not two**. §8 shows that every other use anyone might imagine for an
 FF instance is already served by existing machinery (the retained verification lineage forward-
@@ -376,11 +378,23 @@ instances exist but are refused by the admission policy, the same *cannot tell* 
 policy reason rather than a structural one. That must not become a lever an attacker can pull to
 make a node ignore a legitimate chain.
 
-**OP8 — Determinism of a replay.** An FF replay must produce bit-identical state to the original
-mining path, including every resize transition applied in chain order
-(`feature_dual_pow.py` phase E already tests this on the trunk). Any divergence turns a valid chain
-into an apparently invalid one. This is testable and should be tested before FF is relied on for
-anything.
+**OP8 — Determinism of a replay. → SETTLED for the trunk, 2026-08-02.** An FF replay must produce
+bit-identical state to the original mining path, including every resize transition applied in chain
+order. Any divergence turns a valid chain into an apparently invalid one.
+
+`feature_dual_pow.py` phase G now demonstrates it end to end on the one thing that could carry a
+divergence: `-ctamverifychain` (§8.7) resets the trunk to the zero state and rebuilds the
+whole chain, re-proving every header against the state the rebuild produced for its parent. The
+chain phases A–F build carries both retargets and the ordered 27 → 28 → 29 → 28 → 29 context
+transitions this open problem names, and all 28 blocks re-prove. A single bit that a resize
+reproduced differently would flip a digest and fail its target, so this is a per-block, 256-bit
+assertion rather than one comparison at the tip — which is as much as the CTAM surface allows,
+since it exposes no state digest to diff directly.
+
+Two limits, stated so nobody reads more into it: the demonstration is on a 28-block regtest chain,
+not at scale; and the negative direction is untested — nothing lets a test perturb trunk bits and
+watch the check report a divergence. If an FF *instance* is ever built (OP1), its replay is a
+different code path and inherits none of this.
 
 ---
 
@@ -644,7 +658,9 @@ cached flag rather than re-deriving anything. At startup Core re-checks **six bl
 (`DEFAULT_CHECKBLOCKS = 6`, `src/validation.h:75`), not the chain.
 
 BNG removed the PoW recheck from `LoadBlockIndexGuts` entirely
-([ChangeLog.md](ChangeLog.md) §2.5). **That went too far and is being reversed — see §8.8.**
+([ChangeLog.md](ChangeLog.md) §2.5). **That went too far and has been reversed** (2026-08-02):
+`RecheckRecentBlockProofs` re-runs the *full* BNG work check over the last `-checkblocks` blocks at
+startup, and `-ctamverifychain` (§8.7) covers the whole chain on demand.
 
 Full-chain validation happens in Core exactly three times, and all three are **forward, once, from
 a known origin**:
@@ -694,6 +710,12 @@ number exists.
 without one. An unbounded FF manager is a cheaper DoS surface than the one it defends against.
 
 ### 8.7 Full-chain verification without a second instance
+
+> **Status: implemented, 2026-08-02.** `-ctamverifychain` →
+> `VerifyCtamChainByReplay` (`src/validation.h`, `src/validation.cpp`), called from `AppInitMain`
+> beside the one-time reconcile. OP8's prerequisite was settled first, by
+> `feature_dual_pow.py` phase G. What the implementation had to decide beyond this section is in
+> §8.7.1; [ChangeLog.md](ChangeLog.md) §2.5.1 is the record.
 
 There is a second approach to full-chain verification that needs no FF instance at all: **save the
 state, reset the trunk to zero, replay the whole chain on the one daemon, restore.** Every piece
@@ -746,4 +768,37 @@ builds the replacement. Offering it while replay determinism is unverified means
 presents as chain corruption, with the evidence already deleted. Sequence: prove bit-identical
 replay, then durably `AdminSaveState` with `fsync=true`, then reset — and run the whole thing
 before `connman->Start()`, like the existing one-time reconcile in `AppInitMain`
-([ChangeLog.md](ChangeLog.md) §4.4).
+([ChangeLog.md](ChangeLog.md) §4.4). *Done in that order: OP8 is settled by `feature_dual_pow.py`
+phase G, and the whole call sits in that same startup window.*
+
+#### 8.7.1 What the implementation decided that this section did not
+
+Four things this section leaves open, resolved in code and recorded here so the spec and the tree
+say the same thing.
+
+**"Disagrees with the saved state" had to be given an observable meaning.** Nothing in the CTAM
+surface exposes a state digest, and `AdminSaveState` writes only to the configured state path, so
+there is no way to hold two states side by side and diff them. What *is* observable is a header's
+CTA-SHA256 digest. So `ReplayAndCommitRun` grew an optional per-step observer, and the audit checks
+every header's digest against its own period's requirement at the moment the state that produced it
+comes into existence. A plain replay would rebuild *a* trunk and prove nothing. This is stronger
+than a diff at the tip would have been — a 256-bit assertion per block, and the first place a
+divergent bit touched a CXOR run is the height it names.
+
+**A divergence does not stop the replay.** The state transition does not depend on the digest, so
+the run carries on to the tip and the node is left with an aligned trunk instead of a stump. First
+ten divergent heights logged individually, the rest counted, then startup stops with an `InitError`
+that names both explanations and says the rebuilt state was kept. Deciding *not* to invalidate any
+block follows directly from this being a cache-integrity check.
+
+**The stateless half of the rule is separated out and treated differently.** `CheckHeaderProofOfWork`'s
+pure half runs ahead of each chunk's replay. It touches no daemon and no state, so a failure there
+is block-index corruption outright — not something a replay could weigh in on — and the run aborts
+without building a trunk on top of it.
+
+**"Restore" turned out to cost nothing.** The save is not something to load back from: `AdminReset`
+with `persist=true` overwrites the same file by design (§8.7's own citation of the reset-and-replay
+contract). Its real value is the failure it can still report — an unwritable state directory is
+discovered with the trunk intact, before anything is destroyed. After that point an abort leaves a
+*shorter prefix of the same chain*, which `EnsureCtamAlignedTo` finishes by replaying forward on
+the next start. There is no separate restore path, and therefore none to get wrong.

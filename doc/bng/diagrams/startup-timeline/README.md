@@ -31,15 +31,27 @@ Everything below happens inside a single function,
 | `chainstate.cpp:122` | `LoadChainTip()` — first moment an active tip exists |
 | `init.cpp:1863` — Step 11 | import blocks; wait for a tip block |
 | `init.cpp:1980` — Step 12 | tip read under `cs_main` |
-| `init.cpp:2008` | `CtamNodeSync` constructed |
-| `init.cpp:2012` | **the one-time reconcile** — `EnsureAlignedTo(chainman, tip)` |
-| `init.cpp:2030` | **the recheck** — `RecheckRecentBlockProofs(chainman, -checkblocks)` |
-| `init.cpp:2047` | CTAM validation-interface hooks registered |
+| `init.cpp:2009` | `CtamNodeSync` constructed |
+| `init.cpp:2013` | **the one-time reconcile** — `EnsureAlignedTo(chainman, tip)` |
+| `init.cpp:2025` | **the full-chain audit**, only with `-ctamverifychain` — `VerifyCtamChainByReplay(chainman)` |
+| `init.cpp:2064` | **the recheck** — `RecheckRecentBlockProofs(chainman, -checkblocks)` |
+| `init.cpp:2080` | CTAM validation-interface hooks registered |
 | later in Step 12 | `connman->Start()` — inbound P2P becomes possible |
 
 The reconcile must land after chainstate load and before `connman->Start()`, and
-must not hold `cs_main` (`node/ctam_sync.h:33`). The recheck sits between the
-reconcile and the P2P start.
+must not hold `cs_main` (`node/ctam_sync.h:33`). The audit and the recheck sit
+between the reconcile and the P2P start.
+
+The audit is off by default and is the only one of the three that is
+`O(chain length)`. It belongs in this window for a stronger reason than the
+recheck: it resets the trunk to the zero state and rebuilds it, so the node can
+neither mine nor resolve inbound header verification while it runs. Nothing that
+needs consensus service may be started until it finishes — which is the same
+trade `-reindex` makes. §5's argument for "after the reconcile, not before"
+applies to it too: the pre-replay checkpoint it saves is then one the node has
+just declared aligned. See
+[fast-forward-vs-rewind-of-ctam-overlay.md](../../gip/accepted/GIP-0003-dual-mining-difficulty/fast-forward-vs-rewind-of-ctam-overlay.md)
+§8.7.
 
 ## 2. "The leveldb iteration"
 
@@ -133,6 +145,12 @@ the mining path checks it explicitly. The replay establishes *"the state machine
 can consume this header"*, not *"this header's digest is below its target"*. A
 header with a garbage nonce replays perfectly happily.
 
+*Since 2026-08-02 that is true of the reconcile by choice rather than by
+construction: `ReplayAndCommitRun` takes an optional `ReplayStepObserver` that
+sees each step's digest. Reconciliation still passes nothing — see §8 — while
+`VerifyCtamChainByReplay` passes one that checks every digest against a
+recomputed requirement.*
+
 **(b) The replay trusts the header's self-declared difficulty.**
 `ctam_sync.cpp:68` — `.difficulty = BuildCtamDifficulty(header)`, read straight
 off the header being replayed. Nothing recomputes the *required* triple, so a
@@ -176,23 +194,38 @@ rewound to the parent.
 
 Three outcomes, and the distinction between the last two is the point:
 
-| Result | Init behaviour (`init.cpp:2032`) |
+| Result | Init behaviour (`init.cpp:2066`) |
 |---|---|
 | `OK` | `LogInfo`, continue |
 | `CANNOT_TELL` — runway too short, daemon unreachable, `BRANCH_STATE_MISMATCH`, `TRUNK_MOVED` | `LogWarning` "not evidence of a corrupt block index", continue |
 | `INVALID` — a stored header fails its own period's requirement | `InitError` "Block index corruption … Restart with -reindex" |
 
-## 8. One open item this surfaced
+## 8. One open item this surfaced — half taken, half still open
 
-`ReplayAndCommitRun` already has each step's digest in hand and throws it away.
+`ReplayAndCommitRun` already has each step's digest in hand and threw it away.
 Asserting `DigestMeetsTarget(result.digest, step.difficulty.energy_difficulty)`
 per step would cost nothing and would make the reset+replay path self-verifying
 for the energy dial, closing a gap where a corrupt chain is currently replayed
 into CTAM without complaint.
 
-It would **not** make the startup recheck redundant: it would still read the
-difficulty off the header rather than recomputing it (§6b), and it would still
-do nothing on the common no-op path (§6c). Recorded as an idea, not a decision.
+**Taken, for one caller (2026-08-02).** The hook now exists: an optional
+`ReplayStepObserver` on `ReplayAndCommitRun`. `VerifyCtamChainByReplay`
+(`-ctamverifychain`, `src/validation.cpp:4928`) passes one, and it is stronger
+than the idea above — it checks against `ExpectedWorkRequirements`, recomputed
+from the parent, not the header's self-declared triple, so it closes §6b as well
+as the digest gap. That is what makes the full-chain audit an audit rather than a
+rebuild.
+
+**Still open for ordinary reconciliation**, which passes nothing. Enabling it
+there is now a one-line change, and the reasons not to take it blind are: the
+reconcile has no access to the recomputed requirement (`ExpectedWorkRequirements`
+is private to `validation.cpp`), so it would be the weaker §6b-bound check; and
+`EnsureCtamAlignedTo` is reached from `noexcept` runtime commit paths where a
+throw becomes `m_dirty = true` rather than a report, so the failure would have to
+be a log, not an abort. Neither is a blocker; it is a decision nobody has made.
+
+It would **not** make the startup recheck redundant either way: it would still do
+nothing on the common no-op path (§6c).
 
 ## 9. Sites carrying the corrected claim
 

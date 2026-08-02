@@ -527,6 +527,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
             "(default: 0 = disable pruning blocks, 1 = allow manual pruning via RPC, >=%u = automatically prune block files to stay under the specified target size in MiB)", MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-reindex", "If enabled, wipe chain state and block index, and rebuild them from blk*.dat files on disk. Also wipe and rebuild other optional indexes that are active. If an assumeutxo snapshot was loaded, its chainstate will be wiped as well. The snapshot can then be reloaded via RPC.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-reindex-chainstate", "If enabled, wipe chain state, and rebuild it from blk*.dat files on disk. If an assumeutxo snapshot was loaded, its chainstate will be wiped as well. The snapshot can then be reloaded via RPC.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-ctamverifychain", "If enabled, reset the CTAM trunk to the zero state at startup and rebuild it by replaying the whole active chain, re-proving every block against the state the rebuild produces. This is a cache-integrity check on derived CTAM state, not a re-validation of the blocks themselves, so it is for operator demand, a crash that left CTAM persistence known-dirty, or suspected corruption -- not for routine startup. Takes time proportional to the chain length, during which the node can neither mine nor verify inbound headers.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-settings=<file>", strprintf("Specify path to dynamic settings data file. Can be disabled with -nosettings. File is written at runtime and not meant to be edited by users (use %s instead for custom settings). Relative paths will be prefixed by datadir location. (default: %s)", BITCOIN_CONF_FILENAME, BITCOIN_SETTINGS_FILENAME), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
 #if HAVE_SYSTEM
     argsman.AddArg("-startupnotify=<cmd>", "Execute command on startup.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
@@ -2014,6 +2015,39 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             return InitError(Untranslated(strprintf("Failed to align CTAM trunk state to the active chain: %s", e.what())));
         }
     }
+
+    // Operator-demanded full-chain CTAM audit: save, reset, replay, and
+    // re-prove every block against the rebuilt state. Deliberately here --
+    // after the reconcile above, so the checkpoint it saves is one the node has
+    // just declared aligned, and before connman->Start() below, since the trunk
+    // is away from the tip for the whole run and no consensus service can be
+    // offered while it is. See fast-forward-vs-rewind-of-ctam-overlay.md §8.7.
+    if (args.GetBoolArg("-ctamverifychain", false)) {
+        const ChainReplayVerifyResult replay{VerifyCtamChainByReplay(chainman)};
+        switch (replay.status) {
+        case ChainReplayVerifyStatus::OK:
+            LogInfo("CTAM full-chain replay verified the trunk against the active chain: %s", replay.detail);
+            break;
+        case ChainReplayVerifyStatus::DIVERGED:
+            // The rebuilt trunk is kept and is now what the node runs on --
+            // headers are the authority and the trunk is derived from them.
+            // Startup still stops: the operator asked for this audit, and the
+            // remaining explanations (a replay-determinism bug, or a trunk that
+            // had been wrong) both want a human before the node serves peers.
+            return InitError(Untranslated(strprintf(
+                "CTAM full-chain replay diverged from the accepted chain: %s. The rebuilt trunk has been "
+                "kept. This is not evidence that any block is invalid; report it, and restart without "
+                "-ctamverifychain to continue on the rebuilt state.", replay.detail)));
+        case ChainReplayVerifyStatus::INDEX_CORRUPT:
+            return InitError(Untranslated(strprintf(
+                "Block index corruption: %s. Restart with -reindex to recover.", replay.detail)));
+        case ChainReplayVerifyStatus::INCOMPLETE:
+            return InitError(Untranslated(strprintf(
+                "CTAM full-chain replay could not be completed: %s. The CTAM trunk now holds a prefix of "
+                "the active chain; an ordinary restart replays it forward from there.", replay.detail)));
+        }
+    }
+
     // Re-verify the work proof of the most recent blocks in the index. This
     // replaces the stateless nBits recheck Core runs inside
     // BlockTreeDB::LoadBlockIndexGuts, which BNG cannot do there: the proof is

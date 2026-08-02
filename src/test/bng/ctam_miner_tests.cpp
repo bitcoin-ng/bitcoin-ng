@@ -812,6 +812,72 @@ BOOST_AUTO_TEST_CASE(replay_applies_shrink_then_regrow_in_checkpoint_order)
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
+//! The hook the full-chain integrity replay hangs its per-header proof check
+//! on: every step is seen, with the digest CTAM produced for it, before its
+//! segment commits -- and throwing from it aborts the run without leaking the
+//! in-flight branch.
+BOOST_AUTO_TEST_CASE(replay_observer_sees_every_step_digest_before_its_commit)
+{
+    const std::string hash{uint256::ONE.ToString()};
+    const std::array<unsigned char, 1> work_1{1};
+    const std::array<unsigned char, 1> work_2{2};
+    const CTAMDifficultyTriple difficulty{
+        .energy_difficulty = EASY_ENERGY_DIFFICULTY,
+        .major_ctam_difficulty_context_size = CTAM_CONTEXT_SIZE,
+        .minor_ctam_difficulty_rounds = CTAM_MINOR_ROUNDS,
+    };
+    const std::array<CtamRestClient::CtamReplayStep, 2> run{{
+        {.work_bytes = work_1, .difficulty = difficulty, .bng_height = 1, .bng_block_hash = hash},
+        {.work_bytes = work_2, .difficulty = difficulty, .bng_height = 2, .bng_block_hash = hash},
+    }};
+
+    {
+        MockCtamServer server{{
+            {EVHTTP_REQ_GET, "/status", StatusJson(0, hash, CTAM_CONTEXT_SIZE)},
+            {EVHTTP_REQ_POST, "/crypto/cta_sha256", CtaJson(41)},
+            {EVHTTP_REQ_POST, "/branches/41/commit", R"({"status":"committed"})"},
+            {EVHTTP_REQ_GET, "/status", StatusJson(1, hash, CTAM_CONTEXT_SIZE)},
+            {EVHTTP_REQ_POST, "/crypto/cta_sha256", CtaJson(42)},
+            {EVHTTP_REQ_POST, "/branches/42/commit", R"({"status":"committed"})"},
+            {EVHTTP_REQ_GET, "/status", StatusJson(2, hash, CTAM_CONTEXT_SIZE)},
+        }};
+        CtamRestClient client{CTAMClientOptions{.base_url = server.Url(), .timeout_ms = 5000}};
+
+        std::vector<std::pair<uint64_t, std::string>> seen;
+        client.ReplayAndCommitRun(run, [&](const CtamRestClient::CtamReplayStep& step,
+                                           const std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>& digest) {
+            seen.emplace_back(step.bng_height, HexStr(digest));
+        });
+        BOOST_REQUIRE_EQUAL(seen.size(), 2U);
+        BOOST_CHECK_EQUAL(seen[0].first, 1U);
+        BOOST_CHECK_EQUAL(seen[1].first, 2U);
+        BOOST_CHECK_EQUAL(seen[0].second, "0102030405060708090001020304050607080900010203040506070809000102");
+        BOOST_CHECK_EQUAL(seen[1].second, seen[0].second);
+        BOOST_CHECK(!server.SawUnexpectedRequest());
+    }
+
+    {
+        MockCtamServer server{{
+            {EVHTTP_REQ_GET, "/status", StatusJson(0, hash, CTAM_CONTEXT_SIZE)},
+            {EVHTTP_REQ_POST, "/crypto/cta_sha256", CtaJson(41)},
+            {EVHTTP_REQ_DELETE, "/branches/41", R"({"status":"deleted","branch_key":41})"},
+        }};
+        CtamRestClient client{CTAMClientOptions{.base_url = server.Url(), .timeout_ms = 5000}};
+
+        BOOST_CHECK_THROW(
+            client.ReplayAndCommitRun(run, [](const CtamRestClient::CtamReplayStep&,
+                                              const std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>&) {
+                throw std::runtime_error("observer rejected the step");
+            }),
+            std::runtime_error);
+
+        const auto requests{server.Requests()};
+        BOOST_REQUIRE_EQUAL(requests.size(), 3U);
+        BOOST_CHECK_EQUAL(requests[2].path, "/branches/41");
+        BOOST_CHECK(!server.SawUnexpectedRequest());
+    }
+}
+
 BOOST_AUTO_TEST_CASE(solve_header_commits_winning_branch)
 {
     MockCtamServer server{{

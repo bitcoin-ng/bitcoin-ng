@@ -11,6 +11,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -250,6 +251,10 @@ public:
         bool starts_new_epoch{false};
     };
 
+    //! Per-step hook for ReplayAndCommitRun. See that member's declaration.
+    using ReplayStepObserver =
+        std::function<void(const CtamReplayStep&, const std::array<unsigned char, OUTPUT_SIZE>&)>;
+
     //! One retained fast-forward operand spans at most this many BNG blocks,
     //! while the final segment-sized tail stays per-block. Since CTAM 0.6.0 the
     //! daemon's journal defaults to 288 operands, so a bulk prefix at this
@@ -314,7 +319,16 @@ public:
     //! commit.
     //! Returns the trunk status after the last step, or the current status,
     //! unchanged, for an empty run.
-    StatusResult ReplayAndCommitRun(std::span<const CtamReplayStep> run) const;
+    //!
+    //! `observe_step`, when set, sees every step together with the CTA-SHA256
+    //! digest CTAM produced for it, before that step's segment is committed.
+    //! Throwing from it aborts the run; the in-flight branch is released first.
+    //! Ordinary reconciliation passes nothing here and discards the digests --
+    //! it is rebuilding a derived cache from headers that were already checked.
+    //! The full-chain integrity replay passes an observer that re-proves each
+    //! header against its own period requirement as the trunk is rebuilt.
+    StatusResult ReplayAndCommitRun(std::span<const CtamReplayStep> run,
+                                    const ReplayStepObserver& observe_step = {}) const;
     StatusResult EnsureReadyForMining(const CTAMDifficultyTriple& difficulty) const;
     MiningJob StartMiningJob(std::span<const unsigned char> work_bytes,
                              uint32_t nonce_offset,

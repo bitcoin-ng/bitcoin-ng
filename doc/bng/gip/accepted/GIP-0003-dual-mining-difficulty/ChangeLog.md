@@ -232,6 +232,65 @@ parent's height/hash/context size, the parent index and the active tip.
   left. `CtamMiningBackend::Enabled()` and `-ctammining` were removed with it — CTAM is mandatory
   ([harden-ctam-mining.md](harden-ctam-mining.md)).
 
+#### 2.5.1 Full-chain CTAM audit: `-ctamverifychain` (2026-08-02)
+
+The counterpart at the other end of the depth scale from §2.5. `RecheckRecentBlockProofs` rewinds
+a few blocks from an aligned trunk; this rebuilds the trunk outright and re-proves the whole chain
+against what the rebuild produced. `VerifyCtamChainByReplay` (`src/validation.h`,
+`src/validation.cpp`), reached only through the opt-in startup flag `-ctamverifychain`.
+
+**save → reset → replay → restore, on the one daemon.** Specified in
+[fast-forward-vs-rewind-of-ctam-overlay.md](fast-forward-vs-rewind-of-ctam-overlay.md) §8.7, and
+built from CTAM 0.5 calls that already existed (§6): `AdminSaveState(fsync=true)`, then
+`AdminReset(persist=true)`, then `ReplayAndCommitRun` from height 0 to the tip. No fast-forward
+instance, no admission policy, no second context — the one-daemon invariant is untouched.
+
+**What it proves, which is what fixes when to run it.** The trunk is derived, never authoritative
+([persistence-n-reconciliation.md](persistence-n-reconciliation.md), Contract #1), so replaying it
+from the headers proves *the cache matches the headers*. It is a cache-integrity check — the CTAM
+analogue of `-checklevel` — not consensus re-validation, and it never marks a block invalid
+whatever it finds. So: on operator demand, after a crash that left CTAM persistence known-dirty, on
+suspicion of corruption. **Not on reorg, not routinely at startup, not on a timer.**
+
+The node is blind for the whole run: with the trunk away from the tip it can neither mine
+(`EnsureProducerReady` needs the tip's next-child context) nor resolve inbound header verification.
+That is the `-reindex` trade, not a defect, and it is why the interface is a startup flag and why
+the call sits beside the one-time reconcile in `AppInitMain`, before `connman->Start()` (§4.4).
+
+Four points where the implementation had to decide something the spec left open:
+
+- **The per-header proof check is the operation.** `ReplayAndCommitRun` gained an optional
+  `ReplayStepObserver` (§6); the audit passes one that runs `CheckHeaderProofOfWork(header,
+  expected, digest, …)` on every step, against the trusted `WorkRequirements` from
+  `ExpectedWorkRequirements` — never the header's own claims. A plain replay would rebuild *a*
+  trunk and prove nothing; checking each digest as the state that produced it comes into existence
+  is what makes "the replay disagrees with the saved state" observable at all. There is no state
+  digest in the CTAM surface to diff directly, and a 256-bit digest per block is a stronger
+  statement than one comparison at the tip would be.
+- **A divergence does not stop the replay.** The state transition does not depend on the digest, so
+  the run continues to the tip and the node is left with an aligned trunk rather than a stump. The
+  first ten divergent heights are logged individually, the rest counted. Startup then stops with an
+  `InitError` that names the two remaining explanations — a replay-determinism bug, or a trunk that
+  had been wrong — and says the rebuilt state was kept, because headers are the authority.
+- **A pure-header failure is different and aborts immediately.** `CheckHeaderProofOfWork`'s
+  stateless half runs per chunk *before* the replay; it needs no daemon and no state, so a failure
+  there is block-index corruption outright, reported as such, and no trunk is built on top of it.
+- **"Restore" costs nothing.** Nothing is destroyed until the daemon confirms a durable pre-replay
+  checkpoint — an unwritable state directory is discovered with the trunk still intact. After that,
+  an abort leaves a *shorter prefix of the same chain*, which the ordinary `EnsureCtamAlignedTo`
+  completes by replaying forward. There is no separate restore path to get wrong.
+
+The walk is chunked at 4096 blocks per `cs_main` acquisition to bound the driver's own memory; that
+is invisible to CTAM, which still segments commits by `MAX_REPLAY_SEGMENT_BLOCKS`.
+
+**Prerequisite OP8 (replay determinism), settled here.** §8.7 required bit-identical replay to be
+shown before this operation is offered, since it destroys a working trunk before building its
+replacement. `feature_dual_pow.py` phase G is that demonstration: the chain phases A–F build
+carries both retargets and the ordered 27 → 28 → 29 → 28 → 29 context transitions OP8 names, and a
+single bit a resize reproduced differently would flip a digest and fail its target. All 28 blocks
+re-prove. What is *not* covered is the negative direction — no test yet forces a divergence and
+observes `DIVERGED`, because nothing in the CTAM surface lets a test perturb trunk bits.
+
 ### 2.6 Digest byte order
 
 `DigestMeetsTarget` (`src/node/ctam_miner.h`, `src/node/ctam_miner.cpp`) reads a CTA-SHA256 digest
@@ -339,6 +398,14 @@ instead of rejecting the header. See [trunk-write-discipline.md](trunk-write-dis
 before `connman->Start()` makes inbound blocks possible. A failure is a hard `InitError`, not a
 silently misaligned start.
 
+Two checks follow it, in this order, and both are in that same window for the same reason — the
+trunk is aligned and no peer can move the chain yet:
+
+1. `-ctamverifychain` (opt-in, off by default): the full-chain save → reset → replay audit
+   (§2.5.1). It runs first so the checkpoint it saves is one the node has just declared aligned,
+   and it leaves the trunk back at the tip.
+2. `RecheckRecentBlockProofs` (always): the last `-checkblocks` blocks (§2.5).
+
 ---
 
 ## 5. Mining
@@ -376,10 +443,14 @@ silently misaligned start.
   open GIP-0003 question). `AdminReset` no longer accepts BNG checkpoint metadata — CTAM 0.5
   forbids labelling a freshly seeded trunk — and gained `persist`.
 - **Persistence**: `AdminState`, `AdminSaveState`, `AdminLoadState`.
-- **`ReplayAndCommitRun(run)`**: oldest-first replay chained with `clone_from`, committed in
-  context-homogeneous segments of at most `MAX_REPLAY_SEGMENT_BLOCKS = 16`. Every epoch boundary
-  and context transition ends a segment; the last 16 blocks stay one commit each so normal
-  near-tip rewinds keep block granularity.
+- **`ReplayAndCommitRun(run, observe_step = {})`**: oldest-first replay chained with `clone_from`,
+  committed in context-homogeneous segments of at most `MAX_REPLAY_SEGMENT_BLOCKS = 16`. Every
+  epoch boundary and context transition ends a segment; the last 16 blocks stay one commit each so
+  normal near-tip rewinds keep block granularity.
+  The optional `ReplayStepObserver` sees each step with the CTA-SHA256 digest CTAM produced for it,
+  before that step's segment commits; throwing from it aborts the run and releases the in-flight
+  branch. Reconciliation passes nothing and discards the digests — it is rebuilding a derived cache
+  from headers already checked. Only the full-chain audit (§2.5.1) passes one.
 - `CtamTrunkMatchesBlock(status, height, hash, ctx_size)` — shared by mining's already-committed
   shortcut and sync's idempotent commit/rewind checks.
 
@@ -438,14 +509,22 @@ genesis mapped to CTAM zero state, a single rebuild after tip mismatch, and the 
 `ctam_rest_client_tests.cpp` no longer skips; `miner_tests`, `validation_block_tests`,
 `blockfilter_index_tests` and `setup_common` were updated for the mandatory-CTAM setup.
 
+Added 2026-08-02: `bng/ctam_miner_tests.cpp::replay_observer_sees_every_step_digest_before_its_commit`
+— the `ReplayStepObserver` hook the full-chain audit hangs its proof check on: every step is seen
+with its digest before the segment commits, and an observer that throws aborts the run without
+leaking the in-flight branch.
+
 ### Functional (`test/functional/`)
 
-- **`feature_dual_pow.py` (new, 330 lines)** — the end-to-end GIP-0003 test, six phases:
+- **`feature_dual_pow.py` (new, 330 lines)** — the end-to-end GIP-0003 test, seven phases:
   A energy week (nBits rises, ctx frozen) → B crossing the week boundary via parent MTP →
   C memory week (ctx rises, nBits frozen) → D rejection of non-consensus and below-floor context
   sizes → E shrink-then-regrow applying transitions in chain order → F invalidate/reconsider
   across a resize boundary, plus a deep rewind beyond the retained runway that reset-replays and
-  reconverges.
+  reconverges → **G (added 2026-08-02) `-ctamverifychain`**: restart, rebuild the trunk from the
+  zero state, and re-prove all 28 blocks of the chain A–F built, including its ordered
+  27 → 28 → 29 → 28 → 29 transitions. This is the OP8 determinism demonstration §8.7 required
+  before the audit could ship (§2.5.1).
 - **`ctam_node_isolation.py` (new, 279 lines)** — per-node daemon isolation.
 - **`test_framework/ctam_block_solver.py` (new, 421 lines)** — in-framework CTAM block solving.
 - **`test/ctam/ctam_server_bootstrap.py` (new, 293 lines)** — one CTAM daemon per node, with
