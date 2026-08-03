@@ -343,7 +343,7 @@ consistency, not a diagnosed bug — and §5's table is that case standing on it
 own.
 
 Tracked as `W4` in
-[`open-work-items-post-reorg.md`](../../gip/accepted/GIP-0003-dual-mining-difficulty/open-work-items-post-reorg.md);
+[`open-work-items-post-reorg.md`](../../gip/GIP-0003-dual-mining-difficulty/STATUS.md);
 told as diagrams in [`w4-lock-scope/`](w4-lock-scope/README.md).
 
 ## 8. Reproducing this

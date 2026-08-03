@@ -1,21 +1,21 @@
 # BNG Roadmap
 
 This document summarises the current GIP landscape and their relationships.
-For individual proposals see [`doc/bng/gip/`](gip/).
+For individual proposals see [`doc/bng/gip/`](gip).
 
 ## GIP Status
 
 | GIP | Title | Status |
 |-----|-------|--------|
-| [GIP-0001](gip/implemented/GIP-0001-network-identity/README.md) | Network Identity | ✅ Implemented |
-| [GIP-0002](gip/implemented/GIP-0002-prevent-replay-attacks/README.md) | Prevent Replay Attacks (SIGHASH_FORKID) | ✅ Implemented |
-| [GIP-0003](gip/accepted/GIP-0003-dual-mining-difficulty/README.md) | Dual Mining Difficulty (energy + memory lanes) | 🔵 Accepted |
-| [GIP-0004](gip/accepted/GIP-0004-ctam-rest-mining-interface/README.md) | CTAM REST Mining Interface | 🔵 Accepted |
-| [GIP-0005](gip/drafted/GIP-0005-script-reserved-noops/README.md) | Script Reserved No-Op Opcodes | 📝 Drafted |
-| [GIP-0006](gip/drafted/GIP-0006-pre-genesis-checks/README.md) | Pre-Genesis Checks | 📝 Drafted |
-| [GIP-0007](gip/drafted/GIP-0007-post-genesis-followups/TODO) | Post-Genesis Follow-Ups | 📝 Drafted |
-| [GIP-0008](gip/drafted/GIP-0008-bng-public-test-network/README.md) | BNG Public Test Network (bngsignet) | 📝 Drafted |
-| [GIP-0009](gip/drafted/GIP-0009-history-mmr-root/README.md) | History MMR Root Commitment | 📝 Drafted |
+| [GIP-0001](gip/GIP-0001-network-identity/README.md) | Network Identity | ✅ Implemented |
+| [GIP-0002](gip/GIP-0002-prevent-replay-attacks/README.md) | Prevent Replay Attacks (SIGHASH_FORKID) | ✅ Implemented |
+| [GIP-0003](gip/GIP-0003-dual-mining-difficulty/README.md) | Dual Mining Difficulty (energy + memory lanes) | 🔵 Accepted |
+| [GIP-0004](gip/GIP-0004-ctam-rest-mining-interface/README.md) | CTAM REST Mining Interface | 🔵 Accepted |
+| [GIP-0005](gip/GIP-0005-script-reserved-noops/README.md) | Script Reserved No-Op Opcodes | 📝 Drafted |
+| [GIP-0006](gip/GIP-0006-pre-genesis-checks/README.md) | Pre-Genesis Checks | 📝 Drafted |
+| [GIP-0007](gip/GIP-0007-post-genesis-followups/TODO) | Post-Genesis Follow-Ups | 📝 Drafted |
+| [GIP-0008](gip/GIP-0008-bng-public-test-network/README.md) | BNG Public Test Network (bngsignet) | 📝 Drafted |
+| [GIP-0009](gip/GIP-0009-history-mmr-root/README.md) | History MMR Root Commitment | 📝 Drafted |
 
 ## Dependency & Phase Diagram
 

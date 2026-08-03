@@ -1,225 +1,51 @@
-GIP-0003 dual-mining difficulty reorg follow-up tasks:
-    
-    ☒ add/implement `nHeight` as a part of the header
-        see `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md`
-        DONE: header v2 is 119 bytes, nonce at 115, nHeight at 111 (Phases 1-4, 6-8 of §7).
-        ChangeLog.md §1.6 / §2.3 / §3 record it. Not done here: the CTAM rewind window (§4,
-        Phases 0 and 5) - that is the separate 288-entry item below.
+GIP-0003 dual-mining difficulty
+===============================
 
-    ☒ at this point, since the header is changed, we need to update all the cpp unit tests that use new hash digests, and add new unit tests for the new header field.
-        DONE for the C++ side: 158/158 ctest suites pass. What changed, and the pattern behind
-        each group, is written up in `broken_tests.md` - read that before the next header change,
-        it is the same five groups every time.
-        New coverage added: `src/test/bng/header_tests.cpp` (v2 layout, round-trip, UINT32_MAX,
-        hash binds nHeight), `src/test/pow_tests.cpp`
-        (claimed_height_prefilter_selects_but_never_supplies_a_tuple), feature_dual_pow.py
-        phase D (bad-height), and a new `test/functional/p2p_header_height_claims.py`.
-        STILL OPEN: the functional suite has not been re-run. Cached functional-test datadirs
-        and any persisted CTAM state directories are invalidated by the header change and must
-        be dropped first, or the run means nothing.
+This file no longer carries a GIP-0003 work list.
 
-    ☒ raise the rewind journal to 288 entries.
-        DONE, shipped at the current representation. CTAM: DEFAULT_REWIND_HISTORY_DEPTH and
-        config.toml are 288, new `--rewind-history-depth` flag overrides the config key, docs and
-        CHANGELOG updated, scripts/bench_rewind_journal.py added, released as CTAM 0.6.0.
-        BNG code: nothing needed - both depth-sensitive call sites already read
-        rewind_usable_depth (ctam_sync.cpp:125,:349) - except test/ctam/ctam_server_bootstrap.py,
-        which pins REGTEST_REWIND_HISTORY_DEPTH = 16 per §4.3.
-        BNG docs: the vendored doc/ctam/ snapshot was pinned at 0.5.0 and DID need work. Refreshed
-        to 0.6.0, which also pulled in the 0.5.1 little-endian digest text it had never carried:
-        doc/ctam/api/* re-patched from upstream keeping local adaptations, api/SYNC.md + api/README
-        + doc/ctam/README + state-algebra + ctam-branches-vs-trunk banners moved to 0.6.0,
-        default-16 prose fixed in state-algebra §7, OUC-002, OUC-003, and GIP-0004
-        protocol-extension.md. src/test/bng/ctam_miner_tests.cpp mocks now report 0.6.0 (28/28
-        pass). add-block-height-into-header.md §4.2/§4.2.1/§4.2.3/§4.3/§7 Phase 0+5/§9 Q1 and
-        ChangeLog.md §6.1 record it; its status line is now "implemented", not "partly".
-        2048 was considered and rejected (§4.1).
-        FOUND IN PASSING, NOT FIXED: doc/ctam/integration.md's gap analysis predates the CTAM 0.5.0
-        client port and is materially wrong (claims the client still calls the retired
-        admin/trunk/rewind, sends no expect_height, and never rewinds in VerifyHeader - all three
-        are false in the tree). Marked stale in-page with the counter-evidence; needs a row-by-row
-        re-walk. Same staleness noted at open-work-items-post-reorg.md:227.
-        MEASURED (new §4.2.3, reproducible via ctam/scripts/bench_rewind_journal.py, release
-        build, ctx 27, 16 rounds, macOS/arm64):
-            - side-file write is NOT a blocker. 2.9 ms/commit at depth 16 -> 9.7 ms at 288,
-              linear (full rewrite). Incremental journal persistence stays a follow-up.
-            - the ~50% mutation rate HOLDS: 4035-4083 overlay entries per block vs ~4096 predicted.
-            - the ~70 B/entry allocator assumption is WRONG by 6.4x: ~460 B measured, so the
-              journal is ~1.78 MiB/block and ~0.5 GiB at depth 288, not ~80 MiB. 32x the 16 MiB
-              trunk, not 5x; still additive and still flat in ctx_size.
-              -> the three compaction fixes (u32 keys / frozen sorted Vec / delta-encoded) remain
-              DEFERRED and consensus-free, but are now RECOMMENDED BEFORE MAINNET rather than
-              "whenever the cost starts to matter". Disk cost (~6.2 B/entry) says fix (2) lands
-              near the projected ~4.7 MB.
-              If fix (1) is ever taken: key by "narrowest integer holding ctx_size bits", never a
-              hardcoded u32, or the memory dial is silently capped at 32.
-        Still open, deliberately not taken here:
-            - Q2: granular replay tail = 288 vs keeping MAX_REPLAY_SEGMENT_BLOCKS = 16 for the
-              bulk prefix (§4.4). Now priced (~10 ms + ~1.78 MiB per retained commit) but not
-              decided; ctam_client.h:256 is untouched.
-            - max_backing_drift_bits stays 2. §4.2.2 recommends 0 alongside the depth change;
-              not taken because it makes the runway reset at every shrink and §4.6's bounded
-              fallback (Q3) does not exist yet.
+    Open work:   doc/bng/gip/GIP-0003-dual-mining-difficulty/STATUS.md
+    What landed: doc/bng/gip/GIP-0003-dual-mining-difficulty/ChangeLog.md
+    The spec:    doc/bng/gip/GIP-0003-dual-mining-difficulty/README.md
+    All GIPs:    doc/bng/gip/README.md   (proposal index + number reservation)
 
-    ☑ implement full-chain verification as save -> reset -> replay -> restore. DONE 2026-08-02.
-        -ctamverifychain (opt-in startup flag) -> VerifyCtamChainByReplay() in src/validation.{h,cpp},
-        called from AppInitMain right after the one-time reconcile and before the -checkblocks
-        recheck, so the checkpoint it saves is one the node has just declared aligned. Spec is
-        fast-forward-vs-rewind-of-ctam-overlay.md §8.7 (now also §8.7.1 and table row C6);
-        ChangeLog.md §2.5.1 / §4.4 / §6 / §8 record it.
-        AdminSaveState(fsync=true) -> AdminReset(persist=true) -> ReplayAndCommitRun from height 0,
-        chunked 4096 blocks per cs_main acquisition, under GetCtamTrunkMutex() for the whole run.
-        FOUR THINGS §8.7 LEFT OPEN, DECIDED HERE (written up in §8.7.1):
-          - "the replay disagrees with the saved state" had no observable meaning: CTAM exposes no
-            state digest, and AdminSaveState writes only to the configured path, so two states can
-            never be held side by side and diffed. Given meaning instead by a new optional
-            ReplayStepObserver on ReplayAndCommitRun: every header's digest is checked against its
-            own period's trusted WorkRequirements at the moment the state that produced it exists.
-            A plain replay would rebuild *a* trunk and prove nothing.
-          - a divergence does NOT stop the replay (the state transition does not depend on the
-            digest), so the trunk ends aligned rather than a stump. First 10 heights logged, rest
-            counted, then InitError. No block is ever marked invalid - this is cache integrity.
-          - CheckHeaderProofOfWork's pure half runs per chunk BEFORE the replay: it needs no daemon,
-            so a failure is index corruption outright and aborts without building on top of it.
-          - "restore" costs nothing. AdminReset(persist=true) overwrites the save by design, so the
-            save is not a thing to load back; its value is that an unwritable state directory is
-            found with the trunk intact. After that an abort leaves a shorter prefix of the same
-            chain, which EnsureCtamAlignedTo finishes forward on the next start.
-        PREREQUISITE OP8 (replay determinism) SETTLED FIRST, as required: feature_dual_pow.py
-        phase G restarts with the flag and re-proves all 28 blocks of the chain A-F builds,
-        including its ordered 27 -> 28 -> 29 -> 28 -> 29 context transitions - the exact case OP8
-        names. §6 OP8 updated to "settled for the trunk".
-        NOT COVERED, deliberately: the negative direction. No test forces a divergence and observes
-        DIVERGED, because nothing in the CTAM surface lets a test perturb trunk bits. The
-        demonstration is also 28 regtest blocks, not scale.
-        Unrelated to the FF instance (§5), which §8.6 shrinks to PRESYNC alone.
+Why it moved (2026-08-03)
+-------------------------
 
-    ☑ replace (not restore) the PoW recheck deleted from LoadBlockIndexGuts. DONE 2026-08-02.
-        RecheckRecentBlockProofs() in src/validation.{h,cpp}; wired into AppInitMain right after
-        the one-time CTAM reconcile. Runs the full BNG work check (GetNextWorkRequirements ->
-        CheckHeaderProofOfWork -> CtamMiningBackend::VerifyHeader) over the last -checkblocks
-        blocks (default 6, 0 = whole chain), oldest-first so the retained lineage extends one
-        branch N times. Depth bounded by rewind_usable_depth from one /status read taken before
-        cs_main; cs_main is then held across the whole batch so a commit cannot clear CTAM's
-        branch registry mid-run. Typed outcome: INVALID -> InitError, CANNOT_TELL -> log and
-        continue, OK -> log. The BEFORE/AFTER question is decided AFTER, and why is recorded in
-        ChangeLog.md §2.5.
+GIP-0003 accumulated fourteen parallel trackers — this file, broken_design.md,
+broken_tests.md, and eleven more inside the GIP directory. Four of them existed
+only because an earlier one had gone stale, and this file had drifted into
+stating the opposite of the tree on block identity. They are now one list with
+permanent ids, and nothing else may carry a GIP-0003 checkbox.
 
-    ☑ fix GetBlockProof to include the memory factor in chainwork, so that chainwork measures
-      *attempts × cost per attempt* rather than attempts alone. DONE 2026-08-02.
-        GetBlockProof = attempts << (nMajorWorkCtxSize - 27); GetBlockEnergyProof keeps Core's
-        attempts-only expression. BNG_MAJOR_WORK_CTX_SIZE_MAX = 63 became a consensus bound
-        (CheckBlockHeader, and GetNextCtamMajor's clamp) because it is what keeps the shift finite.
-        Spec is fast-forward-vs-rewind-of-ctam-overlay.md §7 (C1/C2/C3) -- the file named here
-        previously, getblockproof-memory-factor.md, never existed. One deliberate deviation from
-        §7.6, recorded there as §7.6.1: GetBlockProofEquivalentTime keeps GetBlockProof(tip) as its
-        divisor, because its numerator is a chainwork difference and an energy-only divisor would
-        skew by 2^(ctx-27) even at a constant dial.
-        FOLLOW-UP (left for the test pass, per instruction):
-          - src/test/pow_tests.cpp:188 asserts equal work at unequal ctx -- now false by design;
-            :197-203 "lower memory, more work wins" needs its nBits gap widened to still dominate.
-          - reorg test 6 asserted the nBits-only rule; rewrite to assert the doubling.
-          - feature_dual_pow.py phase C can now observe chainwork accrual changing on a memory step.
-          - presync.md §3.1 gets more urgent: claimed headers work now scales by an unproven,
-            attacker-chosen dial (bounded at 2^36).
+The former contents of this file, and where each item went, are recorded in
+STATUS.md under "Provenance". Nothing was dropped.
 
-    ✔ implement GetPowHash contract @done(26-08-03 20:45)
-        see `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/GetPowHash-contract.md`
-          -> green cpp-unit-tests
+Quick index into STATUS.md
+--------------------------
 
-    ☐ restart from first principles and define the consensus rules for dual-mining difficulty, and ensure that the codebase implements them correctly. See `doc/bng/consensus-rules.md` for the current state of the rules.
+    C-*   consensus rules and the retarget schedule
+    H-*   hashing and block identity
+    X-*   CTAM architecture (rewind window, journal, resize, topologies)
+    O-*   orchestration (the controller: ordering and repair)
+    L-*   locking and concurrency          (ids preserved from review_locking.md)
+    P-*   p2p and anti-DoS (incl. presync)
+    T-*   tests and harness
+    D-*   documentation
 
-    ☐ review locking and concurrency in the codebase, especially around `cs_main` and CTAM trunk access, to ensure that the new dual-mining difficulty rules do not introduce regressions or deadlocks.
-        REVIEWED 2026-08-03, written up in `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/review_locking.md`.
-        That note is now the single entry point: it indexes the seven places the lock material was
-        scattered across (consensus-rules.md §3-§8, diagrams/lock-analysis/README.md + note.md +
-        w4-lock-scope/, trunk-write-discipline.md, open-work-items-post-reorg.md W4,
-        GetPowHash-contract.md §2.2), and carries the consolidated task list L1-L8 below.
-        NO CODE CHANGED YET. Nothing below is measured; L1-L3 are correctness, not performance.
+The three most likely to matter next:
 
-        THE FINDING: hashing a header can observe TRUNK_MOVED, and it should not be able to.
-        BNG is the sole controller of the CTAM daemon, so a 409 tip-mismatch means two parts of
-        BNG issued conflicting instructions to a daemon that has no scheduler of its own.
-        Mechanism: hashing takes only GetCtamVerificationGenerationMutex(); most trunk mutators
-        take only GetCtamTrunkMutex(). Disjoint sets. The window is between client.Status()
-        (ctam_miner.cpp:449) and the POST carrying expect_height/expect_block_hash (:453).
-        cs_main does NOT close it - the trunk is daemon state and every mutator is
-        LOCKS_EXCLUDED(cs_main) by design (ctam_sync.h:36,53,64,69,75).
-        Two mutators already do it right and are the proof the fix works: CommitConnectedBlock's
-        steady-state path (ctam_sync.cpp:234) and the miner's winner commit (ctam_miner.cpp:335)
-        cross cs_main, take the generation mutex, then commit.
-        Also noted: mining reads g_ctam_tip_generation to abandon stale jobs (ctam_miner.cpp:246,
-        256,271,341); hashing never reads it. Mining knows when the controller moved. Hashing
-        finds out from a 409.
+    H-01  Audit the block-identity change against the tree and record the
+          verdict per call-site group. This is what decides whether GIP-0003 is
+          feature-complete.
+    P-01  Reachable assert(pindexLast) in ProcessHeadersMessage on a CTAM
+          cannot-tell. A daemon that is down plus one HEADERS message is enough.
+    L-01..L-03  Hashing a header can observe TRUNK_MOVED and should not be able
+          to. Correctness, not performance; no code has changed yet.
 
-        ☐ L1  cheap mutators take the generation mutex. RewindDisconnectedBlock, CommitReorgPivot,
-              RepairActiveTip and CommitConnectedBlock's dirty path (ctam_sync.cpp:222) are O(1)
-              trunk moves; give them the cs_main -> generation -> trunk order the steady-state
-              commit already uses. Done when: a test moves the trunk on the VI thread during a
-              header batch and no TRUNK_MOVED is produced.
-        ☐ L2  fail fast during long realignments. EnsureAlignedTo, EnsureProducerReady's reconcile
-              and -ctamverifychain are O(chain) and must NOT take the generation mutex (cs_main
-              would sit behind a full replay). Set a "realigning" flag instead; hashing checks it
-              before any REST call and returns BRANCH_STATE_MISMATCH. Cheaper than today, where
-              the same case costs a round-trip and gets a 409.
-        ☐ L3  make a surviving TRUNK_MOVED loud. After L1+L2 it can only mean an external writer
-              or a daemon restart. Log at warning with the endpoint.
-        ☐ L4  write the operator rule down: one daemon per node, one controller per daemon.
-              Already true in test/ctam/ctam_server_bootstrap.py, not stated for operators.
-        ☐ L5  record the W4 verdict in HasValidProofOfWork-vs-ContextualCheckBlockHeader.md -
-              hoist the round-trip out of cs_main, or write down that it stays and why. Open since
-              the mechanics landed. NOTE: L1 weakens one argument against hoisting, because it
-              makes the "commit cannot clear the retained lineage mid-batch" gate explicit in the
-              generation mutex instead of implicit in cs_main's batch scope.
-        ☐ L6  annotate the verify path. CtamMiningBackend carries no Clang thread-safety
-              annotations at all - that is how it drifted while ctam_sync.h stayed disciplined.
-        ☐ L7  measure before touching lock *scope*. Nothing in any of these docs is a measurement;
-              the earlier "this round-trip caused RPC timeouts" claim was asserted and retracted.
-        ☐ L8  re-check the tooling's ~30 "LOCKS_EXCLUDED reachable from a lock scope" hits with
-              clang-query. lock-analysis/README.md §6 says the scripts are scope-unaware and every
-              hit inspected so far was a false positive. Low priority; the manual walk was done.
+Adding new work
+---------------
 
-    ☐ complete open work items in post-reorg tracking sheet (W1 - W4) and close the sheet when done.:
-        `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/open-work-items-post-reorg.md`
+Add it to STATUS.md with an id, not here. If it changes a rule, the rule goes in
+the owning spec/ or architecture/ document and the id tracks the code change.
 
-    ☐ fix/attend broken design issues in `broken_design.md` and ensure that the design is consistent with the new dual-mining difficulty rules.
-
-    ☐ fix the rest of the broken functional tests in `broken_tests.md` and ensure that all tests pass with the new dual-mining difficulty rules.  
-
-Follow-ups checks of potential bugs/oddities in the codebase:
-    (surfaced while mapping `doc/bng/diagrams/consensus-call-graph/`; reasoned from code, none run)
-
-    ☐ reachable `assert(pindexLast)` on a CTAM cannot-tell.
-        net_processing.cpp ProcessHeadersMessage: the `return` is inside `if (state.IsInvalid())`.
-        ContextualCheckBlockHeader turns BRANCH_STATE_MISMATCH / TRUNK_MOVED / BACKEND_UNAVAILABLE
-        into state.Error() = M_ERROR, so IsInvalid() is false and control falls through.
-        ProcessNewBlockHeaders only writes *ppindex for accepted headers, so a cannot-tell on the
-        FIRST header of a batch leaves pindexLast == nullptr at the assert. Daemon down + one
-        HEADERS message is enough. Core never reaches this state.
-        Likely fix: `if (!processed) { ...; return; }` unconditionally, logging the cannot-tell and
-        dropping the batch without touching the peer (same policy as CheckHeadersPoW's untrusted case).
-
-    ☐ memory dial is unconstrained during headers presync.
-        HeadersSyncState accumulates the 2-D GetBlockProof but its only difficulty rule,
-        PermittedDifficultyTransition, constrains nBits only. During IBD the batch's parent is not
-        in our index and the claimed heights are past the tip's period, so the tuple prefilter
-        degrades to DeriveTarget(nBits) and says nothing about nMajorWorkCtxSize.
-        Bounded at 2^36 by BNG_MAJOR_WORK_CTX_SIZE_MAX and backstopped by "bad-ctam-major" in
-        REDOWNLOAD, so this is cost, not soundness. Same item as presync.md §3.1.
-        Decide: add a ±1-per-period memory-dial transition rule to presync, or declare the
-        REDOWNLOAD backstop sufficient and write that down.
-
-    ☐ two `fCheckPOW` parameters, one dead one live, in the same file.
-        CheckBlockHeader's is unnamed/unused (BNG does no PoW there);
-        ContextualCheckBlockHeader's still gates the CTAM call. Rename or drop the dead one.
-
-    ☐ measure how often GetClaimedPeriodWorkRequirementsForHeaderBatch actually fires.
-        It needs an unconnectable batch whose claimed first height lands strictly inside the active
-        tip's current period - a narrow window. Confirm it earns its complexity before treating it
-        as a real anti-DoS layer.
-
-    ☐ confirm branch divergence vs master on block identity.
-        This branch has CBlockHeader::GetHash() live as the identity hash and src/headerssync.cpp
-        intact; a recorded master-side decision retired GetHash() for GetPowHash() and deleted
-        headerssync. Reconcile before merging either way.
-
+Starting a new GIP? Reserve the number in doc/bng/gip/README.md first.

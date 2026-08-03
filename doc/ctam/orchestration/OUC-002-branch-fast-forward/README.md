@@ -54,7 +54,7 @@ i.   **Rewind operands — settled by segmenting.** Only commits carrying `bng_h
 
      **Still open:** the journal is now 288 deep but the granular tail is still 16. Whether
      they should match is priced (~10 ms and ~1.78 MiB per retained commit) but not decided;
-     see [`add-block-height-into-header.md` §4.4](../../../bng/gip/accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md).
+     see [`add-block-height-into-header.md` §4.4](../../../bng/gip/GIP-0003-dual-mining-difficulty/spec/04-header-format.md).
 
 ii.  **Context size — settled as the segmentation rule.** A branch owns and preserves its
      logical size across live trunk resize, so a single existing branch cannot adopt the live
@@ -79,5 +79,5 @@ iii. **Crash mid-run — accepted as-is.** Branch state is ephemeral, so an inte
 - [`tests.md`](tests.md) — coverage and current status
 - [`../OUC-001-branch-rewinding/README.md`](../OUC-001-branch-rewinding/README.md) — the backward
   counterpart
-- [`reorg-n-ctam-orchestration.md`](../../../bng/gip/accepted/GIP-0003-dual-mining-difficulty/reorg-n-ctam-orchestration.md)
+- [`reorg-n-ctam-orchestration.md`](../../../bng/gip/GIP-0003-dual-mining-difficulty/architecture/12-orchestration.md)
   — reorg adoption is this use case preceded by a rewind to the common ancestor

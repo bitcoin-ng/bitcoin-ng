@@ -18,7 +18,7 @@ for the per-file `cs_main` census and the call trees behind §5 and §8, with th
 tooling to reproduce them; [`doc/ctam/ctam-branches-vs-trunk.md`](../ctam/ctam-branches-vs-trunk.md)
 for the state model; [`diagrams/lock-analysis/w4-lock-scope/`](diagrams/lock-analysis/w4-lock-scope/README.md)
 for the `cs_main` verify window told as diagrams; and
-[`gip/accepted/GIP-0003/idenity-hash-vs-pow-hash.md`](gip/accepted/GIP-0003/idenity-hash-vs-pow-hash.md)
+[`gip/accepted/GIP-0003-dual-mining-difficulty/spec/03-block-identity.md`](gip/GIP-0003-dual-mining-difficulty/spec/03-block-identity.md)
 for the two-hash rule restated below in §1.
 
 ---
@@ -416,7 +416,7 @@ Meanwhile `CommitConnectedBlock` — the genuinely destructive path — holds
 ([`src/node/ctam_sync.cpp:236-238`](../../src/node/ctam_sync.cpp#L236-L238)) and
 does its REST work with nothing held. **That asymmetry is the thing to fix.**
 It is tracked as `W4` in
-[`gip/accepted/GIP-0003-dual-mining-difficulty/open-work-items-post-reorg.md`](gip/accepted/GIP-0003-dual-mining-difficulty/open-work-items-post-reorg.md);
+[`gip/accepted/GIP-0003-dual-mining-difficulty/open-work-items-post-reorg.md`](gip/GIP-0003-dual-mining-difficulty/STATUS.md);
 the mechanics landed (connection reuse, per-call timeout, five-way failure
 taxonomy) but the hoist verdict is not written down.
 

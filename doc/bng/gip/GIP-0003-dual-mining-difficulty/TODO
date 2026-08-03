@@ -1,0 +1,48 @@
+GIP-0003 dual-mining difficulty
+===============================
+
+This file no longer carries a GIP-0003 work list.
+
+    Open work:   doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/STATUS.md
+    What landed: doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/ChangeLog.md
+    The spec:    doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/README.md
+
+Why it moved (2026-08-03)
+-------------------------
+
+GIP-0003 accumulated fourteen parallel trackers — this file, broken_design.md,
+broken_tests.md, and eleven more inside the GIP directory. Four of them existed
+only because an earlier one had gone stale, and this file had drifted into
+stating the opposite of the tree on block identity. They are now one list with
+permanent ids, and nothing else may carry a GIP-0003 checkbox.
+
+The former contents of this file, and where each item went, are recorded in
+STATUS.md under "Provenance". Nothing was dropped.
+
+Quick index into STATUS.md
+--------------------------
+
+    C-*   consensus rules and the retarget schedule
+    H-*   hashing and block identity
+    X-*   CTAM architecture (rewind window, journal, resize, topologies)
+    O-*   orchestration (the controller: ordering and repair)
+    L-*   locking and concurrency          (ids preserved from review_locking.md)
+    P-*   p2p and anti-DoS (incl. presync)
+    T-*   tests and harness
+    D-*   documentation
+
+The three most likely to matter next:
+
+    H-01  Audit the block-identity change against the tree and record the
+          verdict per call-site group. This is what decides whether GIP-0003 is
+          feature-complete.
+    P-01  Reachable assert(pindexLast) in ProcessHeadersMessage on a CTAM
+          cannot-tell. A daemon that is down plus one HEADERS message is enough.
+    L-01..L-03  Hashing a header can observe TRUNK_MOVED and should not be able
+          to. Correctness, not performance; no code has changed yet.
+
+Adding new work
+---------------
+
+Add it to STATUS.md with an id, not here. If it changes a rule, the rule goes in
+the owning spec/ or architecture/ document and the id tracks the code change.

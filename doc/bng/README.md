@@ -17,6 +17,13 @@ Initial *generation* release version is `v0.1.0` following semantic versioning s
 
 Changes proposed by BNG are tracked as [Generation Improvement Proposals (GIPs)](gip/README.md).
 
+[**GIP-0003 — dual mining difficulty**](gip/GIP-0003-dual-mining-difficulty/README.md) is
+the largest of them and the one currently in flight. Start with its README: the *cascade* section
+explains why making one difficulty dial movable ended up rewriting block identity, chain selection,
+the header format and the CTAM orchestration layer. Its open work is in one place,
+[`STATUS.md`](gip/GIP-0003-dual-mining-difficulty/STATUS.md); what landed is in
+[`ChangeLog.md`](gip/GIP-0003-dual-mining-difficulty/ChangeLog.md).
+
 ## Consensus
 
 [`consensus-rules.md`](consensus-rules.md) — which consensus operations require a

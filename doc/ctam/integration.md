@@ -101,14 +101,14 @@ segment's checkpoint commit; the post-commit status check enforces that.
 
 - **Full-chain verification as save → reset → replay → restore.** Decided, not implemented; see
   the repo `TODO` and
-  [`fast-forward-vs-rewind-of-ctam-overlay.md` §8.7](../bng/gip/accepted/GIP-0003-dual-mining-difficulty/fast-forward-vs-rewind-of-ctam-overlay.md).
+  [`fast-forward-vs-rewind-of-ctam-overlay.md` §8.7](../bng/gip/GIP-0003-dual-mining-difficulty/analysis/ctam-overlay-reachability.md).
   Gated on replay determinism (OP8) being settled first.
 - **The startup PoW recheck** deleted from `LoadBlockIndexGuts` has not been replaced. It must
   come back as the full work check over the last N blocks via `VerifyHeader()`, bounded by
   `rewind_usable_depth`, run after `LoadBlockIndex` rather than inside the leveldb iteration.
 - **`MAX_REPLAY_SEGMENT_BLOCKS` vs. the rewind depth.** The journal is now 288 deep but the
   granular tail is still 16. Whether they should match is open — priced, not decided
-  ([`add-block-height-into-header.md` §4.4](../bng/gip/accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md)).
+  ([`add-block-height-into-header.md` §4.4](../bng/gip/GIP-0003-dual-mining-difficulty/spec/04-header-format.md)).
 - **Job staleness signalling.** How a mining job becomes *known-stale* to BNG is still open; see
   [OUC-004](orchestration/OUC-004-trunk-commit-impact/README.md).
 - **Functional-test status.** The suite has not been re-run since the header change invalidated

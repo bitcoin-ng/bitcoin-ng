@@ -1,11 +1,19 @@
-# BNG-XXXX: <Title>
+# GIP-NNNN: <Title>
 
-**Status**: drafted | accepted | rejected | withdrawn
+**Status**: drafted | accepted | implemented | rejected | withdrawn
 **Created**: YYYY-MM-DD
+**Source**: <optional — the discussion, issue, or document this record was derived from>
 
 <!--
-ADR-style GIP skeleton. Fill each section; delete guidance comments and any
-section that genuinely does not apply. House rules:
+ADR-style GIP skeleton.
+
+BEFORE COPYING THIS FILE: reserve the ID in doc/bng/gip/README.md. That table is
+the number allocator and the only place status is recorded — the Status line
+above is a mirror for standalone readers, and if the two disagree the table
+wins. Then copy this to doc/bng/gip/GIP-NNNN-<slug>/README.md.
+
+Fill each section; delete guidance comments and any section that genuinely does
+not apply. House rules:
   - Normative statements use RFC 2119 keywords in CAPS: MUST, MUST NOT, SHOULD, MAY.
     Reserve them for real requirements; use plain prose for rationale.
   - Pin consensus-critical values exactly (hex, byte layout, sizes with units). Never

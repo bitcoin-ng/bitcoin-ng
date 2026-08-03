@@ -5,7 +5,7 @@ one-time CTAM trunk reconcile actually does, and why re-verifying the last *N*
 block proofs after it is not the double-verification it looks like.
 
 This started as four questions against three sentences in
-[`ChangeLog.md`](../../gip/accepted/GIP-0003-dual-mining-difficulty/ChangeLog.md)
+[`ChangeLog.md`](../../gip/GIP-0003-dual-mining-difficulty/ChangeLog.md)
 §2.5. One of those sentences turned out to be wrong; §3 records the correction.
 Normative rules live in [`consensus-rules.md`](../../consensus-rules.md) — this
 document is the reasoning behind one init-order decision.
@@ -50,7 +50,7 @@ needs consensus service may be started until it finishes — which is the same
 trade `-reindex` makes. §5's argument for "after the reconcile, not before"
 applies to it too: the pre-replay checkpoint it saves is then one the node has
 just declared aligned. See
-[fast-forward-vs-rewind-of-ctam-overlay.md](../../gip/accepted/GIP-0003-dual-mining-difficulty/fast-forward-vs-rewind-of-ctam-overlay.md)
+[fast-forward-vs-rewind-of-ctam-overlay.md](../../gip/GIP-0003-dual-mining-difficulty/analysis/ctam-overlay-reachability.md)
 §8.7.
 
 ## 2. "The leveldb iteration"
@@ -73,7 +73,7 @@ the check cannot run there because "there is no tip and no CTAM backend at that
 point." **The "no CTAM backend" half is false.** The backend object is
 constructed at `init.cpp:1309`, before `LoadChainstate` is called, and the CTAM
 daemon is a hard prerequisite that is already running — CTAM is mandatory on
-every path ([harden-ctam-mining.md](../../gip/accepted/GIP-0003-dual-mining-difficulty/harden-ctam-mining.md)).
+every path ([harden-ctam-mining.md](../../gip/GIP-0003-dual-mining-difficulty/rationale/2026-07-19-ctam-mandatory.md)).
 
 There are three real blockers, and they are more interesting than the wrong one:
 
@@ -86,7 +86,7 @@ There are three real blockers, and they are more interesting than the wrong one:
    iteration completes. Without the parent there is no
    `ExpectedWorkRequirements(pindexPrev, …)`, and BNG's work requirement is
    branch-period-constant, not a function of height — see
-   [`unified-pow-check.md`](../../gip/accepted/GIP-0003-dual-mining-difficulty/unified-pow-check.md)
+   [`unified-pow-check.md`](../../gip/GIP-0003-dual-mining-difficulty/spec/02-work-requirements.md)
    §6.1.
 3. **No reconciled trunk, and no `CtamNodeSync` to reconcile it.** The daemon
    being up is not the same as its trunk pointing at this node's chain. At
@@ -115,7 +115,7 @@ between the daemon's *persisted* trunk and this node's chain:
 The direction of authority matters: the reconcile does not check the chain
 against CTAM. It declares the chain authoritative and forces CTAM to match it.
 CTAM is a derived cache, never the source of truth — Contract #1 in
-[`persistence-n-reconciliation.md`](../../gip/accepted/GIP-0003-dual-mining-difficulty/persistence-n-reconciliation.md).
+[`persistence-n-reconciliation.md`](../../gip/GIP-0003-dual-mining-difficulty/architecture/13-startup-and-persistence.md).
 
 ## 5. Why the recheck runs after it, not before
 
@@ -233,7 +233,7 @@ The "no CTAM backend at that point" wording from §3 appears in two places and i
 wrong in both:
 
 - `src/validation.h:459-460` — the `RecheckRecentBlockProofs` doc comment
-- [`ChangeLog.md`](../../gip/accepted/GIP-0003-dual-mining-difficulty/ChangeLog.md)
+- [`ChangeLog.md`](../../gip/GIP-0003-dual-mining-difficulty/ChangeLog.md)
   §2.5, the paragraph beginning "It cannot live inside the leveldb iteration"
 
 The same paragraph's "so it runs in `AppInitMain`" is imprecise for a second
@@ -243,10 +243,10 @@ reason: the leveldb iteration is *also* in `AppInitMain`. The real statement is
 ## Related documentation
 
 - [`reconcile-then-recheck/`](reconcile-then-recheck/README.md) — this document as a diagram deck
-- [`ChangeLog.md`](../../gip/accepted/GIP-0003-dual-mining-difficulty/ChangeLog.md) §2.5, §4.4 — the source paragraphs
-- [`persistence-n-reconciliation.md`](../../gip/accepted/GIP-0003-dual-mining-difficulty/persistence-n-reconciliation.md) — Contract #1, CTAM as a derived cache
-- [`reorg-n-ctam-orchestration.md`](../../gip/accepted/GIP-0003-dual-mining-difficulty/reorg-n-ctam-orchestration.md) — why the reconcile must not hold `cs_main`
-- [`unified-pow-check.md`](../../gip/accepted/GIP-0003-dual-mining-difficulty/unified-pow-check.md) — §6.1, why the work requirement is not a function of height
-- [`harden-ctam-mining.md`](../../gip/accepted/GIP-0003-dual-mining-difficulty/harden-ctam-mining.md) — CTAM as a mandatory dependency
+- [`ChangeLog.md`](../../gip/GIP-0003-dual-mining-difficulty/ChangeLog.md) §2.5, §4.4 — the source paragraphs
+- [`persistence-n-reconciliation.md`](../../gip/GIP-0003-dual-mining-difficulty/architecture/13-startup-and-persistence.md) — Contract #1, CTAM as a derived cache
+- [`reorg-n-ctam-orchestration.md`](../../gip/GIP-0003-dual-mining-difficulty/architecture/12-orchestration.md) — why the reconcile must not hold `cs_main`
+- [`unified-pow-check.md`](../../gip/GIP-0003-dual-mining-difficulty/spec/02-work-requirements.md) — §6.1, why the work requirement is not a function of height
+- [`harden-ctam-mining.md`](../../gip/GIP-0003-dual-mining-difficulty/rationale/2026-07-19-ctam-mandatory.md) — CTAM as a mandatory dependency
 - [`lock-analysis/`](../lock-analysis/README.md) — where `cs_main` is held around CTAM round-trips
 - [`consensus-rules.md`](../../consensus-rules.md) — the normative rules

@@ -209,7 +209,7 @@ And the reason verification is allowed under `cs_main` at all:
 ```
 
 See also the sibling analysis in
-[../lock-analysis/](../lock-analysis/).
+[../lock-analysis/](../lock-analysis).
 
 
 ---

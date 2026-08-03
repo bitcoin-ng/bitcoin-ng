@@ -128,7 +128,7 @@ iv.  **Mixed-size rewind is resolved by CTAM 0.5.0.** Resize transitions are per
 ## See also
 
 - [`tests.md`](tests.md) — coverage and current status
-- [`persistence-n-reconciliation.md`](../../../bng/gip/accepted/GIP-0003-dual-mining-difficulty/persistence-n-reconciliation.md)
+- [`persistence-n-reconciliation.md`](../../../bng/gip/GIP-0003-dual-mining-difficulty/architecture/13-startup-and-persistence.md)
   — the design record this is drawn from
 - [`../OUC-004-trunk-commit-impact/README.md`](../OUC-004-trunk-commit-impact/README.md) — commits
   are what create the rewind operands this depends on, and a commit without checkpoint metadata

@@ -149,15 +149,15 @@ palette, so every diagram is readable standalone.
 ## Related documentation
 
 - [`../README.md`](../README.md) — the source document, with every line reference
-- [`ChangeLog.md`](../../../gip/accepted/GIP-0003-dual-mining-difficulty/ChangeLog.md)
+- [`ChangeLog.md`](../../../gip/GIP-0003-dual-mining-difficulty/ChangeLog.md)
   — §2.5, the paragraphs this analysis started from; §4.4 for the init sequence
-- [`persistence-n-reconciliation.md`](../../../gip/accepted/GIP-0003-dual-mining-difficulty/persistence-n-reconciliation.md)
+- [`persistence-n-reconciliation.md`](../../../gip/GIP-0003-dual-mining-difficulty/architecture/13-startup-and-persistence.md)
   — Contract #1, CTAM as a derived cache; slide 3's direction of authority
-- [`reorg-n-ctam-orchestration.md`](../../../gip/accepted/GIP-0003-dual-mining-difficulty/reorg-n-ctam-orchestration.md)
+- [`reorg-n-ctam-orchestration.md`](../../../gip/GIP-0003-dual-mining-difficulty/architecture/12-orchestration.md)
   — why the reconcile must not be called with `cs_main` held
-- [`unified-pow-check.md`](../../../gip/accepted/GIP-0003-dual-mining-difficulty/unified-pow-check.md)
+- [`unified-pow-check.md`](../../../gip/GIP-0003-dual-mining-difficulty/spec/02-work-requirements.md)
   — §6.1, why the work requirement is not a function of height (slide 2, blocker 2)
-- [`harden-ctam-mining.md`](../../../gip/accepted/GIP-0003-dual-mining-difficulty/harden-ctam-mining.md)
+- [`harden-ctam-mining.md`](../../../gip/GIP-0003-dual-mining-difficulty/rationale/2026-07-19-ctam-mandatory.md)
   — CTAM as a mandatory dependency on every path
 - [`lock-analysis/w4-lock-scope/`](../../lock-analysis/w4-lock-scope/README.md)
   — the companion deck on `cs_main` around CTAM round-trips (slide 7's lock)

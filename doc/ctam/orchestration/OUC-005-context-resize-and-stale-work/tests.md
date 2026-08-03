@@ -3,7 +3,7 @@
 The CTAM 0.5.0 server has state-machine coverage for deterministic resize, branch preservation,
 mixed-size rewind, persistence, and the mining interlock. The BNG integration scenarios here are
 not covered. Existing GIP-0003 retarget tests
-([`tests/02-retarget-memory-adjustment-test.md`](../../../bng/gip/accepted/GIP-0003-dual-mining-difficulty/tests/02-retarget-memory-adjustment-test.md)
+([`tests/02-retarget-memory-adjustment-test.md`](../../../bng/gip/GIP-0003-dual-mining-difficulty/tests/02-retarget-memory-adjustment-test.md)
 and siblings) cover *choosing* the new `nMajorWorkCtxSize`; none covers what the resize does to
 work already in flight.
 

@@ -1,7 +1,7 @@
 # W4, in pictures: why the verify round-trip sits under `cs_main`
 
 This deck retells one open work item — `W4` in
-[`open-work-items-post-reorg.md`](../../../gip/accepted/GIP-0003-dual-mining-difficulty/open-work-items-post-reorg.md#w4--the-round-trip-under-cs_main-mechanics-landed-decision-open)
+[`open-work-items-post-reorg.md`](../../../gip/GIP-0003-dual-mining-difficulty/STATUS.md#w4--the-round-trip-under-cs_main-mechanics-landed-decision-open)
 — as a visual sequence, because the item is easy to misread as a performance
 complaint and it is not one.
 
@@ -251,11 +251,11 @@ palette, so every diagram is readable standalone.
 
 ## Related documentation
 
-- [`open-work-items-post-reorg.md`](../../../gip/accepted/GIP-0003-dual-mining-difficulty/open-work-items-post-reorg.md)
+- [`open-work-items-post-reorg.md`](../../../gip/GIP-0003-dual-mining-difficulty/STATUS.md)
   — the source document, `W4` in particular
-- [`HasValidProofOfWork-vs-ContextualCheckBlockHeader.md`](../../../gip/accepted/GIP-0003-dual-mining-difficulty/HasValidProofOfWork-vs-ContextualCheckBlockHeader.md)
+- [`HasValidProofOfWork-vs-ContextualCheckBlockHeader.md`](../../../gip/GIP-0003-dual-mining-difficulty/spec/02-work-requirements.md)
   — where `W4` asks for the verdict to be recorded; it is not there yet
-- [`ContextualCheckBlockHeader.md`](../../../gip/accepted/GIP-0003-dual-mining-difficulty/ContextualCheckBlockHeader.md)
+- [`ContextualCheckBlockHeader.md`](../../../gip/GIP-0003-dual-mining-difficulty/spec/06-header-validation.md)
   — §"CTAM proof validation is a separate check", which contemplates moving the
   cryptographic check to `CheckBlockHeader()`
 - [`lifecycle.md`](../../../../ctam/diagrams/lifecycle.md) — the flows this deck refers to by number
