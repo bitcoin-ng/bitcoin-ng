@@ -56,19 +56,17 @@ std::vector<std::shared_ptr<CBlock>> CreateBlockChain(size_t total_height, const
         block.vtx = {MakeTransactionRef(std::move(coinbase_tx))};
 
         block.nVersion = VERSIONBITS_LAST_OLD_BLOCK_VERSION;
-        block.hashPrevBlock = (height >= 1 ? *ret.at(height - 1) : params.GenesisBlock()).GetHash();
+        block.hashPrevBlock = height >= 1 ? GetHeaderPreimageId(*ret.at(height - 1)) : params.GetConsensus().hashGenesisBlock;
         block.hashMerkleRoot = BlockMerkleRoot(block);
         block.nTime = ++time;
         block.nBits = params.GenesisBlock().nBits;
+        block.nMajorWorkCtxSize = params.GenesisBlock().nMajorWorkCtxSize;
+        block.nMinorWorkRounds = params.GenesisBlock().nMinorWorkRounds;
         // Same height the coinbase scriptSig above commits to; `height` is off
         // by one from the block height, as the note at the top of the loop says.
         block.nHeight = static_cast<uint32_t>(height + 1);
         block.nNonce = 0;
 
-        while (!CheckProofOfWork(block.GetHash(), block.nBits, params.GetConsensus())) {
-            ++block.nNonce;
-            assert(block.nNonce);
-        }
     }
     return ret;
 }
@@ -92,7 +90,7 @@ struct BlockValidationStateCatcher : public CValidationInterface {
 protected:
     void BlockChecked(const std::shared_ptr<const CBlock>& block, const BlockValidationState& state) override
     {
-        if (block->GetHash() != m_hash) return;
+        if (GetHeaderPreimageId(*block) != m_hash) return;
         m_state = state;
     }
 };
@@ -100,21 +98,22 @@ protected:
 COutPoint MineBlock(const NodeContext& node, std::shared_ptr<CBlock>& block)
 {
     uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-    if (!Assert(node.ctam_mining)->SolveHeader(*Assert(node.chainman), *block, max_tries)) {
+    uint256 pow_hash;
+    if (!Assert(node.ctam_mining)->SolveHeader(*Assert(node.chainman), *block, max_tries, &pow_hash)) {
         return {};
     }
 
-    return ProcessBlock(node, block);
+    return ProcessBlock(node, block, &pow_hash);
 }
 
-COutPoint ProcessBlock(const NodeContext& node, const std::shared_ptr<CBlock>& block)
+COutPoint ProcessBlock(const NodeContext& node, const std::shared_ptr<CBlock>& block, const uint256* known_pow_hash)
 {
     auto& chainman{*Assert(node.chainman)};
     const auto old_height = WITH_LOCK(chainman.GetMutex(), return chainman.ActiveHeight());
     bool new_block;
-    BlockValidationStateCatcher bvsc{block->GetHash()};
+    BlockValidationStateCatcher bvsc{GetHeaderPreimageId(*block)};
     node.validation_signals->RegisterValidationInterface(&bvsc);
-    const bool processed{chainman.ProcessNewBlock(block, true, true, &new_block)};
+    const bool processed{chainman.ProcessNewBlock(block, true, true, &new_block, known_pow_hash)};
     const bool duplicate{!new_block && processed};
     assert(!duplicate);
     node.validation_signals->UnregisterValidationInterface(&bvsc);

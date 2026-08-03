@@ -49,7 +49,6 @@ add_executable(fuzz
   flatfile.cpp
   float.cpp
   golomb_rice.cpp
-  headerssync.cpp
   hex.cpp
   http_request.cpp
   i2p.cpp
@@ -74,7 +73,6 @@ add_executable(fuzz
   node_eviction.cpp
   overflow.cpp
   p2p_handshake.cpp
-  p2p_headers_presync.cpp
   p2p_transport_serialization.cpp
   pcp.cpp
   package_eval.cpp

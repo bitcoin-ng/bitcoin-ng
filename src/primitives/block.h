@@ -44,6 +44,8 @@ static constexpr uint8_t BNG_MINOR_WORK_ROUNDS_FIXED = 16;
 class CBlockHeader
 {
 public:
+    friend bool operator==(const CBlockHeader&, const CBlockHeader&) = default;
+
     // header
     int32_t nVersion;
     uint256 hashPrevBlock;
@@ -98,8 +100,6 @@ public:
         return (nBits == 0);
     }
 
-    uint256 GetHash() const;
-
     NodeSeconds Time() const
     {
         return NodeSeconds{std::chrono::seconds{nTime}};
@@ -109,6 +109,19 @@ public:
     {
         return (int64_t)nTime;
     }
+};
+
+//! SHA256d over the serialized header bytes. This identifies the CTAM
+//! preimage, not a block: a block id additionally depends on the parent's CTAM
+//! state. Use only for local deduplication and diagnostics; never persist or
+//! relay it as a block id.
+uint256 GetHeaderPreimageId(const CBlockHeader& header);
+
+//! A header paired with the block id computed against its indexed parent.
+//! This is the only form that may enter the block index.
+struct HashedHeader {
+    CBlockHeader header;
+    uint256 pow_hash;
 };
 
 

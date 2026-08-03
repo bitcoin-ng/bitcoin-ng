@@ -98,10 +98,11 @@ static void BlockEncodingBench(benchmark::Bench& bench, size_t n_pool, size_t n_
     }
 
     BenchCBHAST cmpctblock{rng, 3000};
+    const uint256 opaque_block_id{GetHeaderPreimageId(cmpctblock.header)};
 
     bench.run([&] {
         PartiallyDownloadedBlock pdb{&pool};
-        auto res = pdb.InitData(cmpctblock, extratxn);
+        auto res = pdb.InitData(cmpctblock, opaque_block_id, extratxn);
 
         // if there were duplicates the benchmark will be invalid
         // (eg, extra txns will be skipped) and we will receive

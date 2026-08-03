@@ -73,6 +73,12 @@ BOOST_AUTO_TEST_CASE(signet_parse_tests)
     signet_argsman.ForceSetArg("-signetchallenge", "51"); // set challenge to OP_TRUE
     const auto signet_params = CreateChainParams(signet_argsman, ChainType::SIGNET);
     CBlock block;
+    // The genesis block's solution is always valid, and genesis is now
+    // recognised by its null hashPrevBlock -- a block id is a CTA-SHA256 digest,
+    // so it can no longer be recognised by comparing the block's own hash to
+    // hashGenesisBlock. These vectors are about solution parsing, so give the
+    // block a parent to keep it off that short circuit.
+    block.hashPrevBlock = uint256::ONE;
     BOOST_CHECK(signet_params->GetConsensus().signet_challenge == std::vector<uint8_t>{OP_TRUE});
     CScript challenge{OP_TRUE};
 

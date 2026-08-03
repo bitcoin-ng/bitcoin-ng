@@ -108,12 +108,14 @@ bool BlockTreeDB::ReadFlag(const std::string& name, bool& fValue)
     return true;
 }
 
-bool BlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& /*consensusParams*/, std::function<CBlockIndex*(const uint256&)> insertBlockIndex, const util::SignalInterrupt& interrupt)
+bool BlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, std::function<CBlockIndex*(const uint256&)> insertBlockIndex, const util::SignalInterrupt& interrupt)
 {
     AssertLockHeld(::cs_main);
     std::unique_ptr<CDBIterator> pcursor(NewIterator());
     pcursor->Seek(std::make_pair(DB_BLOCK_INDEX, uint256()));
 
+    std::set<uint256> loaded_ids;
+    std::set<uint256> referenced_parents;
     // Load m_block_index
     while (pcursor->Valid()) {
         if (interrupt) return false;
@@ -121,9 +123,23 @@ bool BlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& /*consensusParams*
         if (pcursor->GetKey(key) && key.first == DB_BLOCK_INDEX) {
             CDiskBlockIndex diskindex;
             if (pcursor->GetValue(diskindex)) {
+                if (diskindex.hashBlock != key.second) {
+                    LogError("%s: stored block id does not match database key; reindex required\n", __func__);
+                    return false;
+                }
+                if ((diskindex.nHeight == 0) != diskindex.hashPrev.IsNull()) {
+                    LogError("%s: invalid genesis/parent shape at height %d; reindex required\n", __func__, diskindex.nHeight);
+                    return false;
+                }
+                if (diskindex.nHeight == 0 && diskindex.hashBlock != consensusParams.hashGenesisBlock) {
+                    LogError("%s: stored genesis id is for a different chain; reindex required\n", __func__);
+                    return false;
+                }
                 // Construct block index object
-                CBlockIndex* pindexNew = insertBlockIndex(diskindex.ConstructBlockHash());
+                CBlockIndex* pindexNew = insertBlockIndex(diskindex.hashBlock);
                 pindexNew->pprev          = insertBlockIndex(diskindex.hashPrev);
+                loaded_ids.insert(diskindex.hashBlock);
+                if (!diskindex.hashPrev.IsNull()) referenced_parents.insert(diskindex.hashPrev);
                 pindexNew->nHeight        = diskindex.nHeight;
                 pindexNew->nFile          = diskindex.nFile;
                 pindexNew->nDataPos       = diskindex.nDataPos;
@@ -160,6 +176,12 @@ bool BlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& /*consensusParams*
         }
     }
 
+    for (const uint256& parent : referenced_parents) {
+        if (!loaded_ids.contains(parent)) {
+            LogError("%s: block index references missing parent %s; reindex required\n", __func__, parent.ToString());
+            return false;
+        }
+    }
     return true;
 }
 } // namespace kernel
@@ -215,11 +237,12 @@ const CBlockIndex* BlockManager::LookupBlockIndex(const uint256& hash) const
     return it == m_block_index.end() ? nullptr : &it->second;
 }
 
-CBlockIndex* BlockManager::AddToBlockIndex(const CBlockHeader& block, CBlockIndex*& best_header)
+CBlockIndex* BlockManager::AddToBlockIndex(const HashedHeader& hashed, CBlockIndex*& best_header)
 {
     AssertLockHeld(cs_main);
+    const CBlockHeader& block{hashed.header};
 
-    auto [mi, inserted] = m_block_index.try_emplace(block.GetHash(), block);
+    auto [mi, inserted] = m_block_index.try_emplace(hashed.pow_hash, block);
     if (!inserted) {
         return &mi->second;
     }
@@ -231,6 +254,7 @@ CBlockIndex* BlockManager::AddToBlockIndex(const CBlockHeader& block, CBlockInde
     pindexNew->nSequenceId = 0;
 
     pindexNew->phashBlock = &((*mi).first);
+    m_header_preimages.emplace(GetHeaderPreimageId(block), pindexNew);
     BlockMap::iterator miPrev = m_block_index.find(block.hashPrevBlock);
     if (miPrev != m_block_index.end()) {
         pindexNew->pprev = &(*miPrev).second;
@@ -247,6 +271,26 @@ CBlockIndex* BlockManager::AddToBlockIndex(const CBlockHeader& block, CBlockInde
     m_dirty_blockindex.insert(pindexNew);
 
     return pindexNew;
+}
+
+CBlockIndex* BlockManager::LookupBlockIndexByHeader(const CBlockHeader& header)
+{
+    AssertLockHeld(cs_main);
+    const auto it{m_header_preimages.find(GetHeaderPreimageId(header))};
+    return it == m_header_preimages.end() || it->second->GetBlockHeader() != header ? nullptr : it->second;
+}
+
+const CBlockIndex* BlockManager::LookupBlockIndexByHeader(const CBlockHeader& header) const
+{
+    AssertLockHeld(cs_main);
+    const auto it{m_header_preimages.find(GetHeaderPreimageId(header))};
+    return it == m_header_preimages.end() || it->second->GetBlockHeader() != header ? nullptr : it->second;
+}
+
+void BlockManager::IndexHeaderPreimage(CBlockIndex& index)
+{
+    AssertLockHeld(cs_main);
+    m_header_preimages.emplace(GetHeaderPreimageId(index.GetBlockHeader()), &index);
 }
 
 void BlockManager::PruneOneBlockFile(const int fileNumber)
@@ -452,6 +496,16 @@ bool BlockManager::LoadBlockIndex(const std::optional<uint256>& snapshot_blockha
             return false;
         }
         previous_index = pindex;
+        if (pindex->nHeight == 0) {
+            if (pindex->pprev != nullptr || pindex->GetBlockHash() != GetConsensus().hashGenesisBlock) {
+                LogError("%s: invalid genesis block-index entry; reindex required\n", __func__);
+                return false;
+            }
+        } else if (pindex->pprev == nullptr || pindex->nHeight != pindex->pprev->nHeight + 1) {
+            LogError("%s: block-index parent/height mismatch at %s; reindex required\n", __func__, pindex->GetBlockHash().ToString());
+            return false;
+        }
+        IndexHeaderPreimage(*pindex);
         pindex->nChainWork = (pindex->pprev ? pindex->pprev->nChainWork : 0) + GetBlockProof(*pindex);
         pindex->nTimeMax = (pindex->pprev ? std::max(pindex->pprev->nTimeMax, pindex->nTime) : pindex->nTime);
 
@@ -1008,7 +1062,7 @@ bool BlockManager::WriteBlockUndo(const CBlockUndo& blockundo, BlockValidationSt
     return true;
 }
 
-bool BlockManager::ReadBlock(CBlock& block, const FlatFilePos& pos, const std::optional<uint256>& expected_hash) const
+bool BlockManager::ReadBlock(CBlock& block, const FlatFilePos& pos, const std::optional<uint256>& /*expected_hash*/) const
 {
     block.SetNull();
 
@@ -1026,8 +1080,6 @@ bool BlockManager::ReadBlock(CBlock& block, const FlatFilePos& pos, const std::o
         return false;
     }
 
-    const auto block_hash{block.GetHash()};
-
     // Check the BNG header shape. CTAM proof validation is state-sensitive and
     // is performed by validation when the previous block index is available.
     if (::GetSerializeSize(block.GetBlockHeader()) != BNG_HEADER_V2_SIZE ||
@@ -1041,12 +1093,6 @@ bool BlockManager::ReadBlock(CBlock& block, const FlatFilePos& pos, const std::o
     // Signet only: check block solution
     if (GetConsensus().signet_blocks && !CheckSignetBlockSolution(block, GetConsensus())) {
         LogError("Errors in block solution at %s while reading block", pos.ToString());
-        return false;
-    }
-
-    if (expected_hash && block_hash != *expected_hash) {
-        LogError("GetHash() doesn't match index at %s while reading block (%s != %s)",
-                 pos.ToString(), block_hash.ToString(), expected_hash->ToString());
         return false;
     }
 

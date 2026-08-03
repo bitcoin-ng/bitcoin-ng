@@ -390,8 +390,8 @@ arith_uint256 GetBlockEnergyProof(const CBlockIndex& block);
  * directly manipulable by including one low-context block).
  *
  * Defensive against an out-of-range dial: `block` may be a dummy index built
- * from an unvalidated peer header (CalculateClaimedHeadersWork,
- * HeadersSyncState), so this cannot assume CheckBlockHeader has run. Such a
+ * from an unvalidated peer header (CalculateClaimedHeadersWork), so this
+ * cannot assume CheckBlockHeader has run. Such a
  * header scores zero, which can only under-count.
  *
  * See doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/fast-forward-vs-rewind-of-ctam-overlay.md §7.
@@ -412,26 +412,32 @@ class CDiskBlockIndex : public CBlockIndex
      * Hard-code to the highest client version ever written.
      * SerParams can be used if the field requires any meaning in the future.
      **/
-    static constexpr int DUMMY_VERSION = 259900;
+    static constexpr int DISK_VERSION = 1;
 
 public:
+    uint256 hashBlock;
     uint256 hashPrev;
 
     CDiskBlockIndex()
     {
+        hashBlock = uint256();
         hashPrev = uint256();
     }
 
     explicit CDiskBlockIndex(const CBlockIndex* pindex) : CBlockIndex(*pindex)
     {
+        hashBlock = pindex->GetBlockHash();
         hashPrev = (pprev ? pprev->GetBlockHash() : uint256());
     }
 
     SERIALIZE_METHODS(CDiskBlockIndex, obj)
     {
         LOCK(::cs_main);
-        int _nVersion = DUMMY_VERSION;
+        int _nVersion = DISK_VERSION;
         READWRITE(VARINT_MODE(_nVersion, VarIntMode::NONNEGATIVE_SIGNED));
+        SER_READ(obj, if (_nVersion != DISK_VERSION) throw std::ios_base::failure("unknown block-index format; reindex required"));
+
+        READWRITE(obj.hashBlock);
 
         READWRITE(VARINT_MODE(obj.nHeight, VarIntMode::NONNEGATIVE_SIGNED));
         READWRITE(VARINT(obj.nStatus));
@@ -450,24 +456,6 @@ public:
         READWRITE(obj.nMajorWorkCtxSize);
         READWRITE(obj.nMinorWorkRounds);
         READWRITE(obj.nNonce);
-    }
-
-    uint256 ConstructBlockHash() const
-    {
-        CBlockHeader block;
-        block.nVersion = nVersion;
-        block.hashPrevBlock = hashPrev;
-        block.hashMerkleRoot = hashMerkleRoot;
-        block.hashHistoryMMRRoot = hashHistoryMMRRoot;
-        block.nTime = nTime;
-        block.nBits = nBits;
-        block.nMajorWorkCtxSize = nMajorWorkCtxSize;
-        block.nMinorWorkRounds = nMinorWorkRounds;
-        // nHeight is already persisted as the index entry's own height above,
-        // so the header field needs no separate CDiskBlockIndex record.
-        block.nHeight = static_cast<uint32_t>(nHeight);
-        block.nNonce = nNonce;
-        return block.GetHash();
     }
 
     uint256 GetBlockHash() = delete;

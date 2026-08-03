@@ -234,7 +234,101 @@ CtamHeaderMiningWork CtamMiningBackend::BuildHeaderWork(const CBlockHeader& head
     return BuildCtamHeaderMiningWork(header);
 }
 
-bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlockHeader& header, uint64_t& max_tries, int expected_trunk_height, const uint256& expected_trunk_hash) const
+uint256 CtamMiningBackend::GetGenesisPowHash(const CBlockHeader& genesis) const
+{
+    if (!genesis.hashPrevBlock.IsNull() || genesis.nHeight != 0) {
+        throw std::invalid_argument("CTAM genesis self-check requires the genesis header");
+    }
+    LOCK(GetCtamTrunkMutex());
+
+    CtamRestClient& client{*m_client};
+    const auto original{client.Status()};
+    if (original.status != "running") {
+        throw std::runtime_error("CTAM status is not running during the genesis self-check");
+    }
+
+    const CTAMDifficultyTriple difficulty{BuildCtamDifficulty(genesis)};
+    const bool canonical_zero{
+        IsCtamZeroBlockState(original) &&
+        original.context_size == difficulty.major_ctam_difficulty_context_size};
+    std::optional<CtamRestClient::SaveStateResult> saved;
+
+    const auto restore = [&] {
+        if (!saved) return;
+        std::optional<std::string_view> checkpoint_hash;
+        if (saved->checkpoint_block_hash) checkpoint_hash.emplace(*saved->checkpoint_block_hash);
+        const auto loaded{client.AdminLoadState(
+            std::nullopt, saved->checkpoint_height, checkpoint_hash, /*force=*/true)};
+        if (loaded.status != "loaded" ||
+            loaded.new_context_size != original.context_size ||
+            loaded.new_height != original.bng_height ||
+            loaded.new_block_hash != original.bng_block_hash) {
+            throw std::runtime_error("CTAM did not restore the pre-check trunk after deriving genesis");
+        }
+        const auto restored{client.Status()};
+        if (restored.context_size != original.context_size ||
+            restored.bng_height != original.bng_height ||
+            restored.bng_block_hash != original.bng_block_hash ||
+            !restored.state_in_sync) {
+            throw std::runtime_error("CTAM restored state does not match the pre-check trunk");
+        }
+    };
+
+    if (!canonical_zero) {
+        saved = client.AdminSaveState(/*fsync=*/true);
+        if (saved->status != "saved" || !saved->fsync ||
+            saved->context_size != original.context_size ||
+            saved->checkpoint_height != original.bng_height ||
+            saved->checkpoint_block_hash != original.bng_block_hash) {
+            throw std::runtime_error("CTAM could not checkpoint its trunk for the genesis self-check");
+        }
+        const auto reset{client.AdminReset(
+            difficulty.major_ctam_difficulty_context_size, /*persist=*/false)};
+        if (reset.status != "reset" || reset.trunk_key != 0 ||
+            reset.context_size != difficulty.major_ctam_difficulty_context_size ||
+            reset.bng_height || reset.bng_block_hash) {
+            try {
+                restore();
+            } catch (const std::exception& restore_error) {
+                throw std::runtime_error(strprintf(
+                    "CTAM zero-state reset failed and its saved trunk could not be restored: %s",
+                    restore_error.what()));
+            }
+            throw std::runtime_error("CTAM did not enter the required zero state for the genesis self-check");
+        }
+    }
+
+    try {
+        const auto work{BuildCtamHeaderMiningWork(genesis)};
+        const auto result{client.PostCtaSha256Message(
+            work.work_bytes, difficulty, /*keep_branch=*/false)};
+        // `branch_kept` is the whole answer. CTAM still reports the key of the
+        // ephemeral branch it hashed on, and that counter does not restart at
+        // an AdminReset, so a non-zero key here says nothing about retention --
+        // every other caller (and the mocks) treats {branch_key: N,
+        // branch_kept: false} as a normal non-retaining reply.
+        if (result.branch_kept) {
+            throw std::runtime_error("CTAM genesis self-check unexpectedly retained a branch");
+        }
+        const uint256 pow_hash{result.digest};
+        restore();
+        InvalidateCtamVerificationBranches(m_endpoint);
+        return pow_hash;
+    } catch (const std::exception& check_error) {
+        try {
+            restore();
+        } catch (const std::exception& restore_error) {
+            InvalidateCtamVerificationBranches(m_endpoint);
+            throw std::runtime_error(strprintf(
+                "CTAM genesis self-check failed (%s), then restoring its saved trunk failed (%s)",
+                check_error.what(), restore_error.what()));
+        }
+        InvalidateCtamVerificationBranches(m_endpoint);
+        throw;
+    }
+}
+
+bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlockHeader& header, uint64_t& max_tries, int expected_trunk_height, const uint256& expected_trunk_hash, uint256* pow_hash) const
 {
     if (max_tries == 0 || interrupt) {
         return false;
@@ -262,10 +356,10 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
 
     const auto mining_start = std::chrono::steady_clock::now();
     LogDebug(BCLog::CTAM, "CTAM mining start: next_height=%d block_hash=%s nBits=%08x nonce_start=%u nonce_end=%u\n",
-             expected_trunk_height + 1, header.GetHash().ToString(), header.nBits, nonce_start, nonce_end);
+             expected_trunk_height + 1, GetHeaderPreimageId(header).ToString(), header.nBits, nonce_start, nonce_end);
     ActiveMiningGuard active_mining;
     CtamRestClient::MiningJob job = client.StartMiningJob(work.work_bytes, work.nonce_offset, nonce_start, nonce_end, difficulty, /*initial_state=*/{}, /*keep_branch=*/true);
-    LogDebug(BCLog::CTAM, "CTAM mining job %s started for block_hash=%s\n", job.job_id, header.GetHash().ToString());
+    LogDebug(BCLog::CTAM, "CTAM mining job %s started for header_preimage=%s\n", job.job_id, GetHeaderPreimageId(header).ToString());
     auto poll_interval{CTAM_MINING_INITIAL_POLL_INTERVAL};
     while (!job.IsTerminal()) {
         if (interrupt || g_ctam_tip_generation.load(std::memory_order_acquire) != tip_generation) {
@@ -356,7 +450,8 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
         throw std::runtime_error("CTAM mining job digest does not satisfy the requested target");
     }
 
-    const auto commit = client.CommitBranch(job.branch_key, static_cast<uint64_t>(expected_trunk_height + 1), solved_header.GetHash().ToString());
+    const uint256 solved_hash{replay.digest};
+    const auto commit = client.CommitBranch(job.branch_key, static_cast<uint64_t>(expected_trunk_height + 1), solved_hash.ToString());
     if (commit.status != "committed") {
         throw std::runtime_error("CTAM winning branch commit failed with status: " + commit.status);
     }
@@ -369,10 +464,11 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
     }
     InvalidateCtamVerificationBranches(m_endpoint);
     header.nNonce = solved_header.nNonce;
+    if (pow_hash) *pow_hash = solved_hash;
     return true;
 }
 
-bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& header, uint64_t& max_tries) const
+bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& header, uint64_t& max_tries, uint256* pow_hash) const
 {
     int expected_trunk_height{-1};
     uint256 expected_trunk_hash;
@@ -390,21 +486,17 @@ bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& h
     // never changes the live context implicitly; a stale template is simply
     // abandoned and rebuilt against the new tip.
     if (header.hashPrevBlock != expected_trunk_hash) return false;
-    return SolveHeader(chainman.m_interrupt, header, max_tries, expected_trunk_height, expected_trunk_hash);
+    return SolveHeader(chainman.m_interrupt, header, max_tries, expected_trunk_height, expected_trunk_hash, pow_hash);
 }
 
-CtamVerificationResult CtamMiningBackend::VerifyHeader(const CBlockHeader& header, const WorkRequirements& expected,
-                                                       const Consensus::Params& params,
-                                                       int expected_parent_height,
-                                                       const uint256& expected_parent_hash,
-                                                       uint32_t expected_parent_context_size,
-                                                       const CBlockIndex* expected_parent_index,
-                                                       const CBlockIndex* active_tip_index) const
+CtamPowHashResult CtamMiningBackend::GetPowHash(const CBlockHeader& header, const WorkRequirements& expected,
+                                               const CtamParentAnchor& parent,
+                                               const Consensus::Params& params) const
 {
     for (int attempt{0}; attempt < 2; ++attempt) {
-        CtamVerificationResult result{VerifyHeaderOnce(
-            header, expected, params, expected_parent_height, expected_parent_hash,
-            expected_parent_context_size, expected_parent_index, active_tip_index)};
+        CtamPowHashResult result{GetPowHashOnce(
+            header, expected, params, parent.height, parent.hash,
+            parent.context_size, parent.index, parent.active_tip)};
         if (result.status != CtamVerificationStatus::TRUNK_MOVED || attempt != 0) {
             return result;
         }
@@ -415,12 +507,12 @@ CtamVerificationResult CtamMiningBackend::VerifyHeader(const CBlockHeader& heade
         // surfaced to validation as a transient local-state error.
         InvalidateCtamVerificationBranches(m_endpoint);
         LogDebug(BCLog::CTAM, "CTAM trunk moved while verifying header %s; rebuilding verification state once\n",
-                 header.GetHash().ToString());
+                 GetHeaderPreimageId(header).ToString());
     }
     throw std::logic_error("unreachable CTAM verification retry state");
 }
 
-CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
+CtamPowHashResult CtamMiningBackend::GetPowHashOnce(
     const CBlockHeader& header, const WorkRequirements& expected,
     const Consensus::Params& params,
     int expected_parent_height,
@@ -676,11 +768,12 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
         // with their own error codes, so a false here means the target failed.
         if (!CheckHeaderProofOfWork(header, expected, uint256{result.digest}, params)) {
             LogWarning("CTAM proof-of-work validation rejected header %s: digest=%s does not meet expected nBits=%08x\n",
-                       header.GetHash().ToString(), HexStr(result.digest), expected.nBits);
+                       GetHeaderPreimageId(header).ToString(), HexStr(result.digest), expected.nBits);
             client.DeleteBranch(disposable_result);
             disposable_result = 0;
             return {
                 .status = CtamVerificationStatus::INVALID_HEADER,
+                .pow_hash = uint256{result.digest},
                 .problem_code = {},
                 .detail = "CTA-SHA256 digest does not meet the expected work requirement",
             };
@@ -688,7 +781,7 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
 
         {
             std::lock_guard lock{g_verification_branches_mutex};
-            g_verification_branches[{m_endpoint, header.GetHash().ToString()}] = {
+            g_verification_branches[{m_endpoint, uint256{result.digest}.ToString()}] = {
                 .branch_key = result.branch_key,
                 .trunk_key = status.trunk_key,
                 .trunk_height = status.bng_height,
@@ -699,6 +792,7 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
         disposable_result = 0; // retained for a later header's clone_from
         return {
             .status = CtamVerificationStatus::VALID,
+            .pow_hash = uint256{result.digest},
             .problem_code = {},
             .detail = {},
         };
@@ -719,6 +813,7 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
                     : CtamVerificationStatus::BACKEND_UNAVAILABLE};
         return {
             .status = status,
+            .pow_hash = {},
             .problem_code = e.ProblemCode(),
             .detail = e.what(),
         };
@@ -731,6 +826,7 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
         }
         return {
             .status = CtamVerificationStatus::BRANCH_STATE_MISMATCH,
+            .pow_hash = {},
             .problem_code = {},
             .detail = e.what(),
         };
@@ -743,6 +839,7 @@ CtamVerificationResult CtamMiningBackend::VerifyHeaderOnce(
         }
         return {
             .status = CtamVerificationStatus::BACKEND_UNAVAILABLE,
+            .pow_hash = {},
             .problem_code = {},
             .detail = e.what(),
         };

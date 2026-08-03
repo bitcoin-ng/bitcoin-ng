@@ -20,6 +20,7 @@
 
 using node::STORAGE_HEADER_BYTES;
 using node::BlockManager;
+using node::BlockTreeDB;
 using node::KernelNotifications;
 using node::MAX_BLOCKFILE_SIZE;
 
@@ -138,20 +139,30 @@ BOOST_FIXTURE_TEST_CASE(blockmanager_block_data_availability, TestChain100Setup)
     BOOST_CHECK(!blockman.CheckBlockDataAvailability(tip, *last_pruned_block));
 }
 
-BOOST_FIXTURE_TEST_CASE(blockmanager_readblock_hash_mismatch, TestingSetup)
+//! ReadBlock() used to re-derive a block's id from the bytes it had just read
+//! and refuse the block if it disagreed with the index. It cannot: a block id
+//! is a CTA-SHA256 digest, which needs the parent's CTAM state, not just the
+//! header bytes. The index is trusted the way blk*.dat already was, and the
+//! self-consistency of a stored record is checked once, at load, instead.
+BOOST_FIXTURE_TEST_CASE(blockindex_stored_id_must_match_db_key, TestingSetup)
 {
-    CBlockIndex index;
-    {
-        LOCK(cs_main);
-        const auto tip{m_node.chainman->ActiveTip()};
-        index.nStatus = tip->nStatus;
-        index.nDataPos = tip->nDataPos;
-        index.phashBlock = &uint256::ONE; // mismatched block hash
-    }
+    LOCK(cs_main);
+    const CDiskBlockIndex diskindex{Assert(m_node.chainman->ActiveTip())};
 
-    ASSERT_DEBUG_LOG("GetHash() doesn't match index");
-    CBlock block;
-    BOOST_CHECK(!m_node.chainman->m_blockman.ReadBlock(block, index));
+    BlockTreeDB db{DBParams{
+        .path = m_args.GetDataDirNet() / "doctored_block_index",
+        .cache_bytes = 0,
+        .memory_only = true,
+    }};
+    // 'b' is DB_BLOCK_INDEX (node/blockstorage.cpp); the key is the block id,
+    // so writing the record under any other id contradicts what it stores.
+    BOOST_REQUIRE(db.Write(std::make_pair(uint8_t{'b'}, uint256::ONE), diskindex));
+
+    ASSERT_DEBUG_LOG("stored block id does not match database key");
+    BOOST_CHECK(!db.LoadBlockIndexGuts(
+        Params().GetConsensus(),
+        [](const uint256&) -> CBlockIndex* { BOOST_ERROR("a contradictory index record reached insertBlockIndex"); return nullptr; },
+        *Assert(m_node.shutdown_signal)));
 }
 
 BOOST_AUTO_TEST_CASE(blockmanager_flush_block_file)

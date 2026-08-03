@@ -314,7 +314,7 @@ public:
     uint256 getBestBlockHash() override
     {
         const CBlockIndex* tip = WITH_LOCK(::cs_main, return chainman().ActiveChain().Tip());
-        return tip ? tip->GetBlockHash() : chainman().GetParams().GenesisBlock().GetHash();
+        return tip ? tip->GetBlockHash() : chainman().GetConsensus().hashGenesisBlock;
     }
     int64_t getLastBlockTime() override
     {
@@ -609,6 +609,17 @@ public:
         const CBlockIndex* block = chainman().m_blockman.LookupBlockIndex(block_hash);
         const CBlockIndex* ancestor = chainman().m_blockman.LookupBlockIndex(ancestor_hash);
         if (block && ancestor && block->GetAncestor(ancestor->nHeight) != ancestor) ancestor = nullptr;
+        return FillBlock(ancestor, ancestor_out, lock, chainman().ActiveChain(), chainman().m_blockman);
+    }
+    bool findAncestorByHeader(const uint256& block_hash, const CBlockHeader& ancestor_header, const FoundBlock& ancestor_out) override
+    {
+        WAIT_LOCK(cs_main, lock);
+        const CBlockIndex* block = chainman().m_blockman.LookupBlockIndex(block_hash);
+        const CBlockIndex* parent = chainman().m_blockman.LookupBlockIndex(ancestor_header.hashPrevBlock);
+        const CBlockIndex* ancestor = chainman().m_blockman.LookupBlockIndexByHeader(ancestor_header);
+        if (!ancestor || ancestor->pprev != parent || !block || block->GetAncestor(ancestor->nHeight) != ancestor) {
+            ancestor = nullptr;
+        }
         return FillBlock(ancestor, ancestor_out, lock, chainman().ActiveChain(), chainman().m_blockman);
     }
     bool findCommonAncestor(const uint256& block_hash1, const uint256& block_hash2, const FoundBlock& ancestor_out, const FoundBlock& block1_out, const FoundBlock& block2_out) override

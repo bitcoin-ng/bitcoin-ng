@@ -47,7 +47,17 @@ struct MockReply {
     std::string path;
     std::string body;
     int status{HTTP_OK};
+    //! Sleep before answering. Blocks the mock's single event-loop thread, so
+    //! every later request queues behind it -- fine for measuring how long one
+    //! call takes, wrong for making a call time out (see `drop`).
     std::chrono::milliseconds delay{0};
+    //! Record the request and never answer it, so the client hits its own
+    //! timeout while the mock stays responsive. `delay` cannot express this:
+    //! the sleep stalls the loop, so the client's retries pile up and each one
+    //! consumes another queued reply once the loop finally runs again -- the
+    //! number of replies eaten then depends on the timeout, the poll backoff
+    //! and the machine.
+    bool drop{false};
 };
 
 struct MockRequest {
@@ -167,6 +177,11 @@ private:
                     m_unexpected = true;
                 }
             }
+        }
+        if (reply.drop) {
+            // Leave the request unanswered. libevent frees it with the
+            // connection once the client gives up and disconnects.
+            return;
         }
         if (reply.delay > std::chrono::milliseconds{0}) {
             std::this_thread::sleep_for(reply.delay);
@@ -334,25 +349,28 @@ const Consensus::Params& RegtestConsensus()
 
 //! Tests build their own headers, so here the header *is* the trusted work
 //! requirement. Production verification must never do this — a header off the
-//! wire is a claim, which is exactly why VerifyHeader takes the expected tuple
+//! wire is a claim, which is exactly why GetPowHash takes the expected tuple
 //! as a separate argument.
-node::CtamVerificationResult VerifyHeaderForTest(const node::CtamMiningBackend& backend,
-                                                 const CBlockHeader& header,
-                                                 int expected_parent_height,
-                                                 const uint256& expected_parent_hash,
-                                                 uint32_t expected_parent_context_size = 0,
-                                                 const CBlockIndex* expected_parent_index = nullptr,
-                                                 const CBlockIndex* active_tip_index = nullptr)
+node::CtamPowHashResult VerifyHeaderForTest(const node::CtamMiningBackend& backend,
+                                           const CBlockHeader& header,
+                                           int expected_parent_height,
+                                           const uint256& expected_parent_hash,
+                                           uint32_t expected_parent_context_size = 0,
+                                           const CBlockIndex* expected_parent_index = nullptr,
+                                           const CBlockIndex* active_tip_index = nullptr)
 {
     const WorkRequirements expected{
         .nBits = header.nBits,
         .nMajorWorkCtxSize = header.nMajorWorkCtxSize,
         .nMinorWorkRounds = header.nMinorWorkRounds,
     };
-    return backend.VerifyHeader(header, expected, RegtestConsensus(),
-                                expected_parent_height, expected_parent_hash,
-                                expected_parent_context_size, expected_parent_index,
-                                active_tip_index);
+    return backend.GetPowHash(header, expected,
+                              {.height = expected_parent_height,
+                               .hash = expected_parent_hash,
+                               .context_size = expected_parent_context_size,
+                               .index = expected_parent_index,
+                               .active_tip = active_tip_index},
+                              RegtestConsensus());
 }
 
 } // namespace
@@ -378,6 +396,32 @@ BOOST_AUTO_TEST_CASE(options_difficulty_and_header_work)
     const auto work = node::CtamMiningBackend{args}.BuildHeaderWork(header);
     BOOST_CHECK_EQUAL(work.work_bytes.size(), BNG_HEADER_V2_SIZE);
     BOOST_CHECK_EQUAL(work.nonce_offset, BNG_HEADER_V2_NONCE_OFFSET);
+}
+
+BOOST_AUTO_TEST_CASE(genesis_pow_hash_uses_ctam_zero_state)
+{
+    static constexpr std::string_view DIGEST{
+        "0102030405060708090001020304050607080900010203040506070809000102"};
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_POST, "/crypto/cta_sha256",
+         strprintf(R"({"digest_hex":"%s","branch_key":0,"branch_kept":false,"injection_rounds_difficulty":16,"rounds":64})", DIGEST)},
+    }};
+
+    CBlockHeader genesis{Header()};
+    genesis.hashPrevBlock.SetNull();
+    genesis.nHeight = 0;
+    ArgsManager args;
+    ConfigureArgs(args, server);
+
+    const uint256 derived{node::CtamMiningBackend{args}.GetGenesisPowHash(genesis)};
+    BOOST_CHECK_EQUAL(derived, uint256{ParseHex(DIGEST)});
+
+    const auto requests{server.Requests()};
+    BOOST_REQUIRE_EQUAL(requests.size(), 2U);
+    BOOST_CHECK_EQUAL(requests[0].path, "/status");
+    BOOST_CHECK_EQUAL(requests[1].path, "/crypto/cta_sha256");
+    BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
 //! CTAM 0.5.1 byte-order fix. A proof-of-work digest is a little-endian 256-bit
@@ -891,10 +935,11 @@ BOOST_AUTO_TEST_CASE(solve_header_commits_winning_branch)
     }};
 
     CBlockHeader header = Header();
+    uint256 pow_hash;
     uint64_t max_tries{100};
     ArgsManager args;
     ConfigureArgs(args, server);
-    BOOST_CHECK(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE));
+    BOOST_CHECK(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE, &pow_hash));
     BOOST_CHECK_EQUAL(header.nNonce, 7U);
     BOOST_CHECK_EQUAL(max_tries, 92U);
 
@@ -920,7 +965,7 @@ BOOST_AUTO_TEST_CASE(solve_header_commits_winning_branch)
     BOOST_CHECK_EQUAL(requests[5].path, "/branches/42/commit");
     const UniValue commit_request = ParseBody(requests[5].body);
     BOOST_CHECK_EQUAL(commit_request["bng_height"].getInt<int>(), 1);
-    BOOST_CHECK_EQUAL(commit_request["bng_block_hash"].get_str(), header.GetHash().ToString());
+    BOOST_CHECK_EQUAL(commit_request["bng_block_hash"].get_str(), pow_hash.ToString());
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
@@ -929,7 +974,7 @@ BOOST_AUTO_TEST_CASE(solve_header_retries_same_job_after_poll_timeout)
     MockCtamServer server{{
         {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
         {EVHTTP_REQ_POST, "/mining", JobJson("running", false, 42, false, "null", 0)},
-        {EVHTTP_REQ_GET, "/mining/1", JobJson("running", false, 42, false, "null", 0), HTTP_OK, std::chrono::milliseconds{1500}},
+        {EVHTTP_REQ_GET, "/mining/1", "", HTTP_OK, std::chrono::milliseconds{0}, /*drop=*/true},
         {EVHTTP_REQ_GET, "/mining/1", JobJson("completed", true, 42, true, "7", 8)},
         {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
         {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":43,"branch_kept":false,"injection_rounds_difficulty":16,"rounds":64})"},
@@ -941,7 +986,11 @@ BOOST_AUTO_TEST_CASE(solve_header_retries_same_job_after_poll_timeout)
     uint64_t max_tries{100};
     ArgsManager args;
     ConfigureArgs(args, server);
-    args.ForceSetArg("-ctamtimeoutms", "1");
+    // Only the dropped poll above may time out. The mock's event loop is pumped
+    // from a thread that sleeps 1ms between non-blocking iterations, so even an
+    // immediate reply takes a few milliseconds to come back and a 1ms budget
+    // races the very first /status.
+    args.ForceSetArg("-ctamtimeoutms", "250");
 
     BOOST_CHECK(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE));
     BOOST_CHECK_EQUAL(header.nNonce, 7U);
@@ -998,44 +1047,15 @@ BOOST_AUTO_TEST_CASE(solve_header_rejects_unavailable_ctam_server_without_fallba
     BOOST_CHECK_EQUAL(max_tries, 100U);
 }
 
-BOOST_AUTO_TEST_CASE(verify_header_reuses_proof_for_exact_already_committed_candidate)
+BOOST_AUTO_TEST_CASE(header_work_tuple_precheck_rejects_wrong_context_size)
 {
     CBlockHeader header = Header();
-    MockCtamServer server{{
-        {EVHTTP_REQ_GET, "/status", StatusJson(/*bng_height=*/1, /*bng_block_hash=*/header.GetHash().ToString())},
-    }};
-
-    ArgsManager args;
-    ConfigureArgs(args, server);
-    BOOST_CHECK(VerifyHeaderForTest(node::CtamMiningBackend{args}, header, /*expected_trunk_height=*/0, uint256::ONE));
-
-    const auto requests = server.Requests();
-    BOOST_REQUIRE_EQUAL(requests.size(), 1U);
-    BOOST_CHECK_EQUAL(requests[0].path, "/status");
-    BOOST_CHECK(!HasRequestPath(requests, "/crypto/cta_sha256"));
-    BOOST_CHECK(!HasBranchCommitRequest(requests));
-    BOOST_CHECK(!server.SawUnexpectedRequest());
-}
-
-BOOST_AUTO_TEST_CASE(verify_header_does_not_let_committed_candidate_bypass_trusted_work_tuple)
-{
-    CBlockHeader header = Header();
-    MockCtamServer server{{}};
-    ArgsManager args;
-    ConfigureArgs(args, server);
-
     const WorkRequirements wrong_expected{
         .nBits = header.nBits,
         .nMajorWorkCtxSize = static_cast<uint16_t>(header.nMajorWorkCtxSize + 1),
         .nMinorWorkRounds = header.nMinorWorkRounds,
     };
-    const auto result{node::CtamMiningBackend{args}.VerifyHeader(
-        header, wrong_expected, RegtestConsensus(),
-        /*expected_parent_height=*/0, uint256::ONE)};
-
-    BOOST_CHECK(result.status == node::CtamVerificationStatus::INVALID_HEADER);
-    BOOST_CHECK(server.Requests().empty());
-    BOOST_CHECK(!server.SawUnexpectedRequest());
+    BOOST_CHECK(!CheckHeaderProofOfWork(header, wrong_expected, RegtestConsensus()));
 }
 
 BOOST_AUTO_TEST_CASE(mining_preflight_rejects_stale_ctam_trunk_without_starting_job)
@@ -1379,7 +1399,6 @@ BOOST_AUTO_TEST_CASE(verify_ordered_headers_chain_one_retained_lineage)
 {
     CBlockHeader first{Header()};
     CBlockHeader second{Header()};
-    second.hashPrevBlock = first.GetHash();
     second.nNonce = 1;
 
     MockCtamServer server{{
@@ -1395,9 +1414,11 @@ BOOST_AUTO_TEST_CASE(verify_ordered_headers_chain_one_retained_lineage)
     ArgsManager args;
     ConfigureArgs(args, server);
     node::CtamMiningBackend backend{args};
-    BOOST_CHECK(VerifyHeaderForTest(backend, first, /*expected_parent_height=*/0, uint256::ONE));
-    BOOST_CHECK(VerifyHeaderForTest(backend, second, /*expected_parent_height=*/1, first.GetHash(),
-                                     /*expected_parent_context_size=*/CTAM_CONTEXT_SIZE));
+    const auto first_result{VerifyHeaderForTest(backend, first, /*expected_parent_height=*/0, uint256::ONE)};
+    BOOST_REQUIRE(first_result);
+    second.hashPrevBlock = first_result.pow_hash;
+    BOOST_CHECK(VerifyHeaderForTest(backend, second, /*expected_parent_height=*/1, first_result.pow_hash,
+                                    /*expected_parent_context_size=*/CTAM_CONTEXT_SIZE));
 
     const auto requests{server.Requests()};
     BOOST_REQUIRE_EQUAL(requests.size(), 7U);

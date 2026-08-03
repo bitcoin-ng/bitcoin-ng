@@ -49,12 +49,22 @@ enum class CtamVerificationStatus {
     BACKEND_UNAVAILABLE,
 };
 
-struct CtamVerificationResult {
+struct CtamPowHashResult {
     CtamVerificationStatus status;
+    //! Defined when CTAM computed a digest (VALID or INVALID_HEADER).
+    uint256 pow_hash;
     std::string problem_code;
     std::string detail;
 
     explicit operator bool() const { return status == CtamVerificationStatus::VALID; }
+};
+
+struct CtamParentAnchor {
+    int height;
+    uint256 hash;
+    uint32_t context_size;
+    const CBlockIndex* index{nullptr};
+    const CBlockIndex* active_tip{nullptr};
 };
 
 CtamMiningOptions GetCtamMiningOptions(const ArgsManager& args);
@@ -140,8 +150,13 @@ public:
     CTAMDifficultyTriple BuildDifficulty(const CBlockHeader& header) const;
     CtamHeaderMiningWork BuildHeaderWork(const CBlockHeader& header) const;
 
-    bool SolveHeader(const util::SignalInterrupt& interrupt, CBlockHeader& header, uint64_t& max_tries, int expected_trunk_height, const uint256& expected_trunk_hash) const;
-    bool SolveHeader(ChainstateManager& chainman, CBlockHeader& header, uint64_t& max_tries) const;
+    //! Derive genesis from CTAM's zero state for the startup daemon/chain
+    //! consistency check. If the daemon already has a committed trunk, its
+    //! state is saved and restored around the zero-state calculation.
+    uint256 GetGenesisPowHash(const CBlockHeader& genesis) const;
+
+    bool SolveHeader(const util::SignalInterrupt& interrupt, CBlockHeader& header, uint64_t& max_tries, int expected_trunk_height, const uint256& expected_trunk_hash, uint256* pow_hash = nullptr) const;
+    bool SolveHeader(ChainstateManager& chainman, CBlockHeader& header, uint64_t& max_tries, uint256* pow_hash = nullptr) const;
     //! Verify a candidate header's CTAM proof against the **trusted** work
     //! requirement for its period.
     //!
@@ -149,18 +164,15 @@ public:
     //! own nBits/nMajorWorkCtxSize/nMinorWorkRounds are never used here: they are
     //! peer-supplied claims, and letting them pick their own difficulty would
     //! make the proof self-referential.
-    CtamVerificationResult VerifyHeader(const CBlockHeader& header, const WorkRequirements& expected,
-                                        const Consensus::Params& params,
-                                        int expected_parent_height, const uint256& expected_parent_hash,
-                                        uint32_t expected_parent_context_size = 0,
-                                        const CBlockIndex* expected_parent_index = nullptr,
-                                        const CBlockIndex* active_tip_index = nullptr) const;
+    CtamPowHashResult GetPowHash(const CBlockHeader& header, const WorkRequirements& expected,
+                                const CtamParentAnchor& parent,
+                                const Consensus::Params& params) const;
 
     const std::shared_ptr<CtamRestClient>& SharedClient() const { return m_client; }
     const std::string& Endpoint() const { return m_endpoint; }
 
 private:
-    CtamVerificationResult VerifyHeaderOnce(const CBlockHeader& header, const WorkRequirements& expected,
+    CtamPowHashResult GetPowHashOnce(const CBlockHeader& header, const WorkRequirements& expected,
                                             const Consensus::Params& params,
                                             int expected_parent_height,
                                             const uint256& expected_parent_hash,

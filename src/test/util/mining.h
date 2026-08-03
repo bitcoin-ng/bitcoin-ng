@@ -15,6 +15,7 @@ class CBlock;
 class CChainParams;
 class COutPoint;
 class CScript;
+class uint256;
 namespace node {
 struct NodeContext;
 } // namespace node
@@ -35,7 +36,7 @@ COutPoint MineBlock(const node::NodeContext&, std::shared_ptr<CBlock>& block);
 /**
  * Returns the generated coin (or Null if the block was invalid).
  */
-COutPoint ProcessBlock(const node::NodeContext&, const std::shared_ptr<CBlock>& block);
+COutPoint ProcessBlock(const node::NodeContext&, const std::shared_ptr<CBlock>& block, const uint256* known_pow_hash = nullptr);
 
 /** Prepare a block to be mined */
 std::shared_ptr<CBlock> PrepareBlock(const node::NodeContext&);

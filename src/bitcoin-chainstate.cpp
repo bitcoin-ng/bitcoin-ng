@@ -202,7 +202,7 @@ int main(int argc, char* argv[])
         protected:
             void BlockChecked(const std::shared_ptr<const CBlock>& block, const BlockValidationState& stateIn) override
             {
-                if (block->GetHash() != hash)
+                if (GetHeaderPreimageId(*block) != hash)
                     return;
                 found = true;
                 state = stateIn;
@@ -210,7 +210,7 @@ int main(int argc, char* argv[])
         };
 
         bool new_block;
-        auto sc = std::make_shared<submitblock_StateCatcher>(block.GetHash());
+        auto sc = std::make_shared<submitblock_StateCatcher>(GetHeaderPreimageId(block));
         validation_signals.RegisterSharedValidationInterface(sc);
         bool accepted = chainman.ProcessNewBlock(blockptr, /*force_processing=*/true, /*min_pow_checked=*/true, /*new_block=*/&new_block);
         validation_signals.UnregisterSharedValidationInterface(sc);

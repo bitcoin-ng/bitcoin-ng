@@ -1,4 +1,4 @@
-# The `GetHash()` contract
+# The `GetPowHash()` contract
 
 **Status: normative.**
 
@@ -7,9 +7,16 @@ block id and the proof-of-work hash. There is no second "identity" hash.
 
 [`idenity-hash-vs-pow-hash.md`](idenity-hash-vs-pow-hash.md) is retired.
 
-**Code today (not the rule yet):** `CBlockHeader::GetHash()` still returns
-SHA256d. headerssync, validation, P2P, storage, mining and tests are back in
-Core shape. `bitcoin_node` builds. This doc says what to change.
+**Code today: implemented.** `CBlockHeader::GetHash()` is gone;
+`GetHeaderPreimageId()` and `HashedHeader` are what exist. `CDiskBlockIndex`
+stores the id and `ConstructBlockHash()` is gone, with the §5.2 load-time
+consistency checks in `BlockTreeDB::LoadBlockIndexGuts()`. headerssync and its
+tests are deleted. `bitcoin_node` builds and the C++ unit suite passes; see
+`broken_tests.md` for what the change broke on the way and for the two
+`bitcoinkernel`-layering and assumeutxo-fixture items still open.
+
+Sections below are kept as the rationale for what the code does, not as a
+to-do list.
 
 ---
 

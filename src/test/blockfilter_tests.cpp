@@ -99,7 +99,7 @@ BOOST_AUTO_TEST_CASE(blockfilter_basic_test)
     block_undo.vtxundo.back().vprevout.emplace_back(CTxOut(600, included_scripts[4]), 10000, false);
     block_undo.vtxundo.back().vprevout.emplace_back(CTxOut(700, excluded_scripts[3]), 100000, false);
 
-    BlockFilter block_filter(BlockFilterType::BASIC, block, block_undo);
+    BlockFilter block_filter(BlockFilterType::BASIC, GetHeaderPreimageId(block), block, block_undo);
     const GCSFilter& filter = block_filter.GetFilter();
 
     for (const CScript& script : included_scripts) {
@@ -168,7 +168,7 @@ BOOST_AUTO_TEST_CASE(blockfilters_json_test)
         std::vector<unsigned char> filter_basic = ParseHex(test[pos++].get_str());
         uint256 filter_header_basic{*Assert(uint256::FromHex(test[pos++].get_str()))};
 
-        BlockFilter computed_filter_basic(BlockFilterType::BASIC, block, block_undo);
+        BlockFilter computed_filter_basic(BlockFilterType::BASIC, GetHeaderPreimageId(block), block, block_undo);
         BOOST_CHECK(computed_filter_basic.GetFilter().GetEncoded() == filter_basic);
 
         uint256 computed_header_basic = computed_filter_basic.ComputeHeader(prev_filter_header_basic);

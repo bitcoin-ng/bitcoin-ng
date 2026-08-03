@@ -163,13 +163,18 @@ bool BuildChainTestingSetup::BuildChain(const CBlockIndex* pindex,
     for (auto& block : chain) {
         block = std::make_shared<CBlock>(CreateBlock(pindex, no_txns, coinbase_script_pub_key));
         uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-        if (!Assert(m_node.ctam_mining)->SolveHeader(m_interrupt, *block, max_tries, pindex->nHeight, pindex->GetBlockHash())) {
+        uint256 pow_hash;
+        if (!Assert(m_node.ctam_mining)->SolveHeader(m_interrupt, *block, max_tries, pindex->nHeight, pindex->GetBlockHash(), &pow_hash)) {
             return false;
         }
-        CBlockHeader header = block->GetBlockHeader();
 
+        // Solving just moved CTAM's trunk onto this block, so the parent state
+        // its CTA-SHA256 id is derived from is gone; hand validation the digest
+        // the miner already proved rather than asking it to derive one it can
+        // no longer anchor.
         BlockValidationState state;
-        if (!Assert(m_node.chainman)->ProcessNewBlockHeaders({{header}}, true, state, &pindex)) {
+        const HashedHeader hashed{block->GetBlockHeader(), pow_hash};
+        if (!Assert(m_node.chainman)->ProcessNewHashedHeaders({{hashed}}, true, state, &pindex)) {
             return false;
         }
     }
@@ -245,7 +250,7 @@ BOOST_FIXTURE_TEST_CASE(blockfilter_index_initial_sync, BuildChainTestingSetup)
         const CBlockIndex* block_index;
         {
             LOCK(cs_main);
-            block_index = m_node.chainman->m_blockman.LookupBlockIndex(block->GetHash());
+            block_index = m_node.chainman->m_blockman.LookupBlockIndexByHeader(*block);
         }
 
         BOOST_CHECK(filter_index.BlockUntilSyncedToCurrentChain());
@@ -263,7 +268,7 @@ BOOST_FIXTURE_TEST_CASE(blockfilter_index_initial_sync, BuildChainTestingSetup)
         const CBlockIndex* block_index;
         {
             LOCK(cs_main);
-            block_index = m_node.chainman->m_blockman.LookupBlockIndex(block->GetHash());
+            block_index = m_node.chainman->m_blockman.LookupBlockIndexByHeader(*block);
         }
 
         BOOST_CHECK(filter_index.BlockUntilSyncedToCurrentChain());
@@ -277,7 +282,7 @@ BOOST_FIXTURE_TEST_CASE(blockfilter_index_initial_sync, BuildChainTestingSetup)
         const CBlockIndex* block_index;
         {
             LOCK(cs_main);
-            block_index = m_node.chainman->m_blockman.LookupBlockIndex(block->GetHash());
+            block_index = m_node.chainman->m_blockman.LookupBlockIndexByHeader(*block);
         }
 
         BOOST_CHECK(filter_index.BlockUntilSyncedToCurrentChain());
@@ -298,14 +303,14 @@ BOOST_FIXTURE_TEST_CASE(blockfilter_index_initial_sync, BuildChainTestingSetup)
 
          {
              LOCK(cs_main);
-             block_index = m_node.chainman->m_blockman.LookupBlockIndex(chainA[i]->GetHash());
+             block_index = m_node.chainman->m_blockman.LookupBlockIndexByHeader(*chainA[i]);
          }
          BOOST_CHECK(filter_index.BlockUntilSyncedToCurrentChain());
          CheckFilterLookups(filter_index, block_index, chainA_last_header, m_node.chainman->m_blockman);
 
          {
              LOCK(cs_main);
-             block_index = m_node.chainman->m_blockman.LookupBlockIndex(chainB[i]->GetHash());
+             block_index = m_node.chainman->m_blockman.LookupBlockIndexByHeader(*chainB[i]);
          }
          BOOST_CHECK(filter_index.BlockUntilSyncedToCurrentChain());
          CheckFilterLookups(filter_index, block_index, chainB_last_header, m_node.chainman->m_blockman);

@@ -97,7 +97,8 @@ void BenchmarkConnectBlock(benchmark::Bench& bench, std::vector<CKey>& keys, std
         auto& chainman{test_setup.m_node.chainman};
         auto& chainstate{chainman->ActiveChainstate()};
         BlockValidationState test_block_state;
-        auto* pindex{chainman->m_blockman.AddToBlockIndex(test_block, chainman->m_best_header)}; // Doing this here doesn't impact the benchmark
+        const uint256 opaque_block_id{GetHeaderPreimageId(test_block)};
+        auto* pindex{chainman->m_blockman.AddToBlockIndex({test_block.GetBlockHeader(), opaque_block_id}, chainman->m_best_header)}; // Doing this here doesn't impact the benchmark
         CCoinsViewCache viewNew{&chainstate.CoinsTip()};
 
         assert(chainstate.ConnectBlock(test_block, test_block_state, pindex, viewNew));

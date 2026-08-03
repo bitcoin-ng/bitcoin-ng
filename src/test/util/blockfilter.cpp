@@ -26,6 +26,6 @@ bool ComputeFilter(BlockFilterType filter_type, const CBlockIndex& block_index, 
         return false;
     }
 
-    filter = BlockFilter(filter_type, block, block_undo);
+    filter = BlockFilter(filter_type, block_index.GetBlockHash(), block, block_undo);
     return true;
 }

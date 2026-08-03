@@ -86,7 +86,8 @@ FUZZ_TARGET(partially_downloaded_block, .init = initialize_pdb)
         }
     }
 
-    auto init_status{pdb.InitData(cmpctblock, extra_txn)};
+    const uint256 opaque_block_id{GetHeaderPreimageId(*block)};
+    auto init_status{pdb.InitData(cmpctblock, opaque_block_id, extra_txn)};
 
     std::vector<CTransactionRef> missing;
     // Whether we skipped a transaction that should be included in `missing`.
@@ -123,7 +124,7 @@ FUZZ_TARGET(partially_downloaded_block, .init = initialize_pdb)
     case READ_STATUS_OK:
         assert(!skipped_missing);
         assert(!fail_block_mutated);
-        assert(block->GetHash() == reconstructed_block.GetHash());
+        assert(block->GetBlockHeader() == reconstructed_block.GetBlockHeader());
         break;
     case READ_STATUS_FAILED:
         assert(fail_block_mutated);

@@ -123,6 +123,10 @@ GIP-0003 dual-mining difficulty reorg follow-up tasks:
           - presync.md §3.1 gets more urgent: claimed headers work now scales by an unproven,
             attacker-chosen dial (bounded at 2^36).
 
+    ✔ implement GetPowHash contract @done(26-08-03 20:45)
+        see `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/GetPowHash-contract.md`
+          -> green cpp-unit-tests
+
     ☐ restart from first principles and define the consensus rules for dual-mining difficulty, and ensure that the codebase implements them correctly. See `doc/bng/consensus-rules.md` for the current state of the rules.
 
     ☐ review locking and concurrency in the codebase, especially around `cs_main` and CTAM trunk access, to ensure that the new dual-mining difficulty rules do not introduce regressions or deadlocks.
@@ -130,7 +134,7 @@ GIP-0003 dual-mining difficulty reorg follow-up tasks:
         That note is now the single entry point: it indexes the seven places the lock material was
         scattered across (consensus-rules.md §3-§8, diagrams/lock-analysis/README.md + note.md +
         w4-lock-scope/, trunk-write-discipline.md, open-work-items-post-reorg.md W4,
-        GetHash-contract.md §2.2), and carries the consolidated task list L1-L8 below.
+        GetPowHash-contract.md §2.2), and carries the consolidated task list L1-L8 below.
         NO CODE CHANGED YET. Nothing below is measured; L1-L3 are correctness, not performance.
 
         THE FINDING: hashing a header can observe TRUNK_MOVED, and it should not be able to.

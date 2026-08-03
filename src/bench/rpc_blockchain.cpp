@@ -1,4 +1,5 @@
 // Copyright (c) 2016-2022 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -31,13 +32,17 @@ struct TestBlockAndIndex {
 
     TestBlockAndIndex()
     {
-        DataStream stream{benchmark::data::block413567};
+        // block413567.raw carries Core's 80-byte header, which BNG cannot
+        // parse; splice the BNG-only header fields in so the block
+        // deserializes.
+        DataStream stream{BngBlockVectorFromLegacyBytes(benchmark::data::block413567)};
         std::byte a{0};
         stream.write({&a, 1}); // Prevent compaction
 
         stream >> TX_WITH_WITNESS(block);
 
-        blockHash = block.GetHash();
+        // Opaque id: this benchmark exercises JSON rendering, not PoW.
+        blockHash = GetHeaderPreimageId(block);
         blockindex.phashBlock = &blockHash;
         blockindex.nBits = 403014710;
     }

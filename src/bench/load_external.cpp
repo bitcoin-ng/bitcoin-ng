@@ -1,4 +1,5 @@
 // Copyright (c) 2022-present The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://www.opensource.org/licenses/mit-license.php.
 
@@ -14,6 +15,7 @@
 #include <util/fs.h>
 #include <validation.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <map>
@@ -42,10 +44,13 @@ static void LoadExternalBlockFile(benchmark::Bench& bench)
     const fs::path blkfile{testing_setup.get()->m_path_root / "blk.dat"};
     DataStream ss{};
     auto params{testing_setup->m_node.chainman->GetParams()};
+    // block413567.raw carries Core's 80-byte header, which BNG cannot parse;
+    // splice the BNG-only header fields in so the block deserializes.
+    const std::vector<std::byte> block{BngBlockVectorFromLegacyBytes(benchmark::data::block413567)};
     ss << params.MessageStart();
-    ss << static_cast<uint32_t>(benchmark::data::block413567.size());
+    ss << static_cast<uint32_t>(block.size());
     // Use span-serialization to avoid writing the size first.
-    ss << std::span{benchmark::data::block413567};
+    ss << std::span{block};
 
     // Create the test file.
     {

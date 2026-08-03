@@ -54,7 +54,7 @@ TipBlock getTip(const CChainParams& params, const node::NodeContext& context)
 {
     auto tip = WITH_LOCK(::cs_main, return context.chainman->ActiveTip());
     return (tip) ? TipBlock{tip->GetBlockHash(), tip->GetBlockTime(), tip->nHeight} :
-           TipBlock{params.GenesisBlock().GetHash(), params.GenesisBlock().GetBlockTime(), 0};
+           TipBlock{params.GetConsensus().hashGenesisBlock, params.GenesisBlock().GetBlockTime(), 0};
 }
 
 void generateFakeBlock(const CChainParams& params,
@@ -97,7 +97,9 @@ void generateFakeBlock(const CChainParams& params,
     {
         LOCK(::cs_main);
         // Add it to the index
-        CBlockIndex* pindex{context.chainman->m_blockman.AddToBlockIndex(block, context.chainman->m_best_header)};
+        const uint256 opaque_block_id{GetHeaderPreimageId(block)};
+        CBlockIndex* pindex{context.chainman->m_blockman.AddToBlockIndex(
+            {block.GetBlockHeader(), opaque_block_id}, context.chainman->m_best_header)};
         // add it to the chain
         context.chainman->ActiveChain().SetTip(*pindex);
     }

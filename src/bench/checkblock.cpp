@@ -1,4 +1,5 @@
 // Copyright (c) 2016-2022 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -12,6 +13,7 @@
 #include <serialize.h>
 #include <span.h>
 #include <streams.h>
+#include <test/util/setup_common.h>
 #include <util/chaintype.h>
 #include <validation.h>
 
@@ -25,23 +27,33 @@
 // a block off the wire, but before we can relay the block on to peers using
 // compact block relay.
 
+// block413567.raw carries Core's 80-byte header, which BNG cannot parse; splice
+// the BNG-only header fields in so the block deserializes. The result is a
+// couple of dozen bytes longer than the file, so it — not the file — is what
+// the stream is rewound over.
+static const std::vector<std::byte>& Block413567()
+{
+    static const std::vector<std::byte> block{BngBlockVectorFromLegacyBytes(benchmark::data::block413567)};
+    return block;
+}
+
 static void DeserializeBlockTest(benchmark::Bench& bench)
 {
-    DataStream stream(benchmark::data::block413567);
+    DataStream stream(Block413567());
     std::byte a{0};
     stream.write({&a, 1}); // Prevent compaction
 
     bench.unit("block").run([&] {
         CBlock block;
         stream >> TX_WITH_WITNESS(block);
-        bool rewound = stream.Rewind(benchmark::data::block413567.size());
+        bool rewound = stream.Rewind(Block413567().size());
         assert(rewound);
     });
 }
 
 static void DeserializeAndCheckBlockTest(benchmark::Bench& bench)
 {
-    DataStream stream(benchmark::data::block413567);
+    DataStream stream(Block413567());
     std::byte a{0};
     stream.write({&a, 1}); // Prevent compaction
 
@@ -51,7 +63,7 @@ static void DeserializeAndCheckBlockTest(benchmark::Bench& bench)
     bench.unit("block").run([&] {
         CBlock block; // Note that CBlock caches its checked state, so we need to recreate it here
         stream >> TX_WITH_WITNESS(block);
-        bool rewound = stream.Rewind(benchmark::data::block413567.size());
+        bool rewound = stream.Rewind(Block413567().size());
         assert(rewound);
 
         BlockValidationState validationState;

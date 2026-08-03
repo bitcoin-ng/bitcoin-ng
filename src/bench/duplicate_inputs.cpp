@@ -1,4 +1,5 @@
 // Copyright (c) 2011-2022 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -43,6 +44,12 @@ static void DuplicateInputs(benchmark::Bench& bench)
     assert(pindexPrev != nullptr);
     block.nBits = GetNextWorkRequired(pindexPrev, &block, chainparams.GetConsensus());
     block.nNonce = 0;
+    // A default-constructed header carries zeroes in the BNG-only fields, and
+    // CheckBlockHeader rejects those before it ever reaches the transactions --
+    // so without this the bench would measure "bad-major-work-ctx-size", not
+    // duplicate-input detection.
+    block.nMajorWorkCtxSize = BNG_MAJOR_WORK_CTX_SIZE_DEFAULT;
+    block.nMinorWorkRounds = BNG_MINOR_WORK_ROUNDS_FIXED;
     auto nHeight = pindexPrev->nHeight + 1;
 
     // Make a coinbase TX

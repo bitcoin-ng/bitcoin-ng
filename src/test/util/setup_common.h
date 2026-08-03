@@ -28,6 +28,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -165,11 +166,20 @@ struct TestChain100Setup : public TestingSetup {
     /**
      * Create a new block with just given transactions, coinbase paying to
      * scriptPubKey.
+     *
+     * A block id is a CTA-SHA256 digest, so deriving one means asking the CTAM
+     * daemon to hash the header against its parent's state. Solving the block
+     * commits the winning branch to CTAM's trunk, which moves the trunk past
+     * that parent and destroys the very state the derivation needs. Callers
+     * that go on to validate the block must therefore pass `pow_hash` and hand
+     * it to ProcessNewBlock/AcceptBlock as `known_pow_hash` rather than letting
+     * validation recompute an id it can no longer anchor.
      */
     CBlock CreateBlock(
         const std::vector<CMutableTransaction>& txns,
         const CScript& scriptPubKey,
-        Chainstate& chainstate);
+        Chainstate& chainstate,
+        uint256* pow_hash = nullptr);
 
     //! Mine a series of new blocks on the active chain.
     void mineBlocks(int num_blocks);
@@ -281,6 +291,17 @@ std::unique_ptr<T> MakeNoLogFileContext(const ChainType chain_type = ChainType::
 }
 
 CBlock getBlock13b8a();
+
+/**
+ * Splice the BNG-only header fields into a serialized Bitcoin Core block so it
+ * can be deserialized as a CBlock.
+ *
+ * Core's stored test vectors carry an 80-byte header; BNG's is
+ * BNG_HEADER_V2_SIZE bytes. Only the byte count has to be right: these vectors
+ * are standalone blocks that never connect to a parent, so nothing derives a
+ * CTA-SHA256 id for them or checks the spliced-in fields.
+ */
+std::vector<std::byte> BngBlockVectorFromLegacyBytes(std::span<const std::byte> legacy_block);
 std::vector<std::byte> BngBlockVectorFromLegacyHex(std::string_view legacy_hex);
 
 // Make types usable in BOOST_CHECK_* @{

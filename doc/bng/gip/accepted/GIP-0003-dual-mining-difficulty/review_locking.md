@@ -25,7 +25,7 @@ is the index.
 | [`doc/bng/diagrams/lock-analysis/note.md`](../../../../diagrams/lock-analysis/note.md) | Short summary of the census | Quick recall |
 | [`trunk-write-discipline.md`](trunk-write-discipline.md) | Corollary A/B: only four operations may move the trunk; throwaway branch work needs no lock. §2's four rules for the async applier | The trunk-mutation side |
 | [`open-work-items-post-reorg.md`](open-work-items-post-reorg.md) §W4 | "Bound the round-trip that stays under `cs_main`" — mechanics landed, verdict never written | The open decision |
-| [`GetHash-contract.md`](GetHash-contract.md) §2.2 | What produces `TRUNK_MOVED` on the hashing path | The hashing side |
+| [`GetPowHash-contract.md`](GetPowHash-contract.md) §2.2 | What produces `TRUNK_MOVED` on the hashing path | The hashing side |
 | [`reorg-n-ctam-orchestration.md`](reorg-n-ctam-orchestration.md), [`persistence-n-reconciliation.md`](persistence-n-reconciliation.md) | Orchestration and the derived-cache contract | Why commits are async |
 
 Two scripts reproduce the census, no dependencies beyond CPython 3:
@@ -292,7 +292,7 @@ reachable from a lock scope" hits are all false positives. Proper detection need
 
 ## 7. Related
 
-- [`GetHash-contract.md`](GetHash-contract.md) — when a header may be hashed.
+- [`GetPowHash-contract.md`](GetPowHash-contract.md) — when a header may be hashed.
   §2.2 is the hashing-side view of §3 here.
 - [`trunk-write-discipline.md`](trunk-write-discipline.md) — who may move the
   trunk.

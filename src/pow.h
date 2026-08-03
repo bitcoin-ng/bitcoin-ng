@@ -119,7 +119,7 @@ bool CheckHeaderProofOfWork(const CBlockHeader& header, const WorkRequirements& 
  * work hash.
  *
  * `work_hash` is a CTA-SHA256 digest obtained from the CTAM daemon, never
- * `CBlockHeader::GetHash()` — see doc/bng/consensus-rules.md §1. The caller must
+ * a byte-only header hash — see doc/bng/consensus-rules.md §1. The caller must
  * have computed it using `expected.nMajorWorkCtxSize` and
  * `expected.nMinorWorkRounds`, not the header's own claims; the equality checks
  * here are what make those two statements the same thing.

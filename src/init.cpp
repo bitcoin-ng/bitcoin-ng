@@ -2016,6 +2016,24 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         }
     }
 
+    // Block identity starts at the zero-state CTA-SHA256 of genesis. Derive it
+    // once at startup so a wrong daemon implementation or stale chain constant
+    // cannot silently create a different network. The backend preserves the
+    // just-aligned live trunk around this check.
+    try {
+        const uint256 derived_genesis_hash{
+            node.ctam_mining->GetGenesisPowHash(chainman.GetParams().GenesisBlock())};
+        if (derived_genesis_hash != chainman.GetConsensus().hashGenesisBlock) {
+            return InitError(Untranslated(strprintf(
+                "CTAM genesis self-check failed: daemon derived %s, expected %s",
+                derived_genesis_hash.ToString(),
+                chainman.GetConsensus().hashGenesisBlock.ToString())));
+        }
+        LogInfo("CTAM genesis self-check matched %s", derived_genesis_hash.ToString());
+    } catch (const std::exception& e) {
+        return InitError(Untranslated(strprintf("Failed to derive genesis from CTAM zero state: %s", e.what())));
+    }
+
     // Operator-demanded full-chain CTAM audit: save, reset, replay, and
     // re-prove every block against the rebuilt state. Deliberately here --
     // after the reconcile above, so the checkpoint it saves is one the node has

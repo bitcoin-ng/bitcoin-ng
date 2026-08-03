@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1055,6 +1056,14 @@ private:
 
     CBlockIndex* m_best_invalid GUARDED_BY(::cs_main){nullptr};
 
+    //! Exact, bounded cache of header bytes that failed permanent free/CTA
+    //! checks. Missing-parent and operational CTAM failures never enter it.
+    static constexpr size_t MAX_REJECTED_HEADER_PREIMAGES{50'000};
+    std::set<uint256> m_rejected_header_preimages GUARDED_BY(::cs_main);
+    std::deque<uint256> m_rejected_header_preimage_order GUARDED_BY(::cs_main);
+
+    void CacheRejectedHeaderPreimage(const uint256& preimage) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
     /** The last header for which a headerTip notification was issued. */
     CBlockIndex* m_last_notified_header GUARDED_BY(GetMutex()){nullptr};
 
@@ -1080,14 +1089,22 @@ private:
      * known to be part of a sufficiently high-work chain (anti-dos check).
      */
     bool AcceptBlockHeader(
-        const CBlockHeader& block,
+        const HashedHeader& block,
         BlockValidationState& state,
         CBlockIndex** ppindex,
         bool min_pow_checked) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
-    friend Chainstate;
+    bool ProcessBlockHeader(
+        const CBlockHeader& block,
+        BlockValidationState& state,
+        CBlockIndex** ppindex,
+        bool min_pow_checked,
+        const uint256* known_pow_hash = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
-    /** Most recent headers presync progress update, for rate-limiting. */
-    MockableSteadyClock::time_point m_last_presync_update GUARDED_BY(GetMutex()){};
+    //! Shared tail of both ProcessNew*Headers entry points: fire the header-tip
+    //! notification and, during IBD, log sync progress for the last header accepted.
+    void NotifyAcceptedHeaderTip(const CBlockIndex* const* ppindex) LOCKS_EXCLUDED(cs_main);
+
+    friend Chainstate;
 
     //! Return true if a chainstate is considered usable.
     //!
@@ -1345,7 +1362,8 @@ public:
      * @param[out]  new_block A boolean which is set to indicate if the block was first received via this call
      * @returns     If the block was processed, independently of block validity
      */
-    bool ProcessNewBlock(const std::shared_ptr<const CBlock>& block, bool force_processing, bool min_pow_checked, bool* new_block) LOCKS_EXCLUDED(cs_main);
+    bool ProcessNewBlock(const std::shared_ptr<const CBlock>& block, bool force_processing, bool min_pow_checked, bool* new_block,
+                         const uint256* known_pow_hash = nullptr) LOCKS_EXCLUDED(cs_main);
 
     /**
      * Process incoming block headers.
@@ -1360,6 +1378,18 @@ public:
      * @returns false if AcceptBlockHeader fails on any of the headers, true otherwise (including if headers were already known)
      */
     bool ProcessNewBlockHeaders(std::span<const CBlockHeader> headers, bool min_pow_checked, BlockValidationState& state, const CBlockIndex** ppindex = nullptr) LOCKS_EXCLUDED(cs_main);
+
+    /**
+     * Process incoming block headers whose CTA-SHA256 id the caller already holds.
+     *
+     * A header we mined ourselves cannot be re-hashed on arrival: solving it
+     * commits the winning branch to CTAM's trunk, which moves the trunk past
+     * the parent whose state the digest is derived from. The miner is the only
+     * holder of that digest at that point, so it hands the id over instead of
+     * asking validation to derive one it can no longer anchor. Everything else
+     * — the free field checks, the duplicate check, indexing — is unchanged.
+     */
+    bool ProcessNewHashedHeaders(std::span<const HashedHeader> headers, bool min_pow_checked, BlockValidationState& state, const CBlockIndex** ppindex = nullptr) LOCKS_EXCLUDED(cs_main);
 
     /**
      * Sufficiently validate a block for disk storage (and store on disk).
@@ -1380,7 +1410,8 @@ public:
      *
      * @returns   False if the block or header is invalid, or if saving to disk fails (likely a fatal error); true otherwise.
      */
-    bool AcceptBlock(const std::shared_ptr<const CBlock>& pblock, BlockValidationState& state, CBlockIndex** ppindex, bool fRequested, const FlatFilePos* dbp, bool* fNewBlock, bool min_pow_checked) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    bool AcceptBlock(const std::shared_ptr<const CBlock>& pblock, BlockValidationState& state, CBlockIndex** ppindex, bool fRequested, const FlatFilePos* dbp, bool* fNewBlock, bool min_pow_checked,
+                     const uint256* known_pow_hash = nullptr) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     void ReceivedBlockTransactions(const CBlock& block, CBlockIndex* pindexNew, const FlatFilePos& pos) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
@@ -1405,12 +1436,6 @@ public:
 
     /** Produce the necessary coinbase commitment for a block (modifies the hash, don't call for mined blocks). */
     std::vector<unsigned char> GenerateCoinbaseCommitment(CBlock& block, const CBlockIndex* pindexPrev) const;
-
-    /** This is used by net_processing to report pre-synchronization progress of headers, as
-     *  headers are not yet fed to validation during that time, but validation is (for now)
-     *  responsible for logging and signalling through NotifyHeaderTip, so it needs this
-     *  information. */
-    void ReportHeadersPresync(const arith_uint256& work, int64_t height, int64_t timestamp);
 
     //! When starting up, search the datadir for a chainstate based on a UTXO
     //! snapshot that is in the process of being validated.

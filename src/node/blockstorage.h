@@ -276,6 +276,10 @@ public:
 
     BlockMap m_block_index GUARDED_BY(cs_main);
 
+    //! Local-only byte-preimage lookup. It avoids a CTAM call when an already
+    //! indexed header is received again; values are owned by m_block_index.
+    std::unordered_map<uint256, CBlockIndex*, SaltedUint256Hasher> m_header_preimages GUARDED_BY(cs_main);
+
     /**
      * The height of the base block of an assumeutxo snapshot, if one is in use.
      *
@@ -311,7 +315,10 @@ public:
      */
     void ScanAndUnlinkAlreadyPrunedFiles() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
-    CBlockIndex* AddToBlockIndex(const CBlockHeader& block, CBlockIndex*& best_header) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    CBlockIndex* AddToBlockIndex(const HashedHeader& block, CBlockIndex*& best_header) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    CBlockIndex* LookupBlockIndexByHeader(const CBlockHeader& header) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    const CBlockIndex* LookupBlockIndexByHeader(const CBlockHeader& header) const EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    void IndexHeaderPreimage(CBlockIndex& index) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     /** Create a new block index entry for a given block hash */
     CBlockIndex* InsertBlockIndex(const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 

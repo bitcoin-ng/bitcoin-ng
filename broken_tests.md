@@ -2,72 +2,51 @@
 
 ## C++ unit tests (`./run-all-tests.sh cpp-unit-tests`)
 
-**None. 158/158 pass** as of the GIP-0003 `nHeight` header change (2026-08-01).
+**None known.** 158/158 pass after the `GetPowHash()` contract landed
+(`doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/GetPowHash-contract.md`), as of 2026-08-03.
 
-The 28 failures listed here previously were all fallout of adding `nHeight` to the header
-(`doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md`), in five
-groups. Recorded because each group is a *pattern* that will recur the next time the header or the
-regtest chain changes, not because the individual tests were interesting.
+### Timing: 966s (16 min) for the whole suite, sequential
 
-### 1. The CTAM-mined regtest chain's block hashes moved
+`ctest` runs suites one at a time and shares a single CTAM daemon, so wall time is the sum. Every
+block in a `TestingSetup`-derived fixture is now mined through CTAM, and that dominates: a suite's
+cost tracks how many blocks it mines and how often it re-aligns CTAM, not how much C++ it runs.
 
-Every block hash changed, because the header bytes changed.
+**125 of 158 suites finish in under one second**, 14 more in under ten. Nineteen account for
+essentially all of the 966s:
 
-- `src/test/util/setup_common.cpp` — `TestChain100Setup`'s hard-coded height-100 tip hash. This
-  one assert aborted ~20 suites, so it dominated the failure list
-  (`blockchain_tests`, `bloom_tests`, `interfaces_tests`, `txindex_tests`, `wallet_tests`, …).
-- `src/kernel/chainparams.cpp` — regtest `m_assumeutxo_data` height-110 `blockhash`
-  (`validation_chainstate_tests`, `validation_chainstatemanager_tests`). `hash_serialized` and
-  `m_chain_tx_count` did **not** move: the UTXO set is content-identical, only the block hash
-  naming it changed.
+| Suite | Time | Why |
+|---|---|---|
+| `bench_sanity_check` | 254s | runs every benchmark once |
+| `validation_chainstatemanager_tests` | 102s | snapshot/background-chainstate work over two chainstates |
+| `validation_block_tests` | 93s | randomised 50+ block tree with forks, then 10 threads racing to submit it |
+| `txpackage_tests` | 75s | |
+| `wallet_tests` | 60s | |
+| `interfaces_tests` | 49s | |
+| `miniminer_tests` | 40s | |
+| `secp256k1_tests` | 26s | not ours; unchanged from Core |
+| `blockfilter_index_tests` | 26s | two 10-block forks and a reorg between them |
+| `rbf_tests` | 24s | |
+| `txdownload_tests`, `spend_tests`, `txvalidationcache_tests`, `coinstatsindex_tests`, `blockmanager_tests`, `blockchain_tests` | 16-18s | |
+| `secp256k1_noverify_tests`, `coinselector_tests`, `miner_tests` | 11-12s | |
 
-Both values are deterministic — CTAM mining scans nonces from 0 — so they are re-derivable by
-running the fixture and reading the hash out of the log, not by guessing.
+Two are worth watching because their cost is CTAM round trips, not computation:
+`validation_block_tests` re-aligns CTAM to an arbitrary branch point before every single block it
+mines (`EnsureCtamAlignedTo`), and `blockfilter_index_tests` resets and replays the whole 100-block
+chain twice. Both were cheap before block ids became digests. If either grows, the fix is fewer
+replays, not a longer timeout.
 
-### 2. Test helpers that re-parent a block template without fixing the header height
-
-`BlockAssembler::CreateNewBlock()` builds for the **active tip**. Three fixtures then rewrite
-`hashPrevBlock` to point at some other parent and patch up the coinbase (`nLockTime`, the BIP34
-scriptSig) — but not the header's own height, so the block became `bad-height`.
-
-- `src/test/blockfilter_index_tests.cpp` `BuildChainTestingSetup::CreateBlock`
-- `src/test/validation_block_tests.cpp` `MinerTestingSetup::Block`
-- `src/bench/wallet_create_tx.cpp` (hand-built block, same class of omission)
-
-**If you re-parent a block, `nHeight` follows the new parent exactly like the BIP34 commitment
-does.** The two are cross-checked against each other (`bad-cb-height`), so fixing one and not the
-other just moves the failure.
-
-### 3. Hard-coded serialized sizes
-
-- `src/test/blockmanager_tests.cpp` — `TEST_BLOCK_SIZE` was the literal `116`. Now derived as
-  `BNG_HEADER_V2_SIZE + 1` with a `static_assert`, so the next header change is a compile error
-  rather than an off-by-N in a usage assertion.
-- `src/headerssync.cpp` — `sizeof(CompressedHeader)` static assert (84 → 88).
-
-### 4. Legacy Bitcoin Core test vectors
-
-Core's data files carry 80-byte-header blocks, which BNG cannot parse.
-
-- `src/test/util/setup_common.cpp` `BngBlockVectorFromLegacyHex()` splices the BNG-only header
-  fields into a legacy hex block. It needed the new 4-byte `nHeight` too
-  (`bloom_tests`, `merkleblock_tests`).
-- `src/test/data/blockfilters.json` — already stored in BNG header format, so each block vector
-  needed `nHeight` inserted. **The expected filters had to be regenerated as well**: BIP158 keys
-  the GCS filter's siphash on the *block hash*, so changing the header changes the encoded filter
-  and the filter header even though the transactions are untouched. The regenerated filters have
-  the same byte lengths as before (same element sets, different keys), which is the check that
-  says the block bodies still parse correctly.
-
-### 5. A stale expected reject-reason string
-
-- `src/test/miner_tests.cpp` expected Core's `"proof of work failed"` debug string. BNG's comes
-  from `CtamVerificationStatus::INVALID_HEADER` and reads
-  `"CTA-SHA256 digest does not meet the expected work requirement"`. Unrelated to `nHeight` —
-  it had been stale since CTAM verification gained typed outcomes — but it surfaced in the same
-  sweep.
+The CTAM daemon these run against is a **debug** build (`ctam/target/debug/ctam`) — the log shows
+~68 mining attempts/second. A release build would move most of the numbers above.
 
 ### Note on running the suite
+
+**Run it under `caffeinate -dimsu`.** The suite is long enough that an idle Mac will sleep in the
+middle of it, and in `ctest` output that is indistinguishable from a hung suite: three suites came
+back `***Timeout` at 913s, 992s and 964s, and `pmset -g log` showed sleeps of 913s, 941s and 956s
+starting at the same seconds. The CTAM daemon log confirms it from the other side — mining job 99
+reported `elapsed_ms=574` across 955 seconds of wall clock, because a suspended process's monotonic
+clock does not advance. All three passed in 66s, 64s and 39s on a re-run with sleep inhibited.
+Before believing a timeout, check `pmset -g log | grep Sleep`.
 
 `ctest` shares **one** CTAM daemon across every suite in a run (`run-all-tests.sh` starts it).
 Running two `ctest` invocations concurrently, or reusing a daemon whose trunk was left somewhere
@@ -76,10 +55,216 @@ by a previous run, produces a large, convincing and entirely spurious failure li
 `persistence is out of sync`, `context_size N does not match expected`. If you see those, the
 daemon is contended or dirty; restart it and re-run before believing anything.
 
+Run with `--timeout N`. Two of the failures below presented as a hang rather than an error.
+
+---
+
+## What the `GetPowHash()` contract broke, and the patterns behind it
+
+Six suites failed and one hung when the contract landed. Recorded because each is a *pattern* that
+will recur, not because the individual tests were interesting.
+
+### 1. Between mining a block and connecting it, CTAM's trunk is ahead of BNG's tip
+
+**The big one.** Solving a block commits its winning branch to CTAM's trunk, so the trunk sits at
+height H while the block is not connected yet and `ActiveChain().Tip()` is still H-1. Hand
+validation the bare block or header in that window and it fails with
+`ctam-state-mismatch: CTAM has no retained verification lineage for the requested header parent`,
+or you get a `BOOST_REQUIRE` on a header that never got indexed.
+
+**This is not CTAM refusing to rebuild the state.** The parent is one commit behind the trunk, far
+inside `rewind_usable_depth`, and `GetPowHashOnce()` has a rewind path for exactly this shape. It
+does not fire: every rewind target in that function is derived from `observed_trunk_index`, which
+is `active_tip->GetAncestor(status.bng_height)` — and the trunk names a block **above** the active
+tip that BNG has not indexed yet, so it resolves to `nullptr` and each candidate target with it.
+The one case that rewinds without an index entry, `direct_historical_parent`, additionally requires
+`expected_parent_index == nullptr`, which is false here because the parent is the tip. The result
+is `VerificationStateError` → `BRANCH_STATE_MISMATCH`, i.e. *cannot tell*, fail-closed and no peer
+punished. It is a gap in anchor resolution, not a cost or a limit. See "Open questions" below.
+
+For our own mined blocks the round trip is avoidable anyway — the miner already holds the digest,
+and this is what `ProcessNewBlock`'s `known_pow_hash` was for. It must hand it over:
+
+- `SolveHeader()` takes a `uint256* pow_hash` out-param. Use it.
+- Full blocks: `ProcessNewBlock(..., &pow_hash)` / `AcceptBlock(..., &pow_hash)` — the
+  `known_pow_hash` parameter was already there.
+- Bare headers: `ProcessNewHashedHeaders(std::span<const HashedHeader>, ...)`, added for this.
+  `ProcessNewBlockHeaders(std::span<const CBlockHeader>, ...)` is for headers off the wire, whose
+  ids we *do* derive, and it has no way to accept one.
+
+Fixed in `test/util/setup_common.cpp` (`TestChain100Setup::CreateBlock`/`CreateAndProcessBlock` —
+this one alone aborted ~20 suites), `coinstatsindex_tests.cpp`, `validation_block_tests.cpp`,
+`blockfilter_index_tests.cpp`. `test/util/mining.cpp` already did it right and is the reference.
+
+Once a header is indexed this way, a later `ProcessNewBlock` of the same block needs no hash: the
+duplicate check is keyed on the local preimage id and short-circuits before any CTAM call.
+
+### 2. Checks that re-derived an id are gone; their replacements are elsewhere
+
+`BlockManager::ReadBlock()` used to re-hash what it read and refuse a block whose id disagreed
+with the index. It cannot: the bytes are not enough. The index is trusted the way `blk*.dat`
+already was, and self-consistency is checked once at load, in `BlockTreeDB::LoadBlockIndexGuts()`
+(stored id vs. leveldb key, genesis/parent shape, genesis id vs. `hashGenesisBlock` — contract
+§5.2).
+
+A test for the deleted check is not a test to fix in place. `blockmanager_readblock_hash_mismatch`
+became `blockindex_stored_id_must_match_db_key`, aimed at where the guarantee actually lives now.
+
+### 3. Predicates that used to say "is this genesis?" by hashing
+
+`CheckSignetBlockSolution()` compared `block.GetHash()` to `hashGenesisBlock`; it now tests
+`hashPrevBlock.IsNull()`. Equivalent on a real chain, **not** equivalent for a synthetic
+`CBlock{}` — whose `hashPrevBlock` is null, so every solution was reported valid.
+`validation_tests/signet_parse_tests` gives its block a parent now. Any test building a bare
+`CBlock` and expecting non-genesis treatment has this bug.
+
+### 4. Legacy Bitcoin Core test vectors (80-byte header)
+
+Core's data carries 80-byte headers, which BNG cannot parse. `BngBlockVectorFromLegacyHex()`
+splices the BNG-only fields into a legacy hex block; `BngBlockVectorFromLegacyBytes()` does the
+same for raw bytes (`test/util/setup_common.cpp`).
+
+`bench/data/block413567.raw` is one of these, and nothing had converted it. Fixed in
+`bench/checkblock.cpp`, `bench/load_external.cpp`, `bench/readwriteblock.cpp` and
+`bench/rpc_blockchain.cpp`; `bench/strencodings.cpp` uses the file as an opaque blob and needs
+nothing.
+
+Two things made this cost more passes than it should have. `bench_sanity_check` runs every
+benchmark once and aborts at the **first** failure, so each fix only reveals the next one — at
+~2 minutes a pass, find them all at once by grepping for `data::block413567` rather than iterating.
+And a synthetic `CBlock{}` has zeroes in the BNG-only header fields, which `CheckBlockHeader`
+rejects (`bad-major-work-ctx-size`) before it looks at anything the bench is actually measuring;
+`bench/duplicate_inputs.cpp` was asserting on the reject *reason* and got the wrong one.
+
+### 5. A CTAM invariant that was never an invariant
+
+`DeriveGenesisPowHash()` treated `branch_key != 0` as "a branch was retained". CTAM reports the key
+of the ephemeral branch it hashed on even when `branch_kept` is false, and that counter does not
+restart at an `AdminReset` — so *any* suite running after one that reset the daemon failed genesis
+derivation (`node_init_tests`, which uses `BasicTestingSetup` and therefore inherits whatever the
+previous suite left). `branch_kept` is the whole answer, as it already was at every other call
+site and in the mocks.
+
+### 6. A mock that stalls its own event loop cannot make a client time out
+
+`ctam_miner_tests/solve_header_retries_same_job_after_poll_timeout` forced a poll timeout with
+`-ctamtimeoutms 1` plus a 1500ms `sleep_for` in the mock's handler. Both halves were wrong:
+
+- The mock pumps libevent from one thread that sleeps 1ms per non-blocking iteration, so even an
+  immediate reply takes several ms. A 1ms budget raced the *first* `/status` and killed the call
+  before mining started.
+- The sleep blocks that same loop, so the client's retries pile up unserved and each one eats
+  another queued reply when the loop resumes. How many depends on the timeout, the poll backoff
+  and the machine — the client eventually parsed a `/status` body as a mining job.
+
+`MockReply` grew a `drop` flag: record the request, never answer it, stay responsive. Use `drop`
+to make a client time out; use `delay` only to measure how long a call takes.
+
+---
+
 ## Functional tests (`./run-all-tests.sh functional-python-tests`)
 
-Not re-run since the header change. The framework was updated (119-byte header, nonce at 115,
-`create_block()` fills `nHeight` from the template or the coinbase's BIP34 commitment), and the
-regtest genesis hash was updated in the four tests that hard-code it, but cached chain data and
-persisted CTAM state directories are invalidated by the header change and must be dropped before
-the suite means anything.
+Not re-run since the block id became the CTA-SHA256 digest. The header change before it invalidated
+cached chain data and persisted CTAM state directories; this one invalidates every block id and the
+genesis constant on top of that. Drop both before the suite means anything.
+
+### 7. BNG changed regtest's bech32 HRP, and hard-coded addresses did not follow
+
+Regtest's `bech32_hrp` is `"bngr"`, not Core's `"bcrt"` (`kernel/chainparams.cpp`). Core's
+hard-coded regtest addresses therefore do not decode at all on a BNG chain — `DecodeDestination`
+returns an invalid destination and the caller trips an assert well away from the cause
+(`assert(IsValidDestination(dest))` in `test/util/mining.cpp`, reached from the wallet benches).
+
+`ADDRESS_BCRT1_UNSPENDABLE` (witness v0, 32-byte all-zero program) is now
+`ADDRESS_REGTEST_UNSPENDABLE` = `bngr1qqqq…am2lr0`, renamed because a name that spells the wrong
+HRP is how this stays hidden. Re-encode rather than invent: `decode_segwit_address('bcrt', old)`
+then `encode_segwit_address('bngr', ver, prog)` from
+`test/functional/test_framework/segwit_addr.py`.
+
+The same mismatch is why the functional framework's shared chain-cache bootstrap breaks — it
+hard-codes `bcrt1` too.
+
+---
+
+## Open questions
+
+### Should `GetPowHashOnce()` rewind when CTAM's trunk is ahead of BNG's tip?
+
+Today it cannot (§1 above), and every header arriving in that window gets *cannot tell*. The window
+is real outside tests: a sibling header at height H from a peer, arriving between our own commit at
+H and the connect, is one. It self-heals — the block connects, the tip catches up, a refetch
+succeeds — so nothing is wrong, it is just a wasted round trip and a needless "cannot tell".
+
+Closing it looks small: drop the `expected_parent_index == nullptr` requirement from
+`direct_historical_parent`, so any parent below the observed trunk height is a rewind candidate.
+The safety argument is that `RewindBranch` is given both endpoints and the daemon validates them
+against its own journal, so a parent that is not on the trunk's history is rejected there and comes
+back as cannot-tell — the same answer we give now, just after one round trip instead of none. The
+`rewind_usable_depth` and `rewind_height < status.bng_height` guards are unchanged.
+
+Not done: it changes when verification says "cannot tell" versus derives a digest, which is
+consensus-adjacent, and nothing currently needs it — the mined-block paths hand the digest over
+instead. Decide it on its own merits, not as test fallout.
+
+## Known-stale fixtures, not currently reached by ctest
+
+- `kernel/chainparams.cpp` regtest `m_assumeutxo_data`, heights **200** and **299**: still SHA256d
+  block hashes from before the id change. Reached only by `src/test/fuzz/utxo_snapshot.cpp` and
+  `feature_assumeutxo.py`. Regenerate from CTAM-mined regtest chains before trusting either.
+  (Height 110 was regenerated and `validation_chainstate_tests` passes.)
+- `bitcoinkernel` / `bitcoin-chainstate` do not build on this branch: `validation.cpp` reaches
+  `gArgs` (`-ctamtestdiffbits`) and `node::CtamMiningBackend::GetPowHash`, neither of which is in
+  the kernel library. Both targets default to `OFF`, so ctest is unaffected. This is a layering
+  decision, not a test failure.
+
+---
+
+## Session log — 2026-08-03
+
+The pass that took the C++ suite from six failures and one apparent hang to **158/158 in 966s**.
+Kept as a record of how each one was found; the sections above are the durable version.
+
+### Seven patterns
+
+Numbered as in "What the `GetPowHash()` contract broke" above.
+
+1. **Between mining a block and connecting it, CTAM's trunk is ahead of BNG's tip.** Aborted ~20
+   suites through `TestChain100Setup` alone. Fixed by threading the mined digest through
+   `ProcessNewBlock`/`AcceptBlock`'s existing `known_pow_hash`, plus a new
+   `ProcessNewHashedHeaders(std::span<const HashedHeader>)` for the bare-header case.
+2. **Checks that re-derived an id are gone.** `blockmanager_readblock_hash_mismatch` →
+   `blockindex_stored_id_must_match_db_key`, aimed at `LoadBlockIndexGuts()`, where the guarantee
+   moved.
+3. **Predicates that identified genesis by hashing.** `CheckSignetBlockSolution()` now tests
+   `hashPrevBlock.IsNull()` — which a synthetic `CBlock{}` satisfies.
+4. **Legacy 80-byte-header test vectors.** Four bench files read `block413567.raw` unconverted;
+   added `BngBlockVectorFromLegacyBytes()`.
+5. **A CTAM invariant that never was one.** `branch_key != 0` does not mean a branch was retained.
+6. **A mock that stalls its own event loop cannot make a client time out.** `MockReply` gained
+   `drop`.
+7. **Regtest's bech32 HRP is `bngr`, not `bcrt`.** `ADDRESS_BCRT1_UNSPENDABLE` →
+   `ADDRESS_REGTEST_UNSPENDABLE`.
+
+### Two conclusions that had to be retracted mid-session
+
+Both were stated confidently before being checked. Worth keeping as a reminder of what that costs.
+
+- **The three `***Timeout`s were the Mac sleeping, not the tests.** `pmset -g log` shows sleeps of
+  913s / 941s / 956s beginning at the same seconds as the three timeouts, and the daemon logged
+  `elapsed_ms=574` across 955s of wall clock — a suspended process's monotonic clock does not
+  advance. All three pass in 66s / 64s / 39s with sleep inhibited. Hence the `caffeinate` note
+  under "Note on running the suite".
+- **The id *can* be anchored after mining; §1's first wording said it could not.**
+  `GetPowHashOnce()` has a rewind path for exactly that shape. It never fires because every rewind
+  target derives from `observed_trunk_index = active_tip->GetAncestor(status.bng_height)`, and
+  post-mine the trunk names a block *above* the tip that BNG has not indexed yet. That is a gap in
+  anchor resolution, not a cost and not a limit — written up under "Open questions" with a proposed
+  one-line change, deliberately not applied.
+
+Also updated `GetPowHash-contract.md`'s status block, which still claimed `GetHash()` returns SHA256d.
+
+### Left open
+
+Recorded above, not addressed here: the assumeutxo hashes for regtest heights 200 and 299, the
+`bitcoinkernel` layering violation, and the functional suite, which has not been run since the block
+id became a digest.

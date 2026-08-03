@@ -27,7 +27,7 @@ namespace {
 //! through `target` (inclusive). Reads only CBlockIndex::GetBlockHeader(),
 //! never a full block, so this works on a pruned node. Caller must hold
 //! cs_main.
-std::vector<CBlockHeader> CollectHeadersAfter(const CBlockIndex* base, const CBlockIndex* target)
+std::vector<const CBlockIndex*> CollectIndicesAfter(const CBlockIndex* base, const CBlockIndex* target)
 {
     std::vector<const CBlockIndex*> indices;
     for (const CBlockIndex* walk{target}; walk != base; walk = walk->pprev) {
@@ -36,12 +36,8 @@ std::vector<CBlockHeader> CollectHeadersAfter(const CBlockIndex* base, const CBl
         }
         indices.push_back(walk);
     }
-    std::vector<CBlockHeader> headers;
-    headers.reserve(indices.size());
-    for (auto it = indices.rbegin(); it != indices.rend(); ++it) {
-        headers.push_back((*it)->GetBlockHeader());
-    }
-    return headers;
+    std::reverse(indices.begin(), indices.end());
+    return indices;
 }
 
 //! Owning storage + CtamReplayStep run for a contiguous oldest-first header
@@ -51,24 +47,23 @@ struct ReplayRun {
     std::vector<CtamRestClient::CtamReplayStep> steps;
 };
 
-ReplayRun BuildReplayRun(const std::vector<CBlockHeader>& headers, int base_height, int epoch_length)
+ReplayRun BuildReplayRun(const std::vector<const CBlockIndex*>& indices, int epoch_length)
 {
     if (epoch_length <= 0) {
         throw std::runtime_error("CTAM replay requires a positive difficulty epoch length");
     }
     ReplayRun run;
-    run.works.reserve(headers.size());
-    run.steps.reserve(headers.size());
-    int height{base_height};
-    for (const CBlockHeader& header : headers) {
-        ++height;
+    run.works.reserve(indices.size());
+    run.steps.reserve(indices.size());
+    for (const CBlockIndex* index : indices) {
+        const CBlockHeader header{index->GetBlockHeader()};
         run.works.push_back(BuildCtamHeaderMiningWork(header));
         run.steps.push_back(CtamRestClient::CtamReplayStep{
             .work_bytes = run.works.back().work_bytes,
             .difficulty = BuildCtamDifficulty(header),
-            .bng_height = static_cast<uint64_t>(height),
-            .bng_block_hash = header.GetHash().ToString(),
-            .starts_new_epoch = height % epoch_length == 0,
+            .bng_height = static_cast<uint64_t>(index->nHeight),
+            .bng_block_hash = index->GetBlockHash().ToString(),
+            .starts_new_epoch = index->nHeight % epoch_length == 0,
         });
     }
     return run;
@@ -162,9 +157,8 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
                             ancestor->nHeight));
                     }
                 }
-                const auto headers{WITH_LOCK(::cs_main, return CollectHeadersAfter(replay_base, target))};
-                const auto run{BuildReplayRun(headers, replay_base->nHeight,
-                                              chainman.GetConsensus().DifficultyAdjustmentInterval())};
+                const auto indices{WITH_LOCK(::cs_main, return CollectIndicesAfter(replay_base, target))};
+                const auto run{BuildReplayRun(indices, chainman.GetConsensus().DifficultyAdjustmentInterval())};
                 client.ReplayAndCommitRun(run.steps);
                 if (matches_target(client.Status())) return;
             } catch (const std::exception& e) {
@@ -187,9 +181,8 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
     while (genesis->pprev != nullptr) {
         genesis = genesis->pprev;
     }
-    const auto headers{WITH_LOCK(::cs_main, return CollectHeadersAfter(genesis, target))};
-    const auto run{BuildReplayRun(headers, /*base_height=*/0,
-                                  chainman.GetConsensus().DifficultyAdjustmentInterval())};
+    const auto indices{WITH_LOCK(::cs_main, return CollectIndicesAfter(genesis, target))};
+    const auto run{BuildReplayRun(indices, chainman.GetConsensus().DifficultyAdjustmentInterval())};
     client.ReplayAndCommitRun(run.steps);
     if (!matches_target(client.Status())) {
         throw std::runtime_error("CTAM reset+replay did not converge to the target BNG chain prefix");

@@ -772,19 +772,20 @@ BOOST_AUTO_TEST_CASE(CreateNewBlock_validity)
 
         // The block template does not have proof-of-work, so solve it.
         uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-        BOOST_REQUIRE(ctam_mining.SolveHeader(*Assert(m_node.chainman), block, max_tries));
+        uint256 pow_hash;
+        BOOST_REQUIRE(ctam_mining.SolveHeader(*Assert(m_node.chainman), block, max_tries, &pow_hash));
 
         std::shared_ptr<const CBlock> shared_pblock = std::make_shared<const CBlock>(block);
         // CTAM mining is server-side: the solved block is accepted directly via
         // ProcessNewBlock (as net_processing and the submitblock RPC would do)
         // after SolveHeader commits the winning branch.
-        BOOST_REQUIRE(Assert(m_node.chainman)->ProcessNewBlock(shared_pblock, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr));
+        BOOST_REQUIRE(Assert(m_node.chainman)->ProcessNewBlock(shared_pblock, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr, &pow_hash));
         {
             LOCK(cs_main);
             // The above calls don't guarantee the tip is actually updated, so
             // we explicitly check this.
             auto maybe_new_tip{Assert(m_node.chainman)->ActiveChain().Tip()};
-            BOOST_REQUIRE_EQUAL(maybe_new_tip->GetBlockHash(), block.GetHash());
+            BOOST_REQUIRE_EQUAL(maybe_new_tip->GetBlockHash(), pow_hash);
         }
         if (current_height % 2 == 0) {
             block_template = block_template->waitNext();

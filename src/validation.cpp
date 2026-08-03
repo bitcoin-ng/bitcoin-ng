@@ -53,7 +53,6 @@
 #include <txmempool.h>
 #include <uint256.h>
 #include <undo.h>
-#include <univalue.h>
 #include <util/check.h>
 #include <util/fs.h>
 #include <util/fs_helpers.h>
@@ -125,14 +124,15 @@ WorkRequirements ExpectedWorkRequirements(const CBlockIndex* pindexPrev, const C
     return expected;
 }
 
-node::CtamVerificationResult CheckCtamProofOfWork(const CBlockHeader& block,
-                                                  const WorkRequirements& expected,
-                                                  const CBlockIndex* pindexPrev,
-                                                  const ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+node::CtamPowHashResult CheckCtamProofOfWork(const CBlockHeader& block,
+                                            const WorkRequirements& expected,
+                                            const CBlockIndex* pindexPrev,
+                                            const ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
 {
     if (pindexPrev == nullptr) {
         return {
             .status = node::CtamVerificationStatus::BRANCH_STATE_MISMATCH,
+            .pow_hash = {},
             .problem_code = {},
             .detail = "previous block index is missing",
         };
@@ -141,14 +141,18 @@ node::CtamVerificationResult CheckCtamProofOfWork(const CBlockHeader& block,
     if (backend == nullptr) {
         return {
             .status = node::CtamVerificationStatus::BACKEND_UNAVAILABLE,
+            .pow_hash = {},
             .problem_code = {},
             .detail = "node-scoped CTAM backend is not initialized",
         };
     }
-    return backend->VerifyHeader(block, expected, chainman.GetConsensus(),
-                                 pindexPrev->nHeight, pindexPrev->GetBlockHash(),
-                                 pindexPrev->nMajorWorkCtxSize, pindexPrev,
-                                 chainman.ActiveChain().Tip());
+    return backend->GetPowHash(block, expected,
+                               {.height = pindexPrev->nHeight,
+                                .hash = pindexPrev->GetBlockHash(),
+                                .context_size = pindexPrev->nMajorWorkCtxSize,
+                                .index = pindexPrev,
+                                .active_tip = chainman.ActiveChain().Tip()},
+                               chainman.GetConsensus());
 }
 
 } // namespace
@@ -2446,9 +2450,6 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     AssertLockHeld(cs_main);
     assert(pindex);
 
-    uint256 block_hash{block.GetHash()};
-    assert(*pindex->phashBlock == block_hash);
-
     const auto time_start{SteadyClock::now()};
     const CChainParams& params{m_chainman.GetParams()};
 
@@ -2484,7 +2485,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
 
     // Special case for the genesis block, skipping connection of its transactions
     // (its coinbase is unspendable)
-    if (block_hash == params.GetConsensus().hashGenesisBlock) {
+    if (pindex->GetBlockHash() == params.GetConsensus().hashGenesisBlock) {
         if (!fJustCheck)
             view.SetBestBlock(pindex->GetBlockHash());
         return true;
@@ -2631,7 +2632,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
              Ticks<MillisecondsDouble>(m_chainman.time_forks) / m_chainman.num_blocks_total);
 
     if (fScriptChecks != m_prev_script_checks_logged && GetRole() == ChainstateRole::NORMAL) {
-        LogInfo("%s signature validations at block #%d (%s).", fScriptChecks ? "Enabling" : "Disabling", pindex->nHeight, block_hash.ToString());
+        LogInfo("%s signature validations at block #%d (%s).", fScriptChecks ? "Enabling" : "Disabling", pindex->nHeight, pindex->GetBlockHash().ToString());
         m_prev_script_checks_logged = fScriptChecks;
     }
 
@@ -3542,7 +3543,9 @@ bool Chainstate::ActivateBestChain(BlockValidationState& state, std::shared_ptr<
                 // in case snapshot validation is completed during ActivateBestChainStep, the
                 // result of GetRole() changes from BACKGROUND to NORMAL.
                const ChainstateRole chainstate_role{this->GetRole()};
-                if (!ActivateBestChainStep(state, pindexMostWork, pblock && pblock->GetHash() == pindexMostWork->GetBlockHash() ? pblock : nullBlockPtr, fInvalidFound, connectTrace)) {
+                if (!ActivateBestChainStep(state, pindexMostWork,
+                                           pblock && m_blockman.LookupBlockIndexByHeader(*pblock) == pindexMostWork ? pblock : nullBlockPtr,
+                                           fInvalidFound, connectTrace)) {
                     // A system error occurred
                     return false;
                 }
@@ -4263,7 +4266,7 @@ arith_uint256 CalculateClaimedHeadersWork(std::span<const CBlockHeader> headers)
  *  v0.12 and v0.15 (when no additional protection was in place) whereby an attacker could unboundedly
  *  grow our in-memory block index. See https://bitcoincore.org/en/2024/07/03/disclose-header-spam.
  */
-static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, BlockManager& blockman, const ChainstateManager& chainman, const CBlockIndex* pindexPrev, bool fCheckPOW = true) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidationState& state, BlockManager& blockman, const ChainstateManager& chainman, const CBlockIndex* pindexPrev, bool fCheckPOW = true, uint256* pow_hash = nullptr) EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
 {
     AssertLockHeld(::cs_main);
     assert(pindexPrev != nullptr);
@@ -4296,28 +4299,6 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "bad-height", "incorrect block height in header");
     }
 
-    if (fCheckPOW) {
-        const node::CtamVerificationResult ctam_result{CheckCtamProofOfWork(block, expected, pindexPrev, chainman)};
-        switch (ctam_result.status) {
-        case node::CtamVerificationStatus::VALID:
-            break;
-        case node::CtamVerificationStatus::INVALID_HEADER:
-            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", ctam_result.detail);
-        case node::CtamVerificationStatus::BRANCH_STATE_MISMATCH:
-            LogWarning("CTAM proof-of-work validation state mismatch (code=%s): %s\n",
-                       ctam_result.problem_code, ctam_result.detail);
-            return state.Error("ctam-state-mismatch: " + ctam_result.detail);
-        case node::CtamVerificationStatus::TRUNK_MOVED:
-            LogWarning("CTAM proof-of-work validation trunk moved after retry (code=%s): %s\n",
-                       ctam_result.problem_code, ctam_result.detail);
-            return state.Error("ctam-trunk-moved: " + ctam_result.detail);
-        case node::CtamVerificationStatus::BACKEND_UNAVAILABLE:
-            LogWarning("CTAM proof-of-work validation backend unavailable (code=%s): %s\n",
-                       ctam_result.problem_code, ctam_result.detail);
-            return state.Error("ctam-unavailable: " + ctam_result.detail);
-        }
-    }
-
     // Check timestamp against prev
     if (block.GetBlockTime() <= pindexPrev->GetMedianTimePast())
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "time-too-old", "block's timestamp is too early");
@@ -4345,6 +4326,30 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
         (block.nVersion < 4 && DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_CLTV))) {
             return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, strprintf("bad-version(0x%08x)", block.nVersion),
                                  strprintf("rejected nVersion=0x%08x block", block.nVersion));
+    }
+
+    // Spend CTAM work only after every byte-only/contextual check has passed.
+    if (fCheckPOW) {
+        const node::CtamPowHashResult ctam_result{CheckCtamProofOfWork(block, expected, pindexPrev, chainman)};
+        switch (ctam_result.status) {
+        case node::CtamVerificationStatus::VALID:
+            if (pow_hash) *pow_hash = ctam_result.pow_hash;
+            break;
+        case node::CtamVerificationStatus::INVALID_HEADER:
+            return state.Invalid(BlockValidationResult::BLOCK_INVALID_HEADER, "high-hash", ctam_result.detail);
+        case node::CtamVerificationStatus::BRANCH_STATE_MISMATCH:
+            LogWarning("CTAM proof-of-work validation state mismatch (code=%s): %s\n",
+                       ctam_result.problem_code, ctam_result.detail);
+            return state.Error("ctam-state-mismatch: " + ctam_result.detail);
+        case node::CtamVerificationStatus::TRUNK_MOVED:
+            LogWarning("CTAM proof-of-work validation trunk moved after retry (code=%s): %s\n",
+                       ctam_result.problem_code, ctam_result.detail);
+            return state.Error("ctam-trunk-moved: " + ctam_result.detail);
+        case node::CtamVerificationStatus::BACKEND_UNAVAILABLE:
+            LogWarning("CTAM proof-of-work validation backend unavailable (code=%s): %s\n",
+                       ctam_result.problem_code, ctam_result.detail);
+            return state.Error("ctam-unavailable: " + ctam_result.detail);
+        }
     }
 
     return true;
@@ -4423,58 +4428,96 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
     return true;
 }
 
-bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValidationState& state, CBlockIndex** ppindex, bool min_pow_checked)
+bool ChainstateManager::AcceptBlockHeader(const HashedHeader& hashed, BlockValidationState& state, CBlockIndex** ppindex, bool min_pow_checked)
 {
     AssertLockHeld(cs_main);
+    const uint256& hash{hashed.pow_hash};
 
-    // Check for duplicate
-    uint256 hash = block.GetHash();
+    // The caller supplied the anchored digest. No byte-only hashing is valid
+    // here, and no CTAM work is repeated here.
     BlockMap::iterator miSelf{m_blockman.m_block_index.find(hash)};
-    if (hash != GetConsensus().hashGenesisBlock) {
-        if (miSelf != m_blockman.m_block_index.end()) {
-            // Block header is already known.
-            CBlockIndex* pindex = &(miSelf->second);
-            if (ppindex)
-                *ppindex = pindex;
-            if (pindex->nStatus & BLOCK_FAILED_MASK) {
-                LogDebug(BCLog::VALIDATION, "%s: block %s is marked invalid\n", __func__, hash.ToString());
-                return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate-invalid");
-            }
-            return true;
+    if (miSelf != m_blockman.m_block_index.end()) {
+        CBlockIndex* pindex = &(miSelf->second);
+        if (ppindex) *ppindex = pindex;
+        if (pindex->nStatus & BLOCK_FAILED_MASK) {
+            LogDebug(BCLog::VALIDATION, "%s: block %s is marked invalid\n", __func__, hash.ToString());
+            return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate-invalid");
         }
-
-        if (!CheckBlockHeader(block, state, GetConsensus())) {
-            LogDebug(BCLog::VALIDATION, "%s: Consensus::CheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
-            return false;
-        }
-
-        // Get prev block index
-        CBlockIndex* pindexPrev = nullptr;
-        BlockMap::iterator mi{m_blockman.m_block_index.find(block.hashPrevBlock)};
-        if (mi == m_blockman.m_block_index.end()) {
-            LogDebug(BCLog::VALIDATION, "header %s has prev block not found: %s\n", hash.ToString(), block.hashPrevBlock.ToString());
-            return state.Invalid(BlockValidationResult::BLOCK_MISSING_PREV, "prev-blk-not-found");
-        }
-        pindexPrev = &((*mi).second);
-        if (pindexPrev->nStatus & BLOCK_FAILED_MASK) {
-            LogDebug(BCLog::VALIDATION, "header %s has prev block invalid: %s\n", hash.ToString(), block.hashPrevBlock.ToString());
-            return state.Invalid(BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
-        }
-        if (!ContextualCheckBlockHeader(block, state, m_blockman, *this, pindexPrev)) {
-            LogDebug(BCLog::VALIDATION, "%s: Consensus::ContextualCheckBlockHeader: %s, %s\n", __func__, hash.ToString(), state.ToString());
-            return false;
-        }
+        return true;
     }
     if (!min_pow_checked) {
         LogDebug(BCLog::VALIDATION, "%s: not adding new block header %s, missing anti-dos proof-of-work validation\n", __func__, hash.ToString());
         return state.Invalid(BlockValidationResult::BLOCK_HEADER_LOW_WORK, "too-little-chainwork");
     }
-    CBlockIndex* pindex{m_blockman.AddToBlockIndex(block, m_best_header)};
+    CBlockIndex* pindex{m_blockman.AddToBlockIndex(hashed, m_best_header)};
 
     if (ppindex)
         *ppindex = pindex;
 
     return true;
+}
+
+void ChainstateManager::CacheRejectedHeaderPreimage(const uint256& preimage)
+{
+    AssertLockHeld(cs_main);
+    if (!m_rejected_header_preimages.insert(preimage).second) return;
+    m_rejected_header_preimage_order.push_back(preimage);
+    if (m_rejected_header_preimage_order.size() <= MAX_REJECTED_HEADER_PREIMAGES) return;
+    m_rejected_header_preimages.erase(m_rejected_header_preimage_order.front());
+    m_rejected_header_preimage_order.pop_front();
+}
+
+bool ChainstateManager::ProcessBlockHeader(const CBlockHeader& block, BlockValidationState& state, CBlockIndex** ppindex, bool min_pow_checked, const uint256* known_pow_hash)
+{
+    AssertLockHeld(cs_main);
+
+    const uint256 preimage{GetHeaderPreimageId(block)};
+    if (m_rejected_header_preimages.contains(preimage)) {
+        return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate-invalid");
+    }
+
+    // Duplicate discovery is deliberately keyed by the local preimage id, so
+    // receiving an indexed header never spends another CTAM round trip.
+    if (CBlockIndex* known{m_blockman.LookupBlockIndexByHeader(block)}) {
+        if (ppindex) *ppindex = known;
+        if (known->nStatus & BLOCK_FAILED_MASK) {
+            return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate-invalid");
+        }
+        return true;
+    }
+
+    if (block.hashPrevBlock.IsNull()) {
+        if (preimage != GetHeaderPreimageId(GetParams().GenesisBlock())) {
+            return state.Invalid(BlockValidationResult::BLOCK_MISSING_PREV, "prev-blk-not-found");
+        }
+        return AcceptBlockHeader({block, GetConsensus().hashGenesisBlock}, state, ppindex, min_pow_checked);
+    }
+
+    if (!CheckBlockHeader(block, state, GetConsensus())) {
+        if (state.IsInvalid()) CacheRejectedHeaderPreimage(preimage);
+        return false;
+    }
+
+    CBlockIndex* pindexPrev{m_blockman.LookupBlockIndex(block.hashPrevBlock)};
+    if (pindexPrev == nullptr) {
+        LogDebug(BCLog::VALIDATION, "header preimage %s has prev block not found: %s\n",
+                 GetHeaderPreimageId(block).ToString(), block.hashPrevBlock.ToString());
+        return state.Invalid(BlockValidationResult::BLOCK_MISSING_PREV, "prev-blk-not-found");
+    }
+    if (pindexPrev->nStatus & BLOCK_FAILED_MASK) {
+        CacheRejectedHeaderPreimage(preimage);
+        return state.Invalid(BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
+    }
+
+    uint256 pow_hash;
+    if (!ContextualCheckBlockHeader(block, state, m_blockman, *this, pindexPrev,
+                                    /*fCheckPOW=*/known_pow_hash == nullptr,
+                                    known_pow_hash == nullptr ? &pow_hash : nullptr)) {
+        if (state.IsInvalid()) CacheRejectedHeaderPreimage(preimage);
+        return false;
+    }
+    if (known_pow_hash) pow_hash = *known_pow_hash;
+    return AcceptBlockHeader({block, pow_hash}, state, ppindex, min_pow_checked);
 }
 
 // Exposed wrapper for AcceptBlockHeader
@@ -4485,7 +4528,7 @@ bool ChainstateManager::ProcessNewBlockHeaders(std::span<const CBlockHeader> hea
         LOCK(cs_main);
         for (const CBlockHeader& header : headers) {
             CBlockIndex *pindex = nullptr; // Use a temp pindex instead of ppindex to avoid a const_cast
-            bool accepted{AcceptBlockHeader(header, state, &pindex, min_pow_checked)};
+            bool accepted{ProcessBlockHeader(header, state, &pindex, min_pow_checked)};
             CheckBlockIndex();
 
             if (!accepted) {
@@ -4496,45 +4539,46 @@ bool ChainstateManager::ProcessNewBlockHeaders(std::span<const CBlockHeader> hea
             }
         }
     }
-    if (NotifyHeaderTip()) {
-        if (IsInitialBlockDownload() && ppindex && *ppindex) {
-            const CBlockIndex& last_accepted{**ppindex};
-            int64_t blocks_left{(NodeClock::now() - last_accepted.Time()) / GetConsensus().PowTargetSpacing()};
-            blocks_left = std::max<int64_t>(0, blocks_left);
-            const double progress{100.0 * last_accepted.nHeight / (last_accepted.nHeight + blocks_left)};
-            LogInfo("Synchronizing blockheaders, height: %d (~%.2f%%)\n", last_accepted.nHeight, progress);
-        }
-    }
+    NotifyAcceptedHeaderTip(ppindex);
     return true;
 }
 
-void ChainstateManager::ReportHeadersPresync(const arith_uint256& work, int64_t height, int64_t timestamp)
+bool ChainstateManager::ProcessNewHashedHeaders(std::span<const HashedHeader> headers, bool min_pow_checked, BlockValidationState& state, const CBlockIndex** ppindex)
 {
-    AssertLockNotHeld(GetMutex());
+    AssertLockNotHeld(cs_main);
     {
-        LOCK(GetMutex());
-        // Don't report headers presync progress if we already have a post-minchainwork header chain.
-        // This means we lose reporting for potentially legitimate, but unlikely, deep reorgs, but
-        // prevent attackers that spam low-work headers from filling our logs.
-        if (m_best_header->nChainWork >= UintToArith256(GetConsensus().nMinimumChainWork)) return;
-        // Rate limit headers presync updates to 4 per second, as these are not subject to DoS
-        // protection.
-        auto now = MockableSteadyClock::now();
-        if (now < m_last_presync_update + std::chrono::milliseconds{250}) return;
-        m_last_presync_update = now;
+        LOCK(cs_main);
+        for (const HashedHeader& hashed : headers) {
+            CBlockIndex* pindex = nullptr; // Use a temp pindex instead of ppindex to avoid a const_cast
+            bool accepted{ProcessBlockHeader(hashed.header, state, &pindex, min_pow_checked, &hashed.pow_hash)};
+            CheckBlockIndex();
+
+            if (!accepted) {
+                return false;
+            }
+            if (ppindex) {
+                *ppindex = pindex;
+            }
+        }
     }
-    bool initial_download = IsInitialBlockDownload();
-    GetNotifications().headerTip(GetSynchronizationState(initial_download, m_blockman.m_blockfiles_indexed), height, timestamp, /*presync=*/true);
-    if (initial_download) {
-        int64_t blocks_left{(NodeClock::now() - NodeSeconds{std::chrono::seconds{timestamp}}) / GetConsensus().PowTargetSpacing()};
+    NotifyAcceptedHeaderTip(ppindex);
+    return true;
+}
+
+void ChainstateManager::NotifyAcceptedHeaderTip(const CBlockIndex* const* ppindex)
+{
+    if (!NotifyHeaderTip()) return;
+    if (IsInitialBlockDownload() && ppindex && *ppindex) {
+        const CBlockIndex& last_accepted{**ppindex};
+        int64_t blocks_left{(NodeClock::now() - last_accepted.Time()) / GetConsensus().PowTargetSpacing()};
         blocks_left = std::max<int64_t>(0, blocks_left);
-        const double progress{100.0 * height / (height + blocks_left)};
-        LogInfo("Pre-synchronizing blockheaders, height: %d (~%.2f%%)\n", height, progress);
+        const double progress{100.0 * last_accepted.nHeight / (last_accepted.nHeight + blocks_left)};
+        LogInfo("Synchronizing blockheaders, height: %d (~%.2f%%)\n", last_accepted.nHeight, progress);
     }
 }
 
 /** Store block on disk. If dbp is non-nullptr, the file is known to already reside on disk */
-bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, BlockValidationState& state, CBlockIndex** ppindex, bool fRequested, const FlatFilePos* dbp, bool* fNewBlock, bool min_pow_checked)
+bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock, BlockValidationState& state, CBlockIndex** ppindex, bool fRequested, const FlatFilePos* dbp, bool* fNewBlock, bool min_pow_checked, const uint256* known_pow_hash)
 {
     const CBlock& block = *pblock;
 
@@ -4544,7 +4588,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     CBlockIndex *pindexDummy = nullptr;
     CBlockIndex *&pindex = ppindex ? *ppindex : pindexDummy;
 
-    bool accepted_header{AcceptBlockHeader(block, state, &pindex, min_pow_checked)};
+    bool accepted_header{ProcessBlockHeader(block, state, &pindex, min_pow_checked, known_pow_hash)};
     CheckBlockIndex();
 
     if (!accepted_header)
@@ -4634,7 +4678,7 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
     return true;
 }
 
-bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& block, bool force_processing, bool min_pow_checked, bool* new_block)
+bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& block, bool force_processing, bool min_pow_checked, bool* new_block, const uint256* known_pow_hash)
 {
     AssertLockNotHeld(cs_main);
 
@@ -4655,7 +4699,7 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
         bool ret = CheckBlock(*block, state, GetConsensus());
         if (ret) {
             // Store to disk
-            ret = AcceptBlock(block, state, &pindex, force_processing, nullptr, new_block, min_pow_checked);
+            ret = AcceptBlock(block, state, &pindex, force_processing, nullptr, new_block, min_pow_checked, known_pow_hash);
         }
         if (!ret) {
             if (m_options.signals) {
@@ -4741,7 +4785,8 @@ BlockValidationState TestBlockValidity(
      * - do run ContextualCheckBlock()
      */
 
-    if (!ContextualCheckBlockHeader(block, state, chainstate.m_blockman, chainstate.m_chainman, tip, check_pow)) {
+    uint256 block_hash{GetHeaderPreimageId(block)};
+    if (!ContextualCheckBlockHeader(block, state, chainstate.m_blockman, chainstate.m_chainman, tip, check_pow, check_pow ? &block_hash : nullptr)) {
         if (state.IsValid()) NONFATAL_UNREACHABLE();
         return state;
     }
@@ -4754,7 +4799,6 @@ BlockValidationState TestBlockValidity(
     // We don't want ConnectBlock to update the actual chainstate, so create
     // a cache on top of it, along with a dummy block index.
     CBlockIndex index_dummy{block};
-    uint256 block_hash(block.GetHash());
     index_dummy.pprev = tip;
     index_dummy.nHeight = tip->nHeight + 1;
     index_dummy.phashBlock = &block_hash;
@@ -4885,12 +4929,21 @@ RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, i
                               pindex->GetBlockHash().ToString(), pindex->nHeight)};
         }
 
-        const node::CtamVerificationResult result{
-            backend->VerifyHeader(header, expected, consensusParams,
-                                  pindexPrev->nHeight, pindexPrev->GetBlockHash(),
-                                  pindexPrev->nMajorWorkCtxSize, pindexPrev, tip)};
+        const node::CtamPowHashResult result{
+            backend->GetPowHash(header, expected,
+                                {.height = pindexPrev->nHeight,
+                                 .hash = pindexPrev->GetBlockHash(),
+                                 .context_size = pindexPrev->nMajorWorkCtxSize,
+                                 .index = pindexPrev,
+                                 .active_tip = tip},
+                                consensusParams)};
         switch (result.status) {
         case node::CtamVerificationStatus::VALID:
+            if (result.pow_hash != pindex->GetBlockHash()) {
+                return {RecentProofRecheckStatus::INVALID, checked,
+                        strprintf("stored block id %s at height %d disagrees with CTA-SHA256 digest %s",
+                                  pindex->GetBlockHash().ToString(), pindex->nHeight, result.pow_hash.ToString())};
+            }
             ++checked;
             break;
         case node::CtamVerificationStatus::INVALID_HEADER:
@@ -5411,7 +5464,7 @@ bool Chainstate::LoadGenesisBlock()
     // m_blockman.m_block_index. Note that we can't use m_chain here, since it is
     // set based on the coins db, not the block index db, which is the only
     // thing loaded at this point.
-    if (m_blockman.m_block_index.count(params.GenesisBlock().GetHash()))
+    if (m_blockman.m_block_index.count(params.GetConsensus().hashGenesisBlock))
         return true;
 
     try {
@@ -5421,7 +5474,7 @@ bool Chainstate::LoadGenesisBlock()
             LogError("%s: writing genesis block to disk failed\n", __func__);
             return false;
         }
-        CBlockIndex* pindex = m_blockman.AddToBlockIndex(block, m_chainman.m_best_header);
+        CBlockIndex* pindex = m_blockman.AddToBlockIndex({block.GetBlockHeader(), params.GetConsensus().hashGenesisBlock}, m_chainman.m_best_header);
         m_chainman.ReceivedBlockTransactions(block, pindex, blockPos);
     } catch (const std::runtime_error& e) {
         LogError("%s: failed to write genesis block: %s\n", __func__, e.what());
@@ -5443,6 +5496,10 @@ void ChainstateManager::LoadExternalBlockFile(
     const CChainParams& params{GetParams()};
 
     int nLoaded = 0;
+    // -loadblock has no stable FlatFilePos for an out-of-order block. Keep the
+    // complete block transiently instead; it still must wait for its parent so
+    // its CTA id can be computed against the right state.
+    std::multimap<uint256, std::shared_ptr<CBlock>> memory_unknown_parents;
     try {
         BufferedFile blkdat{file_in, 2 * MAX_BLOCK_SERIALIZED_SIZE, MAX_BLOCK_SERIALIZED_SIZE + 8};
         // nRewind indicates where to resume scanning in case something goes wrong,
@@ -5481,7 +5538,7 @@ void ChainstateManager::LoadExternalBlockFile(
                 blkdat.SetLimit(nBlockPos + nSize);
                 CBlockHeader header;
                 blkdat >> header;
-                const uint256 hash{header.GetHash()};
+                std::optional<uint256> hash;
                 // Skip the rest of this block (this may read from disk into memory); position to the marker before the
                 // next block, but it's still possible to rewind to the start of the current block (without a disk read).
                 nRewind = nBlockPos + nSize;
@@ -5492,17 +5549,22 @@ void ChainstateManager::LoadExternalBlockFile(
                 {
                     LOCK(cs_main);
                     // detect out of order blocks, and store them for later
-                    if (hash != params.GetConsensus().hashGenesisBlock && !m_blockman.LookupBlockIndex(header.hashPrevBlock)) {
-                        LogDebug(BCLog::REINDEX, "%s: Out of order block %s, parent %s not known\n", __func__, hash.ToString(),
+                    if (!header.hashPrevBlock.IsNull() && !m_blockman.LookupBlockIndex(header.hashPrevBlock)) {
+                        LogDebug(BCLog::REINDEX, "%s: Out of order block preimage %s, parent %s not known\n", __func__, GetHeaderPreimageId(header).ToString(),
                                  header.hashPrevBlock.ToString());
                         if (dbp && blocks_with_unknown_parent) {
                             blocks_with_unknown_parent->emplace(header.hashPrevBlock, *dbp);
+                        } else {
+                            blkdat.SetPos(nBlockPos);
+                            auto pending = std::make_shared<CBlock>();
+                            blkdat >> TX_WITH_WITNESS(*pending);
+                            memory_unknown_parents.emplace(header.hashPrevBlock, std::move(pending));
                         }
                         continue;
                     }
 
                     // process in case the block isn't known yet
-                    const CBlockIndex* pindex = m_blockman.LookupBlockIndex(hash);
+                    const CBlockIndex* pindex = m_blockman.LookupBlockIndexByHeader(header);
                     if (!pindex || (pindex->nStatus & BLOCK_HAVE_DATA) == 0) {
                         // This block can be processed immediately; rewind to its start, read and deserialize it.
                         blkdat.SetPos(nBlockPos);
@@ -5511,16 +5573,23 @@ void ChainstateManager::LoadExternalBlockFile(
                         nRewind = blkdat.GetPos();
 
                         BlockValidationState state;
-                        if (AcceptBlock(pblock, state, nullptr, true, dbp, nullptr, true)) {
+                        CBlockIndex* accepted_index{nullptr};
+                        if (AcceptBlock(pblock, state, &accepted_index, true, dbp, nullptr, true)) {
                             nLoaded++;
+                            if (accepted_index) hash = accepted_index->GetBlockHash();
                         }
                         if (state.IsError()) {
                             break;
                         }
-                    } else if (hash != params.GetConsensus().hashGenesisBlock && pindex->nHeight % 1000 == 0) {
-                        LogDebug(BCLog::REINDEX, "Block Import: already had block %s at height %d\n", hash.ToString(), pindex->nHeight);
+                    } else {
+                        hash = pindex->GetBlockHash();
+                        if (*hash != params.GetConsensus().hashGenesisBlock && pindex->nHeight % 1000 == 0) {
+                            LogDebug(BCLog::REINDEX, "Block Import: already had block %s at height %d\n", hash->ToString(), pindex->nHeight);
+                        }
                     }
                 }
+
+                if (!hash) continue;
 
                 // Activate the genesis block so normal node progress can continue
                 // During first -reindex, this will only connect Genesis since
@@ -5529,7 +5598,7 @@ void ChainstateManager::LoadExternalBlockFile(
                 // But do this only if genesis isn't activated yet, to avoid connecting many blocks
                 // without assumevalid in the case of a continuation of a reindex that
                 // was interrupted by the user.
-                if (hash == params.GetConsensus().hashGenesisBlock && WITH_LOCK(::cs_main, return ActiveHeight()) == -1) {
+                if (*hash == params.GetConsensus().hashGenesisBlock && WITH_LOCK(::cs_main, return ActiveHeight()) == -1) {
                     BlockValidationState state;
                     if (!ActiveChainstate().ActivateBestChain(state, nullptr)) {
                         break;
@@ -5560,30 +5629,50 @@ void ChainstateManager::LoadExternalBlockFile(
 
                 NotifyHeaderTip();
 
-                if (!blocks_with_unknown_parent) continue;
+                if (!blocks_with_unknown_parent && memory_unknown_parents.empty()) continue;
 
                 // Recursively process earlier encountered successors of this block
                 std::deque<uint256> queue;
-                queue.push_back(hash);
+                queue.push_back(*hash);
                 while (!queue.empty()) {
                     uint256 head = queue.front();
                     queue.pop_front();
-                    auto range = blocks_with_unknown_parent->equal_range(head);
-                    while (range.first != range.second) {
-                        std::multimap<uint256, FlatFilePos>::iterator it = range.first;
-                        std::shared_ptr<CBlock> pblockrecursive = std::make_shared<CBlock>();
-                        if (m_blockman.ReadBlock(*pblockrecursive, it->second, {})) {
-                            const auto& block_hash{pblockrecursive->GetHash()};
-                            LogDebug(BCLog::REINDEX, "%s: Processing out of order child %s of %s", __func__, block_hash.ToString(), head.ToString());
+                    if (blocks_with_unknown_parent) {
+                        auto range = blocks_with_unknown_parent->equal_range(head);
+                        while (range.first != range.second) {
+                            std::multimap<uint256, FlatFilePos>::iterator it = range.first;
+                            std::shared_ptr<CBlock> pblockrecursive = std::make_shared<CBlock>();
+                            if (m_blockman.ReadBlock(*pblockrecursive, it->second, {})) {
+                                LogDebug(BCLog::REINDEX, "%s: Processing out of order child preimage %s of %s", __func__, GetHeaderPreimageId(*pblockrecursive).ToString(), head.ToString());
+                                LOCK(cs_main);
+                                BlockValidationState dummy;
+                                CBlockIndex* accepted_index{nullptr};
+                                if (AcceptBlock(pblockrecursive, dummy, &accepted_index, true, &it->second, nullptr, true)) {
+                                    nLoaded++;
+                                    if (accepted_index) queue.push_back(accepted_index->GetBlockHash());
+                                }
+                            }
+                            range.first++;
+                            blocks_with_unknown_parent->erase(it);
+                            NotifyHeaderTip();
+                        }
+                    }
+
+                    auto memory_range = memory_unknown_parents.equal_range(head);
+                    while (memory_range.first != memory_range.second) {
+                        auto it = memory_range.first++;
+                        std::shared_ptr<CBlock> pending{std::move(it->second)};
+                        memory_unknown_parents.erase(it);
+                        LogDebug(BCLog::REINDEX, "%s: Processing buffered out of order child preimage %s of %s", __func__, GetHeaderPreimageId(*pending).ToString(), head.ToString());
+                        {
                             LOCK(cs_main);
                             BlockValidationState dummy;
-                            if (AcceptBlock(pblockrecursive, dummy, nullptr, true, &it->second, nullptr, true)) {
+                            CBlockIndex* accepted_index{nullptr};
+                            if (AcceptBlock(pending, dummy, &accepted_index, true, nullptr, nullptr, true)) {
                                 nLoaded++;
-                                queue.push_back(block_hash);
+                                if (accepted_index) queue.push_back(accepted_index->GetBlockHash());
                             }
                         }
-                        range.first++;
-                        blocks_with_unknown_parent->erase(it);
                         NotifyHeaderTip();
                     }
                 }
@@ -5868,7 +5957,6 @@ void ChainstateManager::CheckBlockIndex() const
                 }
             }
         }
-        // assert(pindex->GetBlockHash() == pindex->GetBlockHeader().GetHash()); // Perhaps too slow
         // End: actual consistency checks.
 
 

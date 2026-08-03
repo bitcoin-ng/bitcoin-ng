@@ -21,6 +21,7 @@
 
 class ArgsManager;
 class CBlock;
+class CBlockHeader;
 class CBlockUndo;
 class CFeeRate;
 class CRPCCommand;
@@ -173,6 +174,12 @@ public:
     //! optionally return ancestor information.
     virtual bool findAncestorByHash(const uint256& block_hash,
         const uint256& ancestor_hash,
+        const FoundBlock& ancestor_out={}) = 0;
+
+    //! Find an indexed ancestor by exact header bytes. hashPrevBlock anchors
+    //! the lookup, so this never hashes a bare header to invent a block id.
+    virtual bool findAncestorByHeader(const uint256& block_hash,
+        const CBlockHeader& ancestor_header,
         const FoundBlock& ancestor_out={}) = 0;
 
     //! Find most recent common ancestor between two blocks and optionally

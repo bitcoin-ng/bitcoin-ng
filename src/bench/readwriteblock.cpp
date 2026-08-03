@@ -1,4 +1,5 @@
 // Copyright (c) 2023 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -21,7 +22,10 @@
 
 static CBlock CreateTestBlock()
 {
-    DataStream stream{benchmark::data::block413567};
+    // block413567.raw carries Core's 80-byte header, which BNG cannot parse;
+    // splice the BNG-only header fields in so the block deserializes -- and so
+    // ReadBlock()'s header-shape check accepts what WriteBlock() stored.
+    DataStream stream{BngBlockVectorFromLegacyBytes(benchmark::data::block413567)};
     CBlock block;
     stream >> TX_WITH_WITNESS(block);
     return block;
@@ -43,7 +47,7 @@ static void ReadBlockBench(benchmark::Bench& bench)
     const auto testing_setup{MakeNoLogFileContext<const TestingSetup>(ChainType::MAIN)};
     auto& blockman{testing_setup->m_node.chainman->m_blockman};
     const auto& test_block{CreateTestBlock()};
-    const auto& expected_hash{test_block.GetHash()};
+    const auto expected_hash{GetHeaderPreimageId(test_block)};
     const auto& pos{blockman.WriteBlock(test_block, 413'567)};
     bench.run([&] {
         CBlock block;

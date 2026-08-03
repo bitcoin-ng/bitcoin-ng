@@ -7,17 +7,19 @@
 
 #include <flatfile.h>
 #include <serialize.h>
+#include <uint256.h>
 
 struct CDiskTxPos : public FlatFilePos
 {
     unsigned int nTxOffset{0}; // after header
+    uint256 block_hash;
 
     SERIALIZE_METHODS(CDiskTxPos, obj)
     {
-        READWRITE(AsBase<FlatFilePos>(obj), VARINT(obj.nTxOffset));
+        READWRITE(AsBase<FlatFilePos>(obj), VARINT(obj.nTxOffset), obj.block_hash);
     }
 
-    CDiskTxPos(const FlatFilePos &blockIn, unsigned int nTxOffsetIn) : FlatFilePos(blockIn.nFile, blockIn.nPos), nTxOffset(nTxOffsetIn) {
+    CDiskTxPos(const FlatFilePos &blockIn, unsigned int nTxOffsetIn, const uint256& block_hash_in) : FlatFilePos(blockIn.nFile, blockIn.nPos), nTxOffset(nTxOffsetIn), block_hash(block_hash_in) {
     }
 
     CDiskTxPos() = default;

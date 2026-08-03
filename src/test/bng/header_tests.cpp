@@ -87,7 +87,7 @@ BOOST_AUTO_TEST_CASE(round_trip)
     BOOST_CHECK_EQUAL(decoded.nMinorWorkRounds, header.nMinorWorkRounds);
     BOOST_CHECK_EQUAL(decoded.nHeight, header.nHeight);
     BOOST_CHECK_EQUAL(decoded.nNonce, header.nNonce);
-    BOOST_CHECK(decoded.GetHash() == header.GetHash());
+    BOOST_CHECK(GetHeaderPreimageId(decoded) == GetHeaderPreimageId(header));
 
     // The full uint32_t range round-trips: a peer can claim any height, and the
     // wire format has no encoding, epoch or wrap handling to get wrong.
@@ -112,21 +112,21 @@ BOOST_AUTO_TEST_CASE(hash_uses_extended_fields)
 
     CBlockHeader changed_history = base;
     changed_history.hashHistoryMMRRoot = uint256{4};
-    BOOST_CHECK(base.GetHash() != changed_history.GetHash());
+    BOOST_CHECK(GetHeaderPreimageId(base) != GetHeaderPreimageId(changed_history));
 
     CBlockHeader changed_major = base;
     changed_major.nMajorWorkCtxSize += 1;
-    BOOST_CHECK(base.GetHash() != changed_major.GetHash());
+    BOOST_CHECK(GetHeaderPreimageId(base) != GetHeaderPreimageId(changed_major));
 
     CBlockHeader changed_minor = base;
     changed_minor.nMinorWorkRounds += 1;
-    BOOST_CHECK(base.GetHash() != changed_minor.GetHash());
+    BOOST_CHECK(GetHeaderPreimageId(base) != GetHeaderPreimageId(changed_minor));
 
     // nHeight is inside the hashed payload, so a valid block cannot be
     // relabelled to a different height without redoing the work.
     CBlockHeader changed_height = base;
     changed_height.nHeight += 1;
-    BOOST_CHECK(base.GetHash() != changed_height.GetHash());
+    BOOST_CHECK(GetHeaderPreimageId(base) != GetHeaderPreimageId(changed_height));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

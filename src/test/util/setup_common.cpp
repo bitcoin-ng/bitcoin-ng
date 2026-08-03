@@ -34,6 +34,7 @@
 #include <noui.h>
 #include <policy/fees.h>
 #include <pow.h>
+#include <primitives/block.h>
 #include <random.h>
 #include <rpc/blockchain.h>
 #include <rpc/register.h>
@@ -408,9 +409,14 @@ TestChain100Setup::TestChain100Setup(
         // (not SHA256d), so a different winning nonce satisfies the target. The
         // value is stable across runs and machines because CTAM mining scans
         // nonces deterministically from 0 (see harden-ctam-mining.md).
+        //
+        // It changed again when the block id stopped being a SHA256d over the
+        // header bytes and became the CTA-SHA256 digest itself: this is now the
+        // digest the CTAM daemon computed for the height-100 header against its
+        // parent's state. Chains identified by SHA256d are not comparable.
         assert(
             m_node.chainman->ActiveChain().Tip()->GetBlockHash().ToString() ==
-            "86a7d55b91d170a28a6636c80db3f551a74d9a8df6ea69f499f590aa68b738ca");
+            "2faeffbf4319a888e206d70f9bf8b20fe9f0d3312c62f260be50900e08aab6b7");
     }
 }
 
@@ -428,7 +434,8 @@ void TestChain100Setup::mineBlocks(int num_blocks)
 CBlock TestChain100Setup::CreateBlock(
     const std::vector<CMutableTransaction>& txns,
     const CScript& scriptPubKey,
-    Chainstate& chainstate)
+    Chainstate& chainstate,
+    uint256* pow_hash)
 {
     BlockAssembler::Options options;
     options.coinbase_output_script = scriptPubKey;
@@ -448,7 +455,7 @@ CBlock TestChain100Setup::CreateBlock(
     const CBlockIndex* tip{WITH_LOCK(::cs_main, return Assert(m_node.chainman)->ActiveChain().Tip())};
     SyncCtamToActiveChain(tip);
     uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
-    if (!Assert(m_node.ctam_mining)->SolveHeader(*Assert(m_node.chainman), block, max_tries)) {
+    if (!Assert(m_node.ctam_mining)->SolveHeader(*Assert(m_node.chainman), block, max_tries, pow_hash)) {
         throw std::runtime_error("CTAM failed to solve test block");
     }
 
@@ -477,9 +484,13 @@ CBlock TestChain100Setup::CreateAndProcessBlock(
         chainstate = &Assert(m_node.chainman)->ActiveChainstate();
     }
 
-    CBlock block = this->CreateBlock(txns, scriptPubKey, *chainstate);
+    // Mining just moved CTAM's trunk onto this block, so its parent's state is
+    // gone; hand validation the digest the miner already proved instead of
+    // asking it to recompute one it can no longer anchor.
+    uint256 pow_hash;
+    CBlock block = this->CreateBlock(txns, scriptPubKey, *chainstate, &pow_hash);
     std::shared_ptr<const CBlock> shared_pblock = std::make_shared<const CBlock>(block);
-    Assert(m_node.chainman)->ProcessNewBlock(shared_pblock, true, true, nullptr);
+    Assert(m_node.chainman)->ProcessNewBlock(shared_pblock, true, true, nullptr, &pow_hash);
 
     return block;
 }
@@ -681,26 +692,37 @@ CBlock getBlock13b8a()
     return block;
 }
 
-std::vector<std::byte> BngBlockVectorFromLegacyHex(std::string_view legacy_hex)
+std::vector<std::byte> BngBlockVectorFromLegacyBytes(std::span<const std::byte> legacy_block)
 {
-    Assert(legacy_hex.size() >= 160);
+    // A legacy header is 80 bytes: nVersion(4) hashPrevBlock(32)
+    // hashMerkleRoot(32) nTime(4) nBits(4) nNonce(4).
+    Assert(legacy_block.size() >= 80);
 
-    std::string bng_hex;
-    bng_hex.reserve(legacy_hex.size() + 78);
+    std::vector<std::byte> bng;
+    bng.reserve(legacy_block.size() + (BNG_HEADER_V2_SIZE - 80));
+    const auto append{[&](std::span<const std::byte> bytes) { bng.insert(bng.end(), bytes.begin(), bytes.end()); }};
+
     // nVersion + hashPrevBlock + hashMerkleRoot, verbatim.
-    bng_hex.append(legacy_hex.data(), 136);
+    append(legacy_block.subspan(0, 68));
     // hashHistoryMMRRoot: null.
-    bng_hex.append(64, '0');
+    bng.insert(bng.end(), 32, std::byte{0});
     // nTime + nBits, verbatim.
-    bng_hex.append(legacy_hex.data() + 136, 16);
+    append(legacy_block.subspan(68, 8));
     // nMajorWorkCtxSize = 27 (little-endian u16), nMinorWorkRounds = 16.
-    bng_hex.append("1b0010");
+    bng.insert(bng.end(), {std::byte{0x1b}, std::byte{0x00}, std::byte{0x10}});
     // nHeight: zero. These vectors are standalone blocks that never connect to
     // a parent, so nothing checks the claim; only the byte count has to match.
-    bng_hex.append(8, '0');
+    bng.insert(bng.end(), 4, std::byte{0});
     // nNonce and the transactions, verbatim.
-    bng_hex.append(legacy_hex.data() + 152, legacy_hex.size() - 152);
-    return ParseHex<std::byte>(bng_hex);
+    append(legacy_block.subspan(76));
+
+    Assert(bng.size() == legacy_block.size() + (BNG_HEADER_V2_SIZE - 80));
+    return bng;
+}
+
+std::vector<std::byte> BngBlockVectorFromLegacyHex(std::string_view legacy_hex)
+{
+    return BngBlockVectorFromLegacyBytes(ParseHex<std::byte>(legacy_hex));
 }
 
 std::ostream& operator<<(std::ostream& os, const arith_uint256& num)

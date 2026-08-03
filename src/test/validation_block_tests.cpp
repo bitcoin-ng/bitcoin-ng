@@ -32,6 +32,7 @@ struct MinerTestingSetup : public RegTestingSetup {
     std::shared_ptr<const CBlock> GoodBlock(const uint256& prev_hash);
     std::shared_ptr<const CBlock> BadBlock(const uint256& prev_hash);
     std::shared_ptr<CBlock> FinalizeBlock(std::shared_ptr<CBlock> pblock) EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
+    uint256 Id(const CBlock& block) const;
     void SyncCtamToHeaderChain(const CBlockIndex* target) EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
     void BuildChain(const uint256& root, int height, const unsigned int invalid_rate, const unsigned int branch_rate, const unsigned int max_size, std::vector<std::shared_ptr<const CBlock>>& blocks);
 };
@@ -60,17 +61,22 @@ struct TestSubscriber final : public CValidationInterface {
         BOOST_CHECK_EQUAL(m_expected_tip, block->hashPrevBlock);
         BOOST_CHECK_EQUAL(m_expected_tip, pindex->pprev->GetBlockHash());
 
-        m_expected_tip = block->GetHash();
+        m_expected_tip = pindex->GetBlockHash();
     }
 
     void BlockDisconnected(const std::shared_ptr<const CBlock>& block, const CBlockIndex* pindex) override
     {
-        BOOST_CHECK_EQUAL(m_expected_tip, block->GetHash());
+        BOOST_CHECK_EQUAL(m_expected_tip, pindex->GetBlockHash());
         BOOST_CHECK_EQUAL(m_expected_tip, pindex->GetBlockHash());
 
         m_expected_tip = block->hashPrevBlock;
     }
 };
+
+uint256 MinerTestingSetup::Id(const CBlock& block) const
+{
+    return WITH_LOCK(::cs_main, return Assert(m_node.chainman->m_blockman.LookupBlockIndexByHeader(block))->GetBlockHash());
+}
 
 std::shared_ptr<CBlock> MinerTestingSetup::Block(const uint256& prev_hash)
 {
@@ -128,13 +134,19 @@ std::shared_ptr<CBlock> MinerTestingSetup::FinalizeBlock(std::shared_ptr<CBlock>
     // parent, which may be on any branch of the tree this suite builds.
     SyncCtamToHeaderChain(prev_block);
     uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
+    uint256 pow_hash;
     BOOST_REQUIRE(Assert(m_node.ctam_mining)->SolveHeader(m_node.chainman->m_interrupt, *pblock, max_tries,
-                                                          prev_block->nHeight, prev_block->GetBlockHash()));
+                                                          prev_block->nHeight, prev_block->GetBlockHash(), &pow_hash));
 
     // submit block header, so that miner can get the block height from the
-    // global state and the node has the topology of the chain
+    // global state and the node has the topology of the chain. Solving just
+    // moved CTAM's trunk onto this block, so its parent's state -- the state
+    // the CTA-SHA256 id is derived from -- is gone; hand validation the digest
+    // the miner already proved instead of asking it to derive one it can no
+    // longer anchor.
     BlockValidationState ignored;
-    BOOST_CHECK(Assert(m_node.chainman)->ProcessNewBlockHeaders({{pblock->GetBlockHeader()}}, true, ignored));
+    const HashedHeader hashed{pblock->GetBlockHeader(), pow_hash};
+    BOOST_CHECK(Assert(m_node.chainman)->ProcessNewHashedHeaders({{hashed}}, true, ignored));
 
     return pblock;
 }
@@ -172,12 +184,12 @@ void MinerTestingSetup::BuildChain(const uint256& root, int height, const unsign
     const std::shared_ptr<const CBlock> pblock = gen_invalid ? BadBlock(root) : GoodBlock(root);
     blocks.push_back(pblock);
     if (!gen_invalid) {
-        BuildChain(pblock->GetHash(), height - 1, invalid_rate, branch_rate, max_size, blocks);
+        BuildChain(Id(*pblock), height - 1, invalid_rate, branch_rate, max_size, blocks);
     }
 
     if (gen_fork) {
         blocks.push_back(GoodBlock(root));
-        BuildChain(blocks.back()->GetHash(), height - 1, invalid_rate, branch_rate, max_size, blocks);
+        BuildChain(Id(*blocks.back()), height - 1, invalid_rate, branch_rate, max_size, blocks);
     }
 }
 
@@ -187,7 +199,7 @@ BOOST_AUTO_TEST_CASE(processnewblock_signals_ordering)
     std::vector<std::shared_ptr<const CBlock>> blocks;
     while (blocks.size() < 50) {
         blocks.clear();
-        BuildChain(Params().GenesisBlock().GetHash(), 100, 15, 10, 500, blocks);
+        BuildChain(Params().GetConsensus().hashGenesisBlock, 100, 15, 10, 500, blocks);
     }
 
     bool ignored;
@@ -265,12 +277,12 @@ BOOST_AUTO_TEST_CASE(mempool_locks_reorg)
 
     // Process all mined blocks
     BOOST_REQUIRE(ProcessBlock(std::make_shared<CBlock>(Params().GenesisBlock())));
-    auto last_mined = GoodBlock(Params().GenesisBlock().GetHash());
+    auto last_mined = GoodBlock(Params().GetConsensus().hashGenesisBlock);
     BOOST_REQUIRE(ProcessBlock(last_mined));
 
     // Run the test multiple times
     for (int test_runs = 3; test_runs > 0; --test_runs) {
-        BOOST_CHECK_EQUAL(last_mined->GetHash(), WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockHash()));
+        BOOST_CHECK_EQUAL(Id(*last_mined), WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockHash()));
 
         // Later on split from here
         const uint256 split_hash{last_mined->hashPrevBlock};
@@ -286,24 +298,24 @@ BOOST_AUTO_TEST_CASE(mempool_locks_reorg)
             mtx.vout[0].nValue -= 1000;
             txs.push_back(MakeTransactionRef(mtx));
 
-            last_mined = GoodBlock(last_mined->GetHash());
+            last_mined = GoodBlock(Id(*last_mined));
             BOOST_REQUIRE(ProcessBlock(last_mined));
         }
 
         // Mature the inputs of the txs
         for (int j = COINBASE_MATURITY; j > 0; --j) {
-            last_mined = GoodBlock(last_mined->GetHash());
+            last_mined = GoodBlock(Id(*last_mined));
             BOOST_REQUIRE(ProcessBlock(last_mined));
         }
 
         // Mine a reorg (and hold it back) before adding the txs to the mempool
-        const uint256 tip_init{last_mined->GetHash()};
+        const uint256 tip_init{Id(*last_mined)};
 
         std::vector<std::shared_ptr<const CBlock>> reorg;
         last_mined = GoodBlock(split_hash);
         reorg.push_back(last_mined);
         for (size_t j = COINBASE_MATURITY + txs.size() + 1; j > 0; --j) {
-            last_mined = GoodBlock(last_mined->GetHash());
+            last_mined = GoodBlock(Id(*last_mined));
             reorg.push_back(last_mined);
         }
 
@@ -351,7 +363,7 @@ BOOST_AUTO_TEST_CASE(mempool_locks_reorg)
             ProcessBlock(b);
         }
         // Check that the reorg was eventually successful
-        BOOST_CHECK_EQUAL(last_mined->GetHash(), WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockHash()));
+        BOOST_CHECK_EQUAL(Id(*last_mined), WITH_LOCK(Assert(m_node.chainman)->GetMutex(), return m_node.chainman->ActiveChain().Tip()->GetBlockHash()));
 
         // We can join the other thread, which returns when the reorg was successful
         rpc_thread.join();

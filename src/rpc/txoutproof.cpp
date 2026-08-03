@@ -158,7 +158,9 @@ static RPCHelpMan verifytxoutproof()
             ChainstateManager& chainman = EnsureAnyChainman(request.context);
             LOCK(cs_main);
 
-            const CBlockIndex* pindex = chainman.m_blockman.LookupBlockIndex(merkleBlock.header.GetHash());
+            const CBlockIndex* parent = chainman.m_blockman.LookupBlockIndex(merkleBlock.header.hashPrevBlock);
+            const CBlockIndex* pindex = chainman.m_blockman.LookupBlockIndexByHeader(merkleBlock.header);
+            if (pindex != nullptr && pindex->pprev != parent) pindex = nullptr;
             if (!pindex || !chainman.ActiveChain().Contains(pindex) || pindex->nTx == 0) {
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Block not found in chain");
             }

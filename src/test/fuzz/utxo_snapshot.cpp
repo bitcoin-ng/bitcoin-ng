@@ -42,6 +42,17 @@ namespace {
 const std::vector<std::shared_ptr<CBlock>>* g_chain;
 TestingSetup* g_setup{nullptr};
 
+void IndexSyntheticChain(ChainstateManager& chainman)
+{
+    LOCK(::cs_main);
+    for (const auto& block : *g_chain) {
+        const uint256 opaque_id{GetHeaderPreimageId(*block)};
+        if (!chainman.m_blockman.LookupBlockIndex(opaque_id)) {
+            chainman.m_blockman.AddToBlockIndex({block->GetBlockHeader(), opaque_id}, chainman.m_best_header);
+        }
+    }
+}
+
 /** Sanity check the assumeutxo values hardcoded in chainparams for the fuzz target. */
 void sanity_check_snapshot()
 {
@@ -51,7 +62,8 @@ void sanity_check_snapshot()
     const auto tmp_setup{MakeNoLogFileContext<TestingSetup>(ChainType::REGTEST, TestOpts{.setup_net = false})};
     const auto& node{tmp_setup->m_node};
     for (auto& block: *g_chain) {
-        ProcessBlock(node, block);
+        const uint256 opaque_id{GetHeaderPreimageId(*block)};
+        ProcessBlock(node, block, &opaque_id);
     }
 
     // Connect the chain to the tmp chainman and sanity check the chainparams snapshot values.
@@ -87,13 +99,7 @@ void initialize_chain()
     };
     if constexpr (INVALID) {
         auto& chainman{*setup->m_node.chainman};
-        for (const auto& block : chain) {
-            BlockValidationState dummy;
-            bool processed{chainman.ProcessNewBlockHeaders({{block->GetBlockHeader()}}, true, dummy)};
-            Assert(processed);
-            const auto* index{WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(block->GetHash()))};
-            Assert(index);
-        }
+        IndexSyntheticChain(chainman);
     }
     g_setup = setup.get();
 }
@@ -121,7 +127,7 @@ void utxo_snapshot_fuzz(FuzzBufferType buffer)
         } else {
             auto msg_start = chainman.GetParams().MessageStart();
             int base_blockheight{fuzzed_data_provider.ConsumeIntegralInRange<int>(1, 2 * COINBASE_MATURITY)};
-            uint256 base_blockhash{g_chain->at(base_blockheight - 1)->GetHash()};
+            uint256 base_blockhash{GetHeaderPreimageId(*g_chain->at(base_blockheight - 1))};
             uint64_t m_coins_count{fuzzed_data_provider.ConsumeIntegralInRange<uint64_t>(1, 3 * COINBASE_MATURITY)};
             SnapshotMetadata metadata{msg_start, base_blockhash, m_coins_count};
             outfile << metadata;
@@ -169,13 +175,7 @@ void utxo_snapshot_fuzz(FuzzBufferType buffer)
     if (fuzzed_data_provider.ConsumeBool()) {
         // Consume the bool, but skip the code for the INVALID fuzz target
         if constexpr (!INVALID) {
-            for (const auto& block : *g_chain) {
-                BlockValidationState dummy;
-                bool processed{chainman.ProcessNewBlockHeaders({{block->GetBlockHeader()}}, true, dummy)};
-                Assert(processed);
-                const auto* index{WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(block->GetHash()))};
-                Assert(index);
-            }
+            IndexSyntheticChain(chainman);
             dirty_chainman = true;
         }
     }
@@ -188,7 +188,7 @@ void utxo_snapshot_fuzz(FuzzBufferType buffer)
         const auto& coinscache{chainman.ActiveChainstate().CoinsTip()};
         for (const auto& block : *g_chain) {
             Assert(coinscache.HaveCoin(COutPoint{block->vtx.at(0)->GetHash(), 0}));
-            const auto* index{chainman.m_blockman.LookupBlockIndex(block->GetHash())};
+            const auto* index{chainman.m_blockman.LookupBlockIndex(GetHeaderPreimageId(*block))};
             Assert(index);
             Assert(index->nTx == 0);
             if (index->nHeight == chainman.GetSnapshotBaseHeight()) {

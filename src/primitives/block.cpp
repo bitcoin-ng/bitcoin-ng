@@ -9,16 +9,16 @@
 #include <hash.h>
 #include <tinyformat.h>
 
-uint256 CBlockHeader::GetHash() const
+uint256 GetHeaderPreimageId(const CBlockHeader& header)
 {
-    return (HashWriter{} << *this).GetHash();
+    return (HashWriter{} << header).GetHash();
 }
 
 std::string CBlock::ToString() const
 {
     std::stringstream s;
-    s << strprintf("CBlock(hash=%s, ver=0x%08x, hashPrevBlock=%s, hashMerkleRoot=%s, hashHistoryMMRRoot=%s, nTime=%u, nBits=%08x, nHeight=%u, nNonce=%u, nMajorWorkCtxSize=%u, nMinorWorkRounds=%u, vtx=%u)\n",
-        GetHash().ToString(),
+    s << strprintf("CBlock(preimage=%s, ver=0x%08x, hashPrevBlock=%s, hashMerkleRoot=%s, hashHistoryMMRRoot=%s, nTime=%u, nBits=%08x, nHeight=%u, nNonce=%u, nMajorWorkCtxSize=%u, nMinorWorkRounds=%u, vtx=%u)\n",
+        GetHeaderPreimageId(*this).ToString(),
         nVersion,
         hashPrevBlock.ToString(),
         hashMerkleRoot.ToString(),

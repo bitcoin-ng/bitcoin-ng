@@ -141,21 +141,21 @@ static RPCHelpMan getnetworkhashps()
     };
 }
 
-static bool GenerateCtamBlock(ChainstateManager& chainman, CtamMiningBackend& backend, CBlock& block, uint64_t& max_tries)
+static bool GenerateCtamBlock(ChainstateManager& chainman, CtamMiningBackend& backend, CBlock& block, uint64_t& max_tries, uint256& pow_hash)
 {
     try {
-        return backend.SolveHeader(chainman, block, max_tries);
+        return backend.SolveHeader(chainman, block, max_tries, &pow_hash);
     } catch (const std::exception& e) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, e.what());
     }
 }
 
-static bool GenerateBlock(ChainstateManager& chainman, CtamMiningBackend& backend, CBlock&& block, uint64_t& max_tries, std::shared_ptr<const CBlock>& block_out, bool process_new_block)
+static bool GenerateBlock(ChainstateManager& chainman, CtamMiningBackend& backend, CBlock&& block, uint64_t& max_tries, std::shared_ptr<const CBlock>& block_out, uint256& block_hash, bool process_new_block)
 {
     block_out.reset();
     block.hashMerkleRoot = BlockMerkleRoot(block);
 
-    const bool solved = GenerateCtamBlock(chainman, backend, block, max_tries);
+    const bool solved = GenerateCtamBlock(chainman, backend, block, max_tries, block_hash);
     if (!solved) {
         return false;
     }
@@ -164,7 +164,7 @@ static bool GenerateBlock(ChainstateManager& chainman, CtamMiningBackend& backen
 
     if (!process_new_block) return true;
 
-    if (!chainman.ProcessNewBlock(block_out, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr)) {
+    if (!chainman.ProcessNewBlock(block_out, /*force_processing=*/true, /*min_pow_checked=*/true, nullptr, &block_hash)) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, "ProcessNewBlock, block not accepted");
     }
 
@@ -216,13 +216,14 @@ static UniValue generateBlocks(NodeContext& node, ChainstateManager& chainman, M
         CHECK_NONFATAL(block_template);
 
         std::shared_ptr<const CBlock> block_out;
-        if (!GenerateBlock(chainman, backend, block_template->getBlock(), nMaxTries, block_out, /*process_new_block=*/true)) {
+        uint256 block_hash;
+        if (!GenerateBlock(chainman, backend, block_template->getBlock(), nMaxTries, block_out, block_hash, /*process_new_block=*/true)) {
             break;
         }
 
         if (block_out) {
             --nGenerate;
-            blockHashes.push_back(block_out->GetHash().GetHex());
+            blockHashes.push_back(block_hash.GetHex());
         }
     }
     return blockHashes;
@@ -442,14 +443,15 @@ static RPCHelpMan generateblock()
     }
 
     std::shared_ptr<const CBlock> block_out;
+    uint256 block_hash;
     uint64_t max_tries{DEFAULT_MAX_TRIES};
 
-    if (!GenerateBlock(chainman, *Assert(node.ctam_mining), std::move(block), max_tries, block_out, process_new_block) || !block_out) {
+    if (!GenerateBlock(chainman, *Assert(node.ctam_mining), std::move(block), max_tries, block_out, block_hash, process_new_block) || !block_out) {
         throw JSONRPCError(RPC_MISC_ERROR, "Failed to make block.");
     }
 
     UniValue obj(UniValue::VOBJ);
-    obj.pushKV("hash", block_out->GetHash().GetHex());
+    obj.pushKV("hash", block_hash.GetHex());
     if (!process_new_block) {
         DataStream block_ser;
         block_ser << TX_WITH_WITNESS(*block_out);
@@ -789,9 +791,8 @@ static RPCHelpMan getblocktemplate()
             if (!DecodeHexBlk(block, dataval.get_str()))
                 throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Block decode failed");
 
-            uint256 hash = block.GetHash();
             LOCK(cs_main);
-            const CBlockIndex* pindex = chainman.m_blockman.LookupBlockIndex(hash);
+            const CBlockIndex* pindex = chainman.m_blockman.LookupBlockIndexByHeader(block);
             if (pindex) {
                 if (pindex->IsValid(BLOCK_VALID_SCRIPTS))
                     return "duplicate";
@@ -1100,7 +1101,7 @@ public:
 protected:
     void BlockChecked(const std::shared_ptr<const CBlock>& block, const BlockValidationState& stateIn) override
     {
-        if (block->GetHash() != hash) return;
+        if (GetHeaderPreimageId(*block) != hash) return;
         found = true;
         state = stateIn;
     }
@@ -1143,7 +1144,7 @@ static RPCHelpMan submitblock()
     }
 
     bool new_block;
-    auto sc = std::make_shared<submitblock_StateCatcher>(block.GetHash());
+    auto sc = std::make_shared<submitblock_StateCatcher>(GetHeaderPreimageId(block));
     CHECK_NONFATAL(chainman.m_options.signals)->RegisterSharedValidationInterface(sc);
     bool accepted = chainman.ProcessNewBlock(blockptr, /*force_processing=*/true, /*min_pow_checked=*/true, /*new_block=*/&new_block);
     CHECK_NONFATAL(chainman.m_options.signals)->UnregisterSharedValidationInterface(sc);
