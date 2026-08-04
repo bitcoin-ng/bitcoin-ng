@@ -370,6 +370,115 @@ private:
     mutable std::unique_ptr<Transport> m_transport;
 };
 
+//! Rebuild a chain's identity from block bytes: derive each block's id by
+//! advancing one CTAM overlay branch, oldest-first, and commit that branch onto
+//! the trunk at the cadence CtamRestClient::ReplayAndCommitRun uses.
+//!
+//! **Why this is not ReplayAndCommitRun.** CtamReplayStep takes
+//! `bng_block_hash` as an *input*. Every fast-forward caller has one, because
+//! it comes off an existing CBlockIndex. An import has no block index yet: the
+//! id is the digest the step is about to produce. A procedure that takes the id
+//! as an input cannot serve a path where the id is the output.
+//!
+//! **Why it is a session and not a run.** The order the blocks must be replayed
+//! in is only knowable one block at a time. A block's successor is the record
+//! whose hashPrevBlock is that block's id -- and that id is exactly what the
+//! step produces. The caller therefore drives, and owns the ordering:
+//!
+//!     const auto digest{session.Advance(step, parent_hash)};
+//!     ...check the proof, accept the block under uint256{*digest}...
+//!     session.Accept(id);   // adopt it; commits the segment on cadence
+//!     session.Discard();    // or drop it; the session's tip does not move
+//!     ...
+//!     session.Finish();     // commit whatever is still in flight
+//!
+//! Advance() deliberately does not consume the step. The branch it produced is
+//! held aside until Accept(), so a block the caller rejects leaves the tip
+//! exactly where it was and the run carries on with a different block.
+//!
+//! **Ownership.** Not thread safe, and every call may mutate CTAM branch state
+//! or commit to the trunk, so the caller must own the trunk for the session's
+//! whole lifetime (node::GetCtamTrunkMutex(), plus whatever rule keeps the
+//! steady-state tip-movement hooks from mutating it concurrently).
+//!
+//! **Cadence.** A segment is at most MAX_REPLAY_SEGMENT_BLOCKS blocks and is
+//! context-homogeneous; a caller-marked epoch boundary or a context-size change
+//! ends one. Unlike ReplayAndCommitRun this cannot keep the final segment-sized
+//! tail at one commit per block, because a session never knows which block is
+//! its last. The last commit therefore spans up to a full segment, which is the
+//! same shape EnsureCtamAlignedTo already walks back through when a rewind
+//! target lands inside a fast-forward segment.
+class CtamChainRebuild
+{
+public:
+    //! One block to rebuild. CtamRestClient::CtamReplayStep minus
+    //! bng_block_hash -- see the class comment for why that field cannot exist
+    //! here. The caller owns work_bytes' backing storage across Advance().
+    struct Step {
+        std::span<const unsigned char> work_bytes;
+        CTAMDifficultyTriple difficulty;
+        uint64_t bng_height;
+        //! As in CtamReplayStep: a marked step must begin a fresh segment even
+        //! when its context size was carried forward unchanged.
+        bool starts_new_epoch{false};
+    };
+
+    //! Start a session whose tip is the block at (base_height, base_hash).
+    //! Verifies that CTAM's trunk actually sits there -- at base_height 0 that
+    //! means the zero state, whose trunk carries no BNG metadata at all, so
+    //! base_hash is the caller's genesis id and is never compared to CTAM.
+    //! Throws if the trunk is somewhere else.
+    CtamChainRebuild(const CtamRestClient& client, uint64_t base_height, std::string base_hash);
+    ~CtamChainRebuild();
+
+    CtamChainRebuild(const CtamChainRebuild&) = delete;
+    CtamChainRebuild& operator=(const CtamChainRebuild&) = delete;
+
+    //! Hash `step` against the advancing branch and hand out its digest,
+    //! without adopting it. Returns nullopt when `parent_hash` is not this
+    //! session's tip: the block belongs to a fork the linear branch is not on,
+    //! and the caller must fall back to the ordinary per-header path for it.
+    //! Throws on daemon failure, after which the session is unusable.
+    std::optional<std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>>
+    Advance(const Step& step, const std::string& parent_hash);
+
+    //! Adopt the block Advance() just produced, under the id the caller
+    //! derived from its digest. Commits the segment when the cadence says so.
+    void Accept(const std::string& block_hash);
+
+    //! Drop the block Advance() just produced. The tip does not move.
+    void Discard() noexcept;
+
+    //! Commit the in-flight segment and end the session. Idempotent.
+    CtamRestClient::StatusResult Finish();
+
+    uint64_t TipHeight() const { return m_tip_height; }
+    const std::string& TipHash() const { return m_tip_hash; }
+    //! Blocks adopted, and trunk commits spent adopting them. The first is
+    //! what a rebuild is worth; the second is what it cost.
+    uint64_t BlocksAdvanced() const { return m_advanced; }
+    uint64_t Commits() const { return m_commits; }
+
+private:
+    void CommitSegment();
+    void ReleaseBranches() noexcept;
+
+    const CtamRestClient& m_client;
+    uint64_t m_tip_height;
+    std::string m_tip_hash;
+    uint32_t m_live_context_size{0};
+    //! The advancing branch, and the branch Advance() produced but Accept()
+    //! has not adopted. Zero means "none": CTAM never hands out branch key 0.
+    uint64_t m_branch_key{0};
+    uint64_t m_pending_branch{0};
+    uint64_t m_pending_height{0};
+    //! Blocks adopted onto m_branch_key since the last commit.
+    size_t m_segment_len{0};
+    uint64_t m_advanced{0};
+    uint64_t m_commits{0};
+    bool m_finished{false};
+};
+
 //! Return the process-local client for one CTAM endpoint. A BNG process has
 //! one daemon per node, and all validation, mining, and synchronization paths
 //! for that endpoint must share its persistent transport and request ordering.

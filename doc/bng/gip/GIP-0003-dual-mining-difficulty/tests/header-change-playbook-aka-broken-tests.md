@@ -183,6 +183,39 @@ Two patterns from that run that generalise beyond the functional suite:
   node's active chain is identified by one `getblockhash` and a byte comparison, no CTAM at all.
   That is the difference between a two-RPC lookup and a 291-step rewind that fails.
 
+### 6b. A procedure that takes the id as an input cannot serve a path where the id is the output
+
+`CtamRestClient::ReplayAndCommitRun` is the fast-forward: one overlay branch advanced across a
+run, committed once per ≤16-block segment. Its step struct takes `bng_block_hash` as an **input**,
+and every caller has one because it comes off an existing `CBlockIndex`.
+
+`-reindex` and `-loadblock` cannot use it. There the id **is** the digest the step is about to
+produce — rebuilding the index *is* re-deriving identity. `bng_height` is available, since a BNG
+header carries its own height; the hash is not.
+
+So the two are siblings, not one thing: fast-forward replays headers that are already identified
+and does nothing around blocks; a rebuild does the same one-branch advance but each digest becomes
+that block's id and feeds `AcceptBlock`. Built as `CtamChainRebuild`; design and the ways it
+differs from that design: [`architecture/15-chain-rebuild.md`](../architecture/15-chain-rebuild.md).
+
+The general shape, worth checking anywhere else identity is rebuilt from bytes: **if a routine
+takes the block id as a parameter, it presupposes the very thing a rebuild has to compute.** The
+same test applies outside the daemon: `contrib/linearize/linearize-data.py` reads an 80-byte header
+and takes SHA256d of it as the block id, which is why `feature_loadblock` hangs before it ever
+reaches `-loadblock`.
+
+The second-order consequence, which cost more to find than the first: **a rebuild cannot be handed
+a run at all.** A block's successor is the record whose `hashPrevBlock` is that block's id, so the
+replay order is only knowable one block at a time, as the ids appear. Anything shaped like
+"here is the ordered work, call me per step" presupposes the ordering, and the ordering is
+downstream of the very computation being ordered. What works is a session the caller drives.
+
+Corollary about test coverage. `ctam_restart_coordination.py` covers every way the trunk can be
+wrong relative to a chain that is *already on disk*, and its `assert_fast_forwarded()` measures
+`rewind_depth`, which counts commits. It has no case where the chain is rebuilt from bytes. It
+passing while every reindex test fails is not a contradiction — it is the two paths being
+genuinely different, and it is why a green coordination suite was not evidence that restart worked.
+
 ### 7. BNG changed regtest's bech32 HRP, and hard-coded addresses did not follow
 
 Regtest's `bech32_hrp` is `"bngr"`, not Core's `"bcrt"` (`kernel/chainparams.cpp`). Core's

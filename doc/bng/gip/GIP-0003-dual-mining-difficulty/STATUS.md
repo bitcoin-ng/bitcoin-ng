@@ -63,7 +63,7 @@ the original bug.
 ### H-03 Regenerate caches and hard-coded hashes for the identity change
 Regtest caches under `build_all_test/test/cache`, persisted CTAM state directories, and every
 hard-coded block hash in the functional suite. Prerequisite for T-01; the same five-group pattern as
-every prior header change ([`tests/header-change-playbook.md`](tests/header-change-playbook.md)).
+every prior header change ([`tests/header-change-playbook-aka-broken-tests.md`](tests/header-change-playbook-aka-broken-tests.md)).
 
 ## X — CTAM architecture
 
@@ -144,6 +144,36 @@ the invariant that keeps verification and mining decoupled as the code changes.
 ### O-05 A non-mining node's trunk tracks the tip
 No unit coverage found for connect / disconnect / reorg on a node that never mines. May be covered
 functionally by `ctam_node_isolation.py`; unverified.
+
+### O-06 The chain-rebuild procedure — **done**
+`-reindex` and `-loadblock` must re-derive every block id, because an id is not in the bytes
+([`spec/03-block-identity.md`](spec/03-block-identity.md)). `ReplayAndCommitRun` cannot serve that:
+it takes `bng_block_hash` as an *input*, and during a rebuild it is the *output*.
+Built as `CtamChainRebuild` (`src/crypto/ctam_client.{h,cpp}`), driven from
+`ChainstateManager::LoadExternalBlockFile`; a session rather than a run, for the reason in
+[`architecture/15-chain-rebuild.md`](architecture/15-chain-rebuild.md) §8.1.
+*Done:* `feature_reindex`'s four `reindex()` cases and `out_of_order()` pass; a 12-block reindex
+rebuilt 12 ids in 4 trunk commits, and the trunk comes to rest on the rebuilt tip.
+
+### O-07 The import runs outside CTAM coordination — **done**
+`ImportBlocks()` ran on the `initload` thread with no reconciler and no commit hook, racing Step
+12's one-shot `EnsureAlignedTo`. Resolved by one rule rather than by reordering construction:
+while `m_blockman.LoadingBlocks()` is true the import owns the trunk — the tip-movement hooks stand
+down, the four Step 12 CTAM steps defer, and `FinishCtamChainImport` hands the trunk back aligned.
+See [`architecture/15-chain-rebuild.md`](architecture/15-chain-rebuild.md) §8.4 for why registering
+the notifications earlier would have been worse, and for the lock cycle this removes.
+Both consequences are fixed too: `CommitConnectedBlock` returns early at height 0, and a
+mid-import `state.IsError()` is now a logged fatal import error instead of a silent `break`
+followed by "Reindexing finished".
+
+### O-08 A fork inside a block file is not rebuilt
+The rebuild branch is linear, so at a fork point in `blk*.dat` only one child can be on it. The
+others are declined by `Advance()` and fall back to the ordinary per-header path, which for a deep
+fork cannot anchor. Side blocks are not needed for the active chain and are re-fetched if they
+matter, so this degrades rather than corrupts — but nothing covers it, and nothing warns.
+Detail: [`architecture/15-chain-rebuild.md`](architecture/15-chain-rebuild.md) §8.6.
+*Done when:* a block file containing a stale branch reindexes with every block accounted for, or
+the blocks that cannot be rebuilt are counted and logged rather than silently dropped.
 
 ## L — Locking
 
@@ -290,6 +320,25 @@ Candidates: raise the timeout for the test run, or classify as environmental.
 marks it done with a framework regression pinning the HRP and round-trip. Confirm and close one of
 them.
 
+### T-09 Unit coverage for the chain-rebuild procedure — **done**
+`src/test/bng/ctam_chain_rebuild_tests.cpp`, six cases, written before the functional side was
+touched and passing without any functional test being edited. The load-bearing one is
+`rebuild_converges_with_fast_forward`: a run that derives each id as it goes reaches the same trunk
+as a `ReplayAndCommitRun` handed those ids — compared by what the trunk *computes* for a probe
+message, not by the labels it reports.
+The rest pin the session's contract: a discarded block does not move the tip; an abandoned session
+commits nothing; a base the trunk is not on is refused; a height gap is refused; a marked epoch
+boundary closes its segment.
+
+### T-10 No unit coverage of a context-size transition inside a rebuild
+[`architecture/15-chain-rebuild.md`](architecture/15-chain-rebuild.md) §3 requires a segment to be
+context-homogeneous, and `CtamChainRebuild::Advance` implements that — commit, resize, continue.
+T-09's suite exercises the epoch-boundary half of that rule but not the resize half, because a
+resize at the daemon's minimum context doubles a ≥128 MiB allocation and the case is slow rather
+than hard.
+*Done when:* a rebuild crossing a context-size change is pinned in the C++ suite, or the cost of
+doing so is measured and the case is deliberately left to the functional suite.
+
 ## D — Documentation
 
 ### D-01 Cross-reference sweep after the 2026-08-03 restructure
@@ -317,7 +366,7 @@ Every list this file replaced, and where its content went. Old ids remain greppa
 | Repository-root `TODO` checkbox tree | Closed items → `ChangeLog.md`; open items → C/H/L/P/T above. `TODO` now links here |
 | `TODO` "follow-ups / potential bugs" | → P-01, P-02, P-06, P-07, and the identity divergence note → H-01 |
 | `broken_design.md` §1–§4 | §1 → `architecture/14-locking.md`; §2 closed; §3 → `spec/02`; §4 → `spec/03`. Archived |
-| `broken_tests.md` | → [`tests/header-change-playbook.md`](tests/header-change-playbook.md) (pattern record) + T-01 |
+| `broken_tests.md` | → [`tests/header-change-playbook-aka-broken-tests.md`](tests/header-change-playbook-aka-broken-tests.md) (pattern record) + T-01 |
 | `reorg-todo.md` items 1–36, D1–D7 | All closed. Retained as the completion record at [`archive/reorg-todo.md`](archive/reorg-todo.md); decisions → `rationale/decisions.md` |
 | `trunk-write-discipline.md` W1–W10 | W1 → O-01; W5 → O-02; W6 → O-03; W9(c)(d) → O-04, O-05; W4 → L-05; rest closed |
 | `open-work-items-post-reorg.md` (audit of W1–W10) | Findings folded into O-*/L-05. Archived |

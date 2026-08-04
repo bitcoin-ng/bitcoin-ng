@@ -1062,6 +1062,168 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
     return status;
 }
 
+CtamChainRebuild::CtamChainRebuild(const CtamRestClient& client, uint64_t base_height, std::string base_hash)
+    : m_client{client}, m_tip_height{base_height}, m_tip_hash{std::move(base_hash)}
+{
+    const auto status{m_client.Status()};
+    if (status.status != "running") {
+        throw std::runtime_error("CTAM chain rebuild requires a running daemon");
+    }
+    if (base_height == 0) {
+        // The zero state is BNG height 0's canonical trunk and carries no
+        // metadata, so there is nothing to compare m_tip_hash against here.
+        if (status.trunk_key != 0 || status.bng_height || status.bng_block_hash) {
+            throw std::runtime_error(
+                "CTAM chain rebuild from BNG height 0 requires the daemon's zero state");
+        }
+    } else if (!status.bng_height || *status.bng_height != base_height ||
+               !status.bng_block_hash || *status.bng_block_hash != m_tip_hash) {
+        throw std::runtime_error(strprintf(
+            "CTAM chain rebuild base is BNG height %u (%s) but the trunk sits elsewhere",
+            base_height, m_tip_hash));
+    }
+    m_live_context_size = status.context_size;
+}
+
+CtamChainRebuild::~CtamChainRebuild()
+{
+    // Never commits: an unfinished session leaves the trunk on the last
+    // checkpoint it did commit, which is a shorter prefix of the same chain.
+    ReleaseBranches();
+}
+
+void CtamChainRebuild::ReleaseBranches() noexcept
+{
+    for (uint64_t* key : {&m_pending_branch, &m_branch_key}) {
+        if (*key == 0) continue;
+        try { m_client.DeleteBranch(*key); } catch (...) {}
+        *key = 0;
+    }
+    m_segment_len = 0;
+}
+
+std::optional<std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>>
+CtamChainRebuild::Advance(const Step& step, const std::string& parent_hash)
+{
+    if (m_finished) {
+        throw std::runtime_error("CTAM chain rebuild cannot advance a finished session");
+    }
+    if (m_pending_branch != 0) {
+        throw std::runtime_error("CTAM chain rebuild has an unresolved step: accept or discard it first");
+    }
+    if (parent_hash != m_tip_hash) {
+        // Not an error: the file holds a block off the branch this session is
+        // walking. The caller owns that fallback.
+        return std::nullopt;
+    }
+    if (step.bng_height != m_tip_height + 1) {
+        throw std::runtime_error(strprintf(
+            "CTAM chain rebuild step for BNG height %u does not follow its tip at height %u",
+            step.bng_height, m_tip_height));
+    }
+
+    // End the segment before hashing, never after: a resize is prepared against
+    // the segment's parent checkpoint and must be consumed by the commit that
+    // closes the segment it belongs to.
+    const uint32_t step_context{step.difficulty.major_ctam_difficulty_context_size};
+    if (m_segment_len > 0 && (step.starts_new_epoch || step_context != m_live_context_size)) {
+        CommitSegment();
+    }
+    if (step_context != m_live_context_size) {
+        const auto status{m_client.Status()};
+        if (status.pending_context_resizes != 0) {
+            throw std::runtime_error(
+                "CTAM chain rebuild cannot stack a context resize onto an unattached transition");
+        }
+        m_live_context_size = m_client.AdminResizeContext(step_context).new_context_size;
+    }
+
+    const auto branch{m_client.PostCtaSha256Message(
+        step.work_bytes, step.difficulty, /*keep_branch=*/true,
+        m_branch_key == 0 ? std::nullopt : std::optional<uint64_t>{m_branch_key})};
+    if (!branch.branch_kept || branch.branch_key == 0) {
+        throw std::runtime_error(strprintf(
+            "CTAM chain rebuild for BNG height %u did not retain a branch", step.bng_height));
+    }
+    m_pending_branch = branch.branch_key;
+    m_pending_height = step.bng_height;
+    return branch.digest;
+}
+
+void CtamChainRebuild::Accept(const std::string& block_hash)
+{
+    if (m_pending_branch == 0) {
+        throw std::runtime_error("CTAM chain rebuild has no advanced step to accept");
+    }
+    // Only now is the parent branch unreachable: holding it until here is what
+    // lets a rejected block leave the tip where it was.
+    if (m_branch_key != 0) {
+        try { m_client.DeleteBranch(m_branch_key); } catch (...) {}
+    }
+    m_branch_key = m_pending_branch;
+    m_pending_branch = 0;
+    m_tip_height = m_pending_height;
+    m_tip_hash = block_hash;
+    ++m_segment_len;
+    ++m_advanced;
+    if (m_segment_len >= CtamRestClient::MAX_REPLAY_SEGMENT_BLOCKS) {
+        CommitSegment();
+    }
+}
+
+void CtamChainRebuild::Discard() noexcept
+{
+    if (m_pending_branch == 0) return;
+    try { m_client.DeleteBranch(m_pending_branch); } catch (...) {}
+    m_pending_branch = 0;
+}
+
+void CtamChainRebuild::CommitSegment()
+{
+    if (m_segment_len == 0) return;
+    const auto commit{m_client.CommitBranch(m_branch_key, m_tip_height, m_tip_hash)};
+    if (commit.status != "committed") {
+        throw std::runtime_error(strprintf(
+            "CTAM chain rebuild commit for BNG height %u failed with status: %s",
+            m_tip_height, commit.status));
+    }
+    // Any trunk change clears the daemon's branch registry wholesale, so the
+    // branch this segment advanced is gone and the next one starts off the
+    // trunk. Creating a branch is O(1), so that costs nothing.
+    m_branch_key = 0;
+    m_segment_len = 0;
+    ++m_commits;
+
+    const auto status{m_client.Status()};
+    if (!status.bng_height || *status.bng_height != m_tip_height ||
+        !status.bng_block_hash || *status.bng_block_hash != m_tip_hash ||
+        status.context_size != m_live_context_size ||
+        status.pending_context_resizes != 0) {
+        throw std::runtime_error(strprintf(
+            "CTAM chain rebuild commit for BNG height %u did not consume its context transition "
+            "at the intended checkpoint", m_tip_height));
+    }
+    if (!status.state_in_sync) {
+        throw std::runtime_error("CTAM chain rebuild committed live state but persistence is out of sync");
+    }
+}
+
+CtamRestClient::StatusResult CtamChainRebuild::Finish()
+{
+    if (!m_finished) {
+        Discard();
+        try {
+            CommitSegment();
+        } catch (...) {
+            ReleaseBranches();
+            m_finished = true;
+            throw;
+        }
+        m_finished = true;
+    }
+    return m_client.Status();
+}
+
 CtamRestClient::StatusResult CtamRestClient::EnsureReadyForMining(const CTAMDifficultyTriple& difficulty) const
 {
     ValidateDifficultyTriple(difficulty);

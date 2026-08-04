@@ -35,6 +35,58 @@ namespace node {
 //! Throws std::runtime_error on unrecoverable daemon failure.
 void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target, CtamRestClient& client) LOCKS_EXCLUDED(cs_main);
 
+//! A chain-rebuild session for a block import (`-reindex`, `-loadblock`),
+//! together with the trunk ownership it needs. See CtamChainRebuild
+//! (crypto/ctam_client.h) for the procedure itself; this is where it is
+//! anchored to the node's block tree and to the node's trunk mutex.
+//!
+//! The session's base is the block CTAM's trunk currently sits on. When that
+//! block is not in this node's index, the trunk describes a chain the node no
+//! longer has -- which is exactly what `-reindex` leaves behind, having just
+//! discarded the index the trunk was derived from -- so the trunk is durably
+//! reset to the zero state and the session starts from BNG genesis. That is
+//! the "cloned from height zero" base, and discarding a derived cache the node
+//! can no longer interpret is what EnsureCtamAlignedTo would do anyway.
+//!
+//! The session is absent (`operator bool` false) when there is no CTAM
+//! backend, or when the trunk could not be brought to a usable base. The
+//! caller then falls back to ordinary per-header verification, which is what
+//! the import did before it became a coordinated CTAM operation.
+//!
+//! Construct without cs_main held. The trunk mutex is held for the object's
+//! whole lifetime; CtamNodeSync's tip-movement hooks additionally stand down
+//! for the duration of the import.
+class CtamChainRebuildSession
+{
+public:
+    explicit CtamChainRebuildSession(ChainstateManager& chainman) LOCKS_EXCLUDED(cs_main);
+    ~CtamChainRebuildSession();
+
+    CtamChainRebuildSession(const CtamChainRebuildSession&) = delete;
+    CtamChainRebuildSession& operator=(const CtamChainRebuildSession&) = delete;
+
+    explicit operator bool() const { return m_rebuild != nullptr; }
+    CtamChainRebuild* operator->() const { return m_rebuild.get(); }
+    CtamChainRebuild* get() const { return m_rebuild.get(); }
+
+    //! Give up on the session after a daemon failure. The trunk keeps whatever
+    //! prefix was already committed, which ordinary reconciliation replays
+    //! forward; the caller stops asking for derived ids.
+    void Abandon() noexcept;
+
+private:
+    std::string m_endpoint;
+    std::unique_ptr<CtamChainRebuild> m_rebuild;
+    bool m_locked{false};
+};
+
+//! Bring the CTAM trunk to rest on the active tip once a block import is over.
+//! The importer owns the trunk while ImportBlocks runs, so this is where
+//! ordinary steady-state alignment resumes. A failure here is fatal for the
+//! same reason the startup reconcile is: a node whose derived CTAM state does
+//! not describe its own chain cannot verify a header.
+void FinishCtamChainImport(ChainstateManager& chainman) LOCKS_EXCLUDED(cs_main);
+
 //! Node-scoped CTAM trunk owner: one CtamRestClient instance, used by the
 //! startup reconcile and by the steady-state tip-movement hooks below. All
 //! trunk-mutating call sites across the process (this class and
@@ -89,6 +141,9 @@ public:
     bool TrunkIncludes(const CBlockIndex* pindex) noexcept LOCKS_EXCLUDED(cs_main);
 
 private:
+    //! True while a block import owns the trunk. See the definition.
+    bool ImporterOwnsTrunk() const;
+
     ChainstateManager& m_chainman;
     std::shared_ptr<CtamRestClient> m_client;
     std::string m_endpoint;

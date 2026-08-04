@@ -142,6 +142,7 @@ How the CTAM layer is driven. Not consensus, but consensus depends on it behavin
 | 12 | [`architecture/12-orchestration.md`](architecture/12-orchestration.md) | The controller: ordering across connect, disconnect, reorg, epoch boundary, mining job lifecycle |
 | 13 | [`architecture/13-startup-and-persistence.md`](architecture/13-startup-and-persistence.md) | Reconcile, `-ctamverifychain`, `RecheckRecentBlockProofs`, the derived-cache contract |
 | 14 | [`architecture/14-locking.md`](architecture/14-locking.md) | Lock inventory, ordering, and the rule that hashing must never see `TRUNK_MOVED` |
+| 15 | [`architecture/15-chain-rebuild.md`](architecture/15-chain-rebuild.md) | `-reindex` / `-loadblock`: rebuilding identity from bytes, and why fast-forward cannot do it |
 
 ## Rationale, analysis, tests
 

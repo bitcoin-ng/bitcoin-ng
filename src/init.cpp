@@ -1931,6 +1931,13 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         vImportFiles.push_back(fs::PathFromString(strFile));
     }
 
+    // Claim the CTAM trunk for the import before the thread that performs it
+    // exists, so the main thread below cannot reach Step 12 and start its own
+    // reconcile against a chain the rebuild is still building. ImportBlocks
+    // releases the claim however it ends.
+    chainman.m_blockman.m_ctam_rebuild_in_progress =
+        !chainman.m_blockman.m_blockfiles_indexed || !vImportFiles.empty();
+
     node.background_init_thread = std::thread(&util::TraceThread, "initload", [=, &chainman, &args, &node] {
         ScheduleBatchPriority();
         // Import blocks and ActivateBestChain()
@@ -2006,13 +2013,35 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // without cs_main held (see node/ctam_sync.h). CTAM is mandatory on
     // every path (harden-ctam-mining.md), so a reconcile failure here is a
     // hard init error rather than starting in a silently misaligned state.
+    //
+    // The one exception is a block import still running on the initload
+    // thread. The main thread gets here as soon as genesis activates, which
+    // during -reindex happens inside LoadExternalBlockFile with the rebuild
+    // barely started -- reconciling to a height-0 tip then would reset the
+    // rebuild out from under itself. The importer owns the trunk while it
+    // runs and aligns it when it finishes (FinishCtamChainImport), so the
+    // reconcile is that call rather than this one.
     node.ctam_sync = std::make_unique<node::CtamNodeSync>(
         chainman, node.ctam_mining->SharedClient(), node.ctam_mining->Endpoint());
-    if (const CBlockIndex* ctam_target = WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip())) {
-        try {
-            node.ctam_sync->EnsureAlignedTo(chainman, ctam_target);
-        } catch (const std::exception& e) {
-            return InitError(Untranslated(strprintf("Failed to align CTAM trunk state to the active chain: %s", e.what())));
+
+    // Every CTAM startup step below reads or moves the trunk, and each one
+    // assumes a settled chain to weigh it against. None of that holds while an
+    // import is running: the chain is still being built, and the rebuild that
+    // is building it owns the trunk. Each step would block on the trunk mutex
+    // until the import released it -- turning startup into a synchronous wait
+    // on a reindex -- and then measure a chain that had moved underneath it.
+    const bool importing_blocks{chainman.m_blockman.m_ctam_rebuild_in_progress};
+    if (importing_blocks) {
+        LogInfo("Block import in progress: deferring CTAM trunk reconciliation and startup proof checks to it");
+    }
+
+    if (!importing_blocks) {
+        if (const CBlockIndex* ctam_target = WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip())) {
+            try {
+                node.ctam_sync->EnsureAlignedTo(chainman, ctam_target);
+            } catch (const std::exception& e) {
+                return InitError(Untranslated(strprintf("Failed to align CTAM trunk state to the active chain: %s", e.what())));
+            }
         }
     }
 
@@ -2020,18 +2049,24 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // once at startup so a wrong daemon implementation or stale chain constant
     // cannot silently create a different network. The backend preserves the
     // just-aligned live trunk around this check.
-    try {
-        const uint256 derived_genesis_hash{
-            node.ctam_mining->GetGenesisPowHash(chainman.GetParams().GenesisBlock())};
-        if (derived_genesis_hash != chainman.GetConsensus().hashGenesisBlock) {
-            return InitError(Untranslated(strprintf(
-                "CTAM genesis self-check failed: daemon derived %s, expected %s",
-                derived_genesis_hash.ToString(),
-                chainman.GetConsensus().hashGenesisBlock.ToString())));
+    //
+    // An import makes the same statement in a stronger form: it rebuilds from
+    // the zero state, so a daemon that derived a different genesis derives a
+    // different block 1 and the import fails outright.
+    if (!importing_blocks) {
+        try {
+            const uint256 derived_genesis_hash{
+                node.ctam_mining->GetGenesisPowHash(chainman.GetParams().GenesisBlock())};
+            if (derived_genesis_hash != chainman.GetConsensus().hashGenesisBlock) {
+                return InitError(Untranslated(strprintf(
+                    "CTAM genesis self-check failed: daemon derived %s, expected %s",
+                    derived_genesis_hash.ToString(),
+                    chainman.GetConsensus().hashGenesisBlock.ToString())));
+            }
+            LogInfo("CTAM genesis self-check matched %s", derived_genesis_hash.ToString());
+        } catch (const std::exception& e) {
+            return InitError(Untranslated(strprintf("Failed to derive genesis from CTAM zero state: %s", e.what())));
         }
-        LogInfo("CTAM genesis self-check matched %s", derived_genesis_hash.ToString());
-    } catch (const std::exception& e) {
-        return InitError(Untranslated(strprintf("Failed to derive genesis from CTAM zero state: %s", e.what())));
     }
 
     // Operator-demanded full-chain CTAM audit: save, reset, replay, and
@@ -2040,7 +2075,13 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // just declared aligned, and before connman->Start() below, since the trunk
     // is away from the tip for the whole run and no consensus service can be
     // offered while it is. See fast-forward-vs-rewind-of-ctam-overlay.md §8.7.
-    if (args.GetBoolArg("-ctamverifychain", false)) {
+    if (args.GetBoolArg("-ctamverifychain", false) && importing_blocks) {
+        // Auditing the trunk against the chain requires a chain to audit. The
+        // import is still producing one, and the audit's own save/reset/replay
+        // would fight the rebuild for the trunk.
+        LogWarning("-ctamverifychain was skipped: a block import was still running at startup. "
+                   "Restart once it has finished to run the audit.\n");
+    } else if (args.GetBoolArg("-ctamverifychain", false)) {
         const ChainReplayVerifyResult replay{VerifyCtamChainByReplay(chainman)};
         switch (replay.status) {
         case ChainReplayVerifyStatus::OK:
@@ -2078,7 +2119,11 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // one distinction this check exists to make.
     //
     // A "cannot tell" result is not a corrupt index and must not abort startup.
-    {
+    //
+    // Skipped during an import for the same reason as the steps above: the
+    // "most recent blocks" are still arriving, and the trunk they would be
+    // checked against belongs to the rebuild until it finishes.
+    if (!importing_blocks) {
         const RecentProofRecheckResult recheck{
             RecheckRecentBlockProofs(chainman, args.GetIntArg("-checkblocks", DEFAULT_CHECKBLOCKS))};
         switch (recheck.status) {

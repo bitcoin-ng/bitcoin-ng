@@ -1,8 +1,9 @@
 # Functional suite tracker — post-`GetPowHash()` block-id change
 
 Working tracker for `./run-all-tests.sh functional-python-tests` after block id became the
-CTA-SHA256 digest (`spec/03-block-identity.md`). The C++ suite is green (158/158); this file
-tracks the Python functional suite from its first post-change run.
+CTA-SHA256 digest (`spec/03-block-identity.md`). The C++ suite is green (159/159, including the
+chain-rebuild suite added with category G's fix); this file tracks the Python functional suite
+from its first post-change run.
 
 Companion to [`header-change-playbook-aka-broken-tests.md`](header-change-playbook-aka-broken-tests.md),
 which holds the durable *patterns*. This file holds the *per-test state* and the fix log.
@@ -229,7 +230,7 @@ variants of one script count separately because that is how the runner reports t
 
 | Cause | n | Tests |
 |---|---|---|
-| **G** — a node restart does not bring the chain back | 14 | `feature_reindex`, `feature_reindex_init`, `feature_reindex_readonly`, `wallet_reindex`, `feature_presegwit_node_upgrade`, `feature_coinstatsindex`, `rpc_getblockstats`, `feature_blocksdir`, `feature_config_args`, `feature_init`, `feature_remove_pruned_files_on_startup`, `feature_loadblock`, `wallet_importdescriptors`, `rpc_scanblocks` |
+| **G** — `-reindex` did not rebuild the chain — **fixed** | was 14, was really 4 | Fixed: `feature_reindex_init`, `feature_reindex_readonly`, `wallet_reindex`, `feature_presegwit_node_upgrade`. The other 10 were mis-attributed to this cause; see the section below for what each actually fails on. |
 | **I** — competing chains / a fork CTAM cannot rewind to | 13 | `feature_abortnode`, `rpc_preciousblock`, `p2p_unrequested_blocks`, `rpc_getchaintips`, `rpc_generate`, `rpc_txoutproof`, `p2p_ibd_stalling` ×2, `p2p_invalid_block` ×2, `p2p_v2_transport`, `rpc_getblockfilter`, `rpc_invalidateblock`, `wallet_orphanedreward` |
 | **N** — reject reason or reject *stage* changed | 5 | `feature_cltv`, `feature_dersig`, `mining_basic`, `mining_mainnet`, `p2p_mutated_blocks` |
 | **O** — hard-coded hash or size fixtures | 5 | `rpc_blockchain` ×2, `rpc_dumptxoutset`, `rpc_getblockfrompeer`, `ctam_mining_flows` |
@@ -256,33 +257,47 @@ no work can be produced for a header with no parent state, and the node rejects 
 
 `p2p_header_height_claims.py` passes. `p2p_mutated_blocks.py` now fails on category N instead.
 
-### G — `-reindex` does not rebuild the chain — **open, not fixed**
+### G — `-reindex` did not rebuild the chain — **fixed**
 
-**Blocks 14 tests** (table above) — every test that restarts a node and expects its chain back.
+The cause was missing functionality, not a bug: nothing on the CTAM client side knew about the
+import. A BNG id is a CTA-SHA256 digest against its parent's CTAM state, so re-reading blocks from
+disk means re-deriving every id, and `ReplayAndCommitRun` cannot do that — it takes
+`bng_block_hash` as an *input*. `-reindex` therefore accepted genesis, failed to anchor block 1,
+hit `if (state.IsError()) break;` and printed "Reindexing finished" over a 218-block file in 5 ms.
 
-`wallet_basic.py:474` waits for three reindexed nodes to return to their block count and times
-out at 0. From `node0/regtest/debug.log`:
+Fixed by `CtamChainRebuild` (`src/crypto/ctam_client.{h,cpp}`) driven from
+`LoadExternalBlockFile`, plus the rule that a rebuilding import owns the CTAM trunk. Design and
+the six ways the built thing differs from the design:
+[`architecture/15-chain-rebuild.md`](../architecture/15-chain-rebuild.md). Tracker: **O-06**,
+**O-07** (both done), **T-09** (unit coverage, done), **O-08** and **T-10** (what is still open).
 
-```
-Reindexing block file blk00000.dat...
-UpdateTip: new best=a319cd55… height=0 …
-Reindexing finished
-```
+Now passing: `feature_reindex_init`, `feature_reindex_readonly`, `wallet_reindex`,
+`feature_presegwit_node_upgrade`, `feature_reindex`'s four `reindex()` cases and `out_of_order()`,
+and both `-reindex` sub-tests inside `feature_coinstatsindex`. `ctam_restart_coordination.py`
+still passes. A 12-block reindex rebuilt 12 ids in 4 trunk commits; a 110-block one, 28 commits.
 
-218 blocks in the file, genesis accepted, the rest silently dropped, the whole reindex over in
-5ms. No error logged, which is its own bug.
+The earlier hypothesis in this section — that Core's out-of-order handling was the issue — was
+wrong. The opposite turned out to be true: that machinery is what makes the rebuild possible,
+because the acceptance order it produces is already parent-before-child, which is exactly the
+linear run one overlay branch needs. `out_of_order()` passes without a pre-pass being written.
 
-**Hypothesis.** `ImportBlocks()` walks the block files by magic bytes and hands each block to the
-acceptance path, which now needs a CTAM digest to derive the id, which needs the parent's CTAM
-state. During a reindex there is no chain to anchor to yet, so every non-genesis block is a
-cannot-tell and is dropped. Core's out-of-order handling does not help: it queues by
-`hashPrevBlock`, and the blocks *are* in order — the failure is not ordering, it is that the
-anchor state does not exist yet.
+**Six tests in the original table of 14 were never this cause** and stay open under their own:
 
-**What it probably needs.** The same walk `-ctamverifychain` does: replay forward from genesis so
-each block's parent state exists when its turn comes, rather than treating each block as an
-isolated arrival. Out of scope for a test-level fix — this is node behaviour, and the fix belongs
-with whoever owns the CTAM replay path. Worth a STATUS.md item.
+| Test | Actual cause |
+|---|---|
+| `feature_loadblock` | `contrib/linearize/linearize-data.py` reads an 80-byte header and takes SHA256d of it as the block id. BNG's header is 119 bytes and its id comes from CTAM. The test hangs generating `bootstrap.dat` and never reaches `-loadblock`, which is consequently still functionally uncovered. |
+| `feature_blocksdir`, `feature_config_args`, `feature_init` | Start a node with no CTAM server and assert on a specific init error; they get the CTAM-mandatory "Failed to align CTAM trunk state to the active chain" instead. Pre-existing, unrelated to the import. |
+| `rpc_getblockstats` | `Target block height 101 after current tip 0` — hard-coded fixture, category O/H. |
+| `rpc_scanblocks` | `not(13006 == 320712)` — hard-coded fixture. |
+
+And two more that reach the reindex and then fail past it:
+
+| Test | Actual cause |
+|---|---|
+| `feature_reindex` | All reindex cases pass; `continue_reindex_after_shutdown()` then mines a 1500-block fixture in one `generate` call and exceeds the framework's 30 s RPC timeout before any reindex starts. |
+| `feature_coinstatsindex` | Both reindex sub-tests pass; fails later in "index can handle reorgs" with a 60 s block-sync timeout. |
+| `feature_remove_pruned_files_on_startup` | Fails at `assert_equal(len(ls_files()), 4)` — 6 block files after pruning 800 blocks, *before* the reindex case is reached. |
+| `wallet_importdescriptors` | Asserts on a `Rescan started from block <hash>…` log line carrying a hard-coded id — a stale fixture, category O/H. Uses no reindex flag; was never this cause. |
 
 ### H — assumeutxo fixtures are pre-change SHA256d hashes — **open, known**
 

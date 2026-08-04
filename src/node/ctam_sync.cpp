@@ -7,16 +7,21 @@
 
 #include <chain.h>
 #include <crypto/ctam_mining.h>
+#include <kernel/notifications_interface.h>
 #include <logging.h>
+#include <node/blockstorage.h>
 #include <node/ctam_miner.h>
 #include <primitives/block.h>
 #include <sync.h>
 #include <uint256.h>
+#include <util/translation.h>
 #include <validation.h>
 
 #include <algorithm>
+#include <memory>
 #include <stdexcept>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -189,6 +194,102 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
     }
 }
 
+CtamChainRebuildSession::CtamChainRebuildSession(ChainstateManager& chainman)
+{
+    CtamMiningBackend* backend{chainman.GetCtamMiningBackend()};
+    if (backend == nullptr) {
+        LogWarning("Block import cannot rebuild block identity: no CTAM backend is initialized\n");
+        return;
+    }
+    m_endpoint = backend->Endpoint();
+    CtamRestClient& client{*backend->SharedClient()};
+
+    // Held for the whole session: it advances a retained branch and commits to
+    // the trunk across many blocks, and nothing else may write the trunk in
+    // between. Taking it before touching the daemon also means the ordering is
+    // trunk-mutex-then-cs_main throughout, the direction reconciliation
+    // already uses (see GetCtamTrunkMutex()'s lock-ordering invariant).
+    GetCtamTrunkMutex().lock();
+    m_locked = true;
+
+    try {
+        const uint256 genesis_hash{chainman.GetConsensus().hashGenesisBlock};
+        const auto status{client.Status()};
+
+        uint64_t base_height{0};
+        std::string base_hash{genesis_hash.ToString()};
+        bool trunk_is_usable{false};
+        if (!status.bng_height && !status.bng_block_hash) {
+            // Already the zero state: BNG height 0's canonical trunk.
+            trunk_is_usable = status.trunk_key == 0;
+        } else if (status.bng_height && status.bng_block_hash) {
+            const auto trunk_hash{uint256::FromHex(*status.bng_block_hash)};
+            const CBlockIndex* trunk_index{
+                trunk_hash ? WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(*trunk_hash)) : nullptr};
+            if (trunk_index != nullptr && trunk_index->nHeight == static_cast<int>(*status.bng_height)) {
+                base_height = *status.bng_height;
+                base_hash = *status.bng_block_hash;
+                trunk_is_usable = true;
+            }
+        }
+
+        if (!trunk_is_usable) {
+            // The trunk describes a chain this node cannot interpret -- the
+            // ordinary case being -reindex, which discarded the very index the
+            // trunk was derived from. Persist the empty base before the rebuild
+            // so a crash part-way through cannot resurrect it.
+            LogInfo("Block import: resetting the CTAM trunk to its zero state to rebuild block identity from BNG genesis");
+            const auto reset{client.AdminReset(CTAMDifficultyTriple::DEFAULT_MAJOR_CONTEXT_SIZE, /*persist=*/true)};
+            if (reset.status != "reset" || !reset.persisted || !reset.state_in_sync) {
+                throw std::runtime_error("CTAM durable reset failed at the start of a chain rebuild");
+            }
+            InvalidateCtamVerificationBranches(m_endpoint);
+            base_height = 0;
+            base_hash = genesis_hash.ToString();
+        }
+
+        m_rebuild = std::make_unique<CtamChainRebuild>(client, base_height, base_hash);
+        LogInfo("Block import: rebuilding block identity on a CTAM overlay branch based at BNG height %d (%s)",
+                base_height, base_hash);
+    } catch (const std::exception& e) {
+        // Degrades to the pre-rebuild behaviour: every block goes through the
+        // ordinary per-header path, which for a wiped index will not get far.
+        // Loud, because that is a reindex that will not finish.
+        LogError("Block import could not start a CTAM chain rebuild: %s\n", e.what());
+        m_rebuild.reset();
+    }
+}
+
+CtamChainRebuildSession::~CtamChainRebuildSession()
+{
+    // Never commits here: Finish() is the caller's to make, and an unfinished
+    // session leaves the trunk on a shorter prefix of the same chain.
+    m_rebuild.reset();
+    if (!m_endpoint.empty()) InvalidateCtamVerificationBranches(m_endpoint);
+    if (m_locked) GetCtamTrunkMutex().unlock();
+}
+
+void CtamChainRebuildSession::Abandon() noexcept
+{
+    m_rebuild.reset();
+}
+
+void FinishCtamChainImport(ChainstateManager& chainman)
+{
+    CtamMiningBackend* backend{chainman.GetCtamMiningBackend()};
+    if (backend == nullptr) return;
+    const CBlockIndex* target{WITH_LOCK(::cs_main, return chainman.ActiveChain().Tip())};
+    if (target == nullptr) return;
+    try {
+        LOCK(GetCtamTrunkMutex());
+        EnsureCtamAlignedTo(chainman, target, *backend->SharedClient());
+        InvalidateCtamVerificationBranches(backend->Endpoint());
+    } catch (const std::exception& e) {
+        chainman.GetNotifications().fatalError(strprintf(
+            _("Failed to align CTAM trunk state to the chain after importing blocks: %s"), e.what()));
+    }
+}
+
 CtamNodeSync::CtamNodeSync(ChainstateManager& chainman, std::shared_ptr<CtamRestClient> client, std::string endpoint)
     : m_chainman{chainman},
       m_client{std::move(client)},
@@ -205,9 +306,31 @@ void CtamNodeSync::EnsureAlignedTo(ChainstateManager& chainman, const CBlockInde
     m_dirty = false;
 }
 
+bool CtamNodeSync::ImporterOwnsTrunk() const
+{
+    // While ImportBlocks runs, the chain rebuild it drives is the only writer
+    // of the trunk: it advances one overlay branch across many blocks and
+    // commits on a segment cadence, so between commits the trunk deliberately
+    // sits behind the tip. A steady-state hook firing in that window would
+    // read that lag as divergence and either replay a block onto the wrong
+    // state or reset the rebuild out from under itself. The import aligns the
+    // trunk to the active tip when it finishes (FinishCtamChainImport).
+    return m_chainman.m_blockman.m_ctam_rebuild_in_progress;
+}
+
 void CtamNodeSync::CommitConnectedBlock(const CBlockIndex* pindex) noexcept
 {
     if (pindex == nullptr) return;
+    if (pindex->nHeight == 0) {
+        // Genesis has no commit: the zero state *is* BNG height 0's trunk
+        // state, and it carries no BNG metadata (IsCtamZeroBlockState). This
+        // callback never fired before the import became a coordinated CTAM
+        // operation, because genesis activates inside LoadExternalBlockFile.
+        // Committing here would label the zero state as a real height-0
+        // checkpoint and contradict every path that recognises it.
+        return;
+    }
+    if (ImporterOwnsTrunk()) return;
     try {
         if (!WaitForCtamMiningCancellation()) {
             throw std::runtime_error("timed out waiting for stale CTAM mining job cancellation");
@@ -272,6 +395,7 @@ void CtamNodeSync::CommitConnectedBlock(const CBlockIndex* pindex) noexcept
 void CtamNodeSync::RewindDisconnectedBlock(const CBlockIndex* pindex) noexcept
 {
     if (pindex == nullptr || pindex->pprev == nullptr) return;
+    if (ImporterOwnsTrunk()) return;
     try {
         if (!WaitForCtamMiningCancellation()) {
             throw std::runtime_error("timed out waiting for stale CTAM mining job cancellation");
@@ -314,6 +438,7 @@ void CtamNodeSync::CommitReorgPivot(const std::vector<const CBlockIndex*>& disco
         CommitConnectedBlock(first_connected);
         return;
     }
+    if (ImporterOwnsTrunk()) return;
     if (first_connected == nullptr || disconnected.back() == nullptr || disconnected.back()->pprev == nullptr) {
         m_dirty = true;
         return;
@@ -397,6 +522,7 @@ void CtamNodeSync::CommitReorgPivot(const std::vector<const CBlockIndex*>& disco
 
 void CtamNodeSync::RepairActiveTip() noexcept
 {
+    if (ImporterOwnsTrunk()) return;
     try {
         const CBlockIndex* target{WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip())};
         if (target == nullptr) return;

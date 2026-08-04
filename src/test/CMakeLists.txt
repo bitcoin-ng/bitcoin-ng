@@ -40,6 +40,7 @@ add_executable(test_bitcoin
   bng/header_tests.cpp
   bng/ctam_miner_tests.cpp
   bng/ctam_rest_client_tests.cpp
+  bng/ctam_chain_rebuild_tests.cpp
   cuckoocache_tests.cpp
   dbwrapper_tests.cpp
   denialofservice_tests.cpp

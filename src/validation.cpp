@@ -35,6 +35,7 @@
 #include <logging/timer.h>
 #include <node/blockstorage.h>
 #include <node/ctam_miner.h>
+#include <node/ctam_sync.h>
 #include <node/utxo_snapshot.h>
 #include <policy/ephemeral_policy.h>
 #include <policy/policy.h>
@@ -5500,13 +5501,104 @@ void ChainstateManager::LoadExternalBlockFile(
     // complete block transiently instead; it still must wait for its parent so
     // its CTA id can be computed against the right state.
     std::multimap<uint256, std::shared_ptr<CBlock>> memory_unknown_parents;
+
+    // Rebuilding the block index means re-deriving every block's id, because a
+    // BNG id is a CTA-SHA256 digest against its parent's CTAM state and is not
+    // in the bytes on disk. This session is what derives them: one CTAM overlay
+    // branch advancing oldest-first, committed on a segment cadence. It owns
+    // the trunk until this file is done.
+    //
+    // The order it needs is the order the deferral machinery below already
+    // produces. A block is only handed to AcceptBlock once its parent is in the
+    // index -- out-of-order records wait in blocks_with_unknown_parent or
+    // memory_unknown_parents and are drained after their parent lands -- so the
+    // acceptance sequence is parent-before-child, which for a single chain is
+    // exactly the linear run the branch requires. A record that is not on the
+    // branch's own chain (a genuine fork in the file) is declined by Advance()
+    // and falls back to the ordinary per-header path.
+    node::CtamChainRebuildSession rebuild{*this};
+    const int64_t epoch_length{params.GetConsensus().DifficultyAdjustmentInterval()};
+
+    //! Derive `block`'s id on the rebuild branch and accept it under that id.
+    //! Takes cs_main around each half: the CTAM round-trip in the middle must
+    //! not run under it, and AcceptBlock requires it.
+    const auto accept_imported_block = [&](const std::shared_ptr<const CBlock>& block,
+                                           BlockValidationState& state,
+                                           CBlockIndex** ppindex,
+                                           const FlatFilePos* pos) {
+        const CBlockHeader header{block->GetBlockHeader()};
+        std::optional<uint256> derived_id;
+        if (rebuild) {
+            std::optional<WorkRequirements> expected;
+            uint64_t height{0};
+            {
+                LOCK(cs_main);
+                if (const CBlockIndex* prev{m_blockman.LookupBlockIndex(header.hashPrevBlock)}) {
+                    expected = ExpectedWorkRequirements(prev, header, params.GetConsensus());
+                    height = static_cast<uint64_t>(prev->nHeight) + 1;
+                }
+            }
+            // The pure half of the rule first. A header that contradicts its own
+            // period's schedule is rejected without a daemon round-trip, and
+            // without moving the branch: AcceptBlock will say the same thing.
+            if (expected && CheckHeaderProofOfWork(header, *expected, params.GetConsensus())) {
+                try {
+                    const CtamHeaderMiningWork work{BuildCtamHeaderMiningWork(header)};
+                    const CtamChainRebuild::Step step{
+                        .work_bytes = work.work_bytes,
+                        // From the trusted period requirement, never the
+                        // header's own claims -- the check just above is what
+                        // makes those the same thing.
+                        .difficulty = node::BuildCtamDifficulty(*expected),
+                        .bng_height = height,
+                        .starts_new_epoch = epoch_length > 0 && height % static_cast<uint64_t>(epoch_length) == 0,
+                    };
+                    if (const auto digest{rebuild->Advance(step, header.hashPrevBlock.ToString())}) {
+                        derived_id = uint256{*digest};
+                    }
+                } catch (const std::exception& e) {
+                    // A daemon failure mid-rebuild is not "this block is bad".
+                    // Surface it as an error state so the import stops loudly
+                    // instead of reporting a truncated chain as finished.
+                    rebuild.Abandon();
+                    state.Error(strprintf("ctam-rebuild-failed: %s", e.what()));
+                    return false;
+                }
+            }
+        }
+
+        const bool accepted{WITH_LOCK(cs_main, return AcceptBlock(block, state, ppindex, true, pos, nullptr, true,
+                                                                 derived_id ? &*derived_id : nullptr))};
+        if (derived_id) {
+            // Adopt only what the block index adopted, so the branch tip and
+            // the index never disagree about what the chain is. Outside
+            // cs_main: adopting can close a segment, and closing a segment is
+            // a commit round-trip.
+            try {
+                if (accepted && *ppindex != nullptr) {
+                    rebuild->Accept(derived_id->ToString());
+                } else {
+                    rebuild->Discard();
+                }
+            } catch (const std::exception& e) {
+                rebuild.Abandon();
+                state.Error(strprintf("ctam-rebuild-failed: %s", e.what()));
+                return false;
+            }
+        }
+        return accepted;
+    };
+
     try {
         BufferedFile blkdat{file_in, 2 * MAX_BLOCK_SERIALIZED_SIZE, MAX_BLOCK_SERIALIZED_SIZE + 8};
         // nRewind indicates where to resume scanning in case something goes wrong,
         // such as a block fails to deserialize.
         uint64_t nRewind = blkdat.GetPos();
         while (!blkdat.eof()) {
-            if (m_interrupt) return;
+            // break, not return: the rebuild below still commits what it has,
+            // so an interrupted reindex resumes from a trunk that matches the
+            // prefix the block index kept.
+            if (m_interrupt) break;
 
             blkdat.SetPos(nRewind);
             nRewind++; // start one byte further next time, in case of failure
@@ -5546,6 +5638,9 @@ void ChainstateManager::LoadExternalBlockFile(
 
                 std::shared_ptr<CBlock> pblock{}; // needs to remain available after the cs_main lock is released to avoid duplicate reads from disk
 
+                // Deciding what to do with the record needs cs_main; deriving
+                // its id does not, and must not hold it.
+                bool process_now{false};
                 {
                     LOCK(cs_main);
                     // detect out of order blocks, and store them for later
@@ -5566,26 +5661,38 @@ void ChainstateManager::LoadExternalBlockFile(
                     // process in case the block isn't known yet
                     const CBlockIndex* pindex = m_blockman.LookupBlockIndexByHeader(header);
                     if (!pindex || (pindex->nStatus & BLOCK_HAVE_DATA) == 0) {
-                        // This block can be processed immediately; rewind to its start, read and deserialize it.
-                        blkdat.SetPos(nBlockPos);
-                        pblock = std::make_shared<CBlock>();
-                        blkdat >> TX_WITH_WITNESS(*pblock);
-                        nRewind = blkdat.GetPos();
-
-                        BlockValidationState state;
-                        CBlockIndex* accepted_index{nullptr};
-                        if (AcceptBlock(pblock, state, &accepted_index, true, dbp, nullptr, true)) {
-                            nLoaded++;
-                            if (accepted_index) hash = accepted_index->GetBlockHash();
-                        }
-                        if (state.IsError()) {
-                            break;
-                        }
+                        process_now = true;
                     } else {
                         hash = pindex->GetBlockHash();
                         if (*hash != params.GetConsensus().hashGenesisBlock && pindex->nHeight % 1000 == 0) {
                             LogDebug(BCLog::REINDEX, "Block Import: already had block %s at height %d\n", hash->ToString(), pindex->nHeight);
                         }
+                    }
+                }
+
+                if (process_now) {
+                    // This block can be processed immediately; rewind to its start, read and deserialize it.
+                    blkdat.SetPos(nBlockPos);
+                    pblock = std::make_shared<CBlock>();
+                    blkdat >> TX_WITH_WITNESS(*pblock);
+                    nRewind = blkdat.GetPos();
+
+                    BlockValidationState state;
+                    CBlockIndex* accepted_index{nullptr};
+                    if (accept_imported_block(pblock, state, &accepted_index, dbp)) {
+                        nLoaded++;
+                        if (accepted_index) hash = accepted_index->GetBlockHash();
+                    }
+                    if (state.IsError()) {
+                        // An error state is not "this block is invalid" -- it is
+                        // the import failing to decide, which for a CTAM cannot-tell
+                        // used to abandon the file here and still print
+                        // "Reindexing finished". A truncated rebuild must never
+                        // read as a completed one.
+                        LogError("Block import failed at file offset 0x%x: %s\n", nBlockPos, state.ToString());
+                        GetNotifications().fatalError(strprintf(
+                            _("Failed to rebuild the block index from block file data: %s"), state.ToString()));
+                        break;
                     }
                 }
 
@@ -5644,10 +5751,9 @@ void ChainstateManager::LoadExternalBlockFile(
                             std::shared_ptr<CBlock> pblockrecursive = std::make_shared<CBlock>();
                             if (m_blockman.ReadBlock(*pblockrecursive, it->second, {})) {
                                 LogDebug(BCLog::REINDEX, "%s: Processing out of order child preimage %s of %s", __func__, GetHeaderPreimageId(*pblockrecursive).ToString(), head.ToString());
-                                LOCK(cs_main);
                                 BlockValidationState dummy;
                                 CBlockIndex* accepted_index{nullptr};
-                                if (AcceptBlock(pblockrecursive, dummy, &accepted_index, true, &it->second, nullptr, true)) {
+                                if (accept_imported_block(pblockrecursive, dummy, &accepted_index, &it->second)) {
                                     nLoaded++;
                                     if (accepted_index) queue.push_back(accepted_index->GetBlockHash());
                                 }
@@ -5665,10 +5771,9 @@ void ChainstateManager::LoadExternalBlockFile(
                         memory_unknown_parents.erase(it);
                         LogDebug(BCLog::REINDEX, "%s: Processing buffered out of order child preimage %s of %s", __func__, GetHeaderPreimageId(*pending).ToString(), head.ToString());
                         {
-                            LOCK(cs_main);
                             BlockValidationState dummy;
                             CBlockIndex* accepted_index{nullptr};
-                            if (AcceptBlock(pending, dummy, &accepted_index, true, nullptr, nullptr, true)) {
+                            if (accept_imported_block(pending, dummy, &accepted_index, nullptr)) {
                                 nLoaded++;
                                 if (accepted_index) queue.push_back(accepted_index->GetBlockHash());
                             }
@@ -5694,6 +5799,26 @@ void ChainstateManager::LoadExternalBlockFile(
     } catch (const std::runtime_error& e) {
         GetNotifications().fatalError(strprintf(_("System error while loading external block file: %s"), e.what()));
     }
+
+    // Commit the segment still in flight. Without this the trunk stays on the
+    // last checkpoint the cadence happened to reach, up to a full segment
+    // short of what the index now holds.
+    if (rebuild) {
+        const uint64_t advanced{rebuild->BlocksAdvanced()};
+        const uint64_t commits{rebuild->Commits()};
+        try {
+            const auto status{rebuild->Finish()};
+            LogInfo("Rebuilt %u block id(s) on a CTAM overlay branch in %u trunk commit(s); trunk at BNG height %s",
+                    advanced, rebuild->Commits(),
+                    status.bng_height ? util::ToString(*status.bng_height) : "none");
+        } catch (const std::exception& e) {
+            // The trunk keeps the prefix it did commit, which is a shorter
+            // prefix of this same chain; reconciliation replays it forward.
+            LogError("CTAM chain rebuild could not commit its final segment after %u block(s) and %u commit(s): %s\n",
+                     advanced, commits, e.what());
+        }
+    }
+
     LogInfo("Loaded %i blocks from external file in %dms", nLoaded, Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));
 }
 
