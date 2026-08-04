@@ -13,7 +13,7 @@ One fact has done more damage to BNG's verification design than any other:
 > A branch starts at the trunk's current state, never earlier.
 
 It is why verification is parasitic on trunk position, why a verification lineage can be destroyed
-mid-run by the trunk moving during IBD, why anything below the trunk needs either the rewind journal
+mid-run by the trunk moving during **Initial Block Download** (IBD), why anything below the trunk needs either the rewind journal
 or a full reset, and why "can we verify this fork?" keeps turning into "where does the trunk happen
 to be right now?".
 
