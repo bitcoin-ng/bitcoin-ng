@@ -46,7 +46,7 @@ from .util import (
 )
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "ctam"))
-from ctam_server_bootstrap import CtamUnavailable, start_ctam_server  # noqa: E402
+from ctam_server_bootstrap import CtamUnavailable, port_in_use, start_ctam_server  # noqa: E402
 
 
 class TestStatus(Enum):
@@ -393,7 +393,15 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             self.log.info("Stopping nodes")
             if self.nodes:
                 self.stop_nodes()
-            self._stop_ctam_servers()
+
+        # CTAM daemons stop either way. A left-running bitcoind is inspectable
+        # state and upstream leaves it on purpose, but a leaked CTAM daemon is
+        # only a squatter: its port is derived from the test's index, so the
+        # next run of that same test finds the port taken and skips with
+        # "most likely a leftover CTAM daemon from an earlier run". Its state
+        # directory lives under the retained tmpdir and is not removed here, so
+        # nothing that failed becomes harder to look at.
+        self._stop_ctam_servers()
 
         should_clean_up = (
             not self.options.nocleanup and
@@ -558,6 +566,68 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         for server in self._ctam_servers:
             server.stop()
         self._ctam_servers.clear()
+
+    def ctam_server(self, node_index: int):
+        """The CtamServer this framework spawned for node_index.
+
+        Raises SkipTest under CTAM_SERVER_MODE=manual, where the daemon is the
+        developer's to start and stop and the framework owns no process to
+        hand back.
+        """
+        url = self._ctam_urls.get(node_index)
+        for server in self._ctam_servers:
+            if server.url == url:
+                return server
+        raise SkipTest(
+            f"no framework-owned CTAM daemon for node {node_index}; "
+            f"tests that restart the daemon cannot run under "
+            f"{self.CTAM_SERVER_MODE_ENV}=manual"
+        )
+
+    def stop_ctam_server(self, node_index: int, *, kill: bool = False, wipe_state: bool = False):
+        """Take node_index's CTAM daemon down, leaving its bitcoind running.
+
+        kill=True sends SIGKILL instead of the SIGINT shutdown, so the daemon
+        never gets to flush -- the crash case. wipe_state=True additionally
+        removes the persisted state directory, so a later
+        start_ctam_server_for() comes back at the genesis zero state with no
+        rewind history, which is the harshest thing the node's reconcile can
+        be handed.
+        """
+        server = self.ctam_server(node_index)
+        if kill and server.process.poll() is None:
+            server.process.kill()
+            server.process.wait(timeout=10)
+        server.stop()
+        self._ctam_servers.remove(server)
+        state_dir = server.state_dir
+        if wipe_state:
+            shutil.rmtree(state_dir, ignore_errors=True)
+        # The daemon refuses to start on an occupied port rather than racing
+        # for it (see start_ctam_server), and a just-killed process can hold
+        # the listener open for a moment, so let it drain here instead of
+        # failing the caller's restart.
+        wait_until_helper_internal(
+            lambda: not port_in_use("127.0.0.1", ctam_port(node_index)), timeout=30)
+        return state_dir
+
+    def start_ctam_server_for(self, node_index: int, *, state_dir=None) -> str:
+        """Bring node_index's CTAM daemon back up on its own port and state dir."""
+        if state_dir is None:
+            state_dir = os.path.join(
+                get_datadir_path(self.options.tmpdir, node_index), self.CTAM_STATE_DIRNAME)
+        return self._provision_ctam_server(node_index, state_dir=state_dir)
+
+    def restart_ctam_server(self, node_index: int, *, kill: bool = False,
+                            wipe_state: bool = False) -> str:
+        """Stop and start node_index's CTAM daemon on the same port and state dir.
+
+        bitcoind keeps running throughout, so this exercises the steady-state
+        repair path (m_dirty -> EnsureCtamAlignedTo) rather than the startup
+        reconcile.
+        """
+        state_dir = self.stop_ctam_server(node_index, kill=kill, wipe_state=wipe_state)
+        return self.start_ctam_server_for(node_index, state_dir=state_dir)
 
     # Public helper methods. These can be accessed by the subclass test scripts.
 

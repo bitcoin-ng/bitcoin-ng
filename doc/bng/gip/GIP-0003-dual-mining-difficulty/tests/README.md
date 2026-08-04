@@ -67,9 +67,12 @@ true as the code changes. Open items in [`../STATUS.md`](../STATUS.md):
 
 ## Also in this directory
 
-- [`header-change-playbook.md`](header-change-playbook.md) — **read this before changing the header
-  or the digest.** The same five failure groups recur every time; it exists so they are not
-  re-diagnosed from scratch.
+- [`header-change-playbook-aka-broken-tests.md`](header-change-playbook-aka-broken-tests.md) —
+  **read this before changing the header or the digest.** The same failure groups recur every time;
+  it exists so they are not re-diagnosed from scratch.
+- [`functional-suite-tracker.md`](functional-suite-tracker.md) — live state of the Python
+  functional suite after the block-id change: how to run it, what has been fixed, and the
+  categories still open. The playbook holds the patterns; this holds the per-test state.
 - [`history.md`](history.md) — the working record of how the suite got here: what the first
   GIP-0003 test runs uncovered, the root-cause chain, and the decisions that came out of it.
 - [`fixes/`](fixes/cpp-unit-tests.md) — bug records from landing the CTAM daemon provisioning.

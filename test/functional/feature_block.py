@@ -614,6 +614,10 @@ class FullBlockTest(BitcoinTestFramework):
         b44.nTime = self.tip.nTime + 1
         b44.hashPrevBlock = self.tip.hash_int
         b44.nBits = REGTEST_N_BITS
+        # A BNG header carries its own height and consensus requires it to be
+        # the parent's plus one. CBlock() leaves it at 0, and a header rejected
+        # for that never reaches the thing these blocks are built to test.
+        b44.nHeight = height
         b44.vtx.append(coinbase)
         tx = self.create_and_sign_transaction(out[14], 1)
         b44.vtx.append(tx)
@@ -630,6 +634,7 @@ class FullBlockTest(BitcoinTestFramework):
         b45.nTime = self.tip.nTime + 1
         b45.hashPrevBlock = self.tip.hash_int
         b45.nBits = REGTEST_N_BITS
+        b45.nHeight = self.block_heights[self.tip.hash_int] + 1
         b45.vtx.append(non_coinbase)
         b45.hashMerkleRoot = b45.calc_merkle_root()
         b45.solve()
@@ -644,6 +649,7 @@ class FullBlockTest(BitcoinTestFramework):
         b46.nTime = b44.nTime + 1
         b46.hashPrevBlock = b44.hash_int
         b46.nBits = REGTEST_N_BITS
+        b46.nHeight = self.block_heights[b44.hash_int] + 1
         b46.vtx = []
         b46.hashMerkleRoot = 0
         b46.solve()

@@ -102,11 +102,21 @@ class MutatedBlocksTest(BitcoinTestFramework):
         attacker = self.nodes[0].add_p2p_connection(P2PInterface())
         block_missing_prev = copy.deepcopy(block)
         block_missing_prev.hashPrevBlock = 123
-        block_missing_prev.solve()
+        # Deliberately not solved. BNG's proof of work is the CTA-SHA256 digest
+        # of the header replayed against its parent's CTAM state, and this block
+        # names a parent nobody has -- so no work can be produced for it, by us
+        # or by anyone. That costs the test nothing: the node rejects it as
+        # prev-blk-not-found while resolving the parent, which is before any
+        # work is checked, and an unconnected header is exactly what is under
+        # test here.
 
         # Check that non-connecting block causes disconnect
         assert_equal(len(self.nodes[0].getpeerinfo()), 2)
-        with self.nodes[0].assert_debug_log(expected_msgs=["AcceptBlock FAILED (prev-blk-not-found)"]):
+        # Assert on the reject reason, not on which stage produced it. A block
+        # message carries no id, so the node anchors and hashes the header
+        # before the block enters any id-keyed map; a block naming an unknown
+        # parent is therefore turned away there and never reaches AcceptBlock.
+        with self.nodes[0].assert_debug_log(expected_msgs=["prev-blk-not-found"]):
             attacker.send_without_ping(msg_block(block_missing_prev))
         attacker.wait_for_disconnect(timeout=5)
 

@@ -200,9 +200,15 @@ run_functional_tests() {
 		for arg in $FUNCTIONAL_ARGS; do
 			case "$arg" in
 				-*) continue ;;
+				*.py) script="$arg" ;;
+				# The runner accepts a bare test name, so a newly added test
+				# typed without its extension has to resolve here too --
+				# otherwise the file exists in the repo, is missing from the
+				# build dir, and the reconfigure that would link it never runs.
+				*) script="$arg.py" ;;
 			esac
-			if [ -f "$BNG_REPO_ROOT/test/functional/$arg" ] && [ ! -e "$functional_dir/$arg" ]; then
-				echo "$arg is not in $FUNCTIONAL_BUILD_DIR yet; reconfiguring to pick it up..."
+			if [ -f "$BNG_REPO_ROOT/test/functional/$script" ] && [ ! -e "$functional_dir/$script" ]; then
+				echo "$script is not in $FUNCTIONAL_BUILD_DIR yet; reconfiguring to pick it up..."
 				needs_configure=1
 				break
 			fi

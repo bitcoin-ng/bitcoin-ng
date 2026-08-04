@@ -770,13 +770,22 @@ class CBlockHeader:
 
     @property
     def hash_hex(self):
-        """Return block header hash as hex string."""
-        return hash256(self._serialize_header())[::-1].hex()
+        """Return the block id as hex string.
+
+        A BNG block's id is its proof-of-work hash: the CTA-SHA256 digest of
+        the header replayed against its parent's CTAM state (GIP-0003,
+        `spec/03-block-identity.md`). It is not derivable from the header bytes
+        alone, so this asks a CTAM daemon — which means the parent has to be
+        reachable from one of the test's nodes.
+        """
+        from .ctam_block_solver import block_pow_hash_hex
+        return block_pow_hash_hex(self)
 
     @property
     def hash_int(self):
-        """Return block header hash as integer."""
-        return uint256_from_str(hash256(self._serialize_header()))
+        """Return the block id as integer. See `hash_hex`."""
+        from .ctam_block_solver import block_pow_hash_int
+        return block_pow_hash_int(self)
 
     def __repr__(self):
         return "CBlockHeader(nVersion=%i hashPrevBlock=%064x hashMerkleRoot=%064x hashHistoryMMRRoot=%064x nTime=%s nBits=%08x nMajorWorkCtxSize=%i nMinorWorkRounds=%i nHeight=%i nNonce=%08x)" \

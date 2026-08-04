@@ -46,6 +46,32 @@ Example (modified Core file):
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 ```
 
+# Naming the two processes
+
+A BNG deployment runs **two long-lived processes**, and both of them are daemons in the
+ordinary Unix sense. "Daemon" therefore names a *property both share*, not one of them.
+
+| Process | Call it | Never call it |
+|---|---|---|
+| `bitcoind` | **the node**, or `bitcoind` | "the daemon" (even though it is one; `bitcoind`'s own `d` stands for daemon) |
+| `ctam` | **the CTAM server** (REST API server for mining and verification) | "the daemon", "the CTAM daemon" |
+
+Rules:
+- Never use bare **"the daemon"** to mean either process. In prose that mentions both, it is
+  ambiguous by construction; in prose that mentions one, it is ambiguous to the next reader.
+- Write **"the CTAM server"** in full on first use in a docstring/comment block, and keep
+  saying "the CTAM server" — do not shorten to "the server" once "the node" is also in play,
+  since both are servers (RPC and REST respectively).
+- When you genuinely mean *the process*, say "the CTAM server process" or "the `ctam`
+  process" — not "the daemon process".
+- Symbol names already follow this: `start_ctam_server_for()`, `stop_ctam_server()`,
+  `restart_ctam_server()`, `ctam_server_bootstrap.py`, `CTAM_SERVER_MODE`. Prose must match
+  the symbols it describes.
+- The same discipline applies to the other overloaded words in this codebase: **"branch"**
+  (BNG block-tree branch vs. CTAM overlay branch) and **"trunk"** (CTAM's committed state,
+  never the node's chain). Name the layer before using them — see the docs' layer
+  terminology conventions.
+
 # GIP-0003 consensus invariants
 
 Facts about this codebase that are easy to get wrong and expensive to re-derive. Verify against

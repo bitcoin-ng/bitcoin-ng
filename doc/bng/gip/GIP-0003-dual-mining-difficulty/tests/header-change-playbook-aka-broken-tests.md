@@ -164,9 +164,24 @@ to make a client time out; use `delay` only to measure how long a call takes.
 
 ## Functional tests (`./run-all-tests.sh functional-python-tests`)
 
-Not re-run since the block id became the CTA-SHA256 digest. The header change before it invalidated
-cached chain data and persisted CTAM state directories; this one invalidates every block id and the
-genesis constant on top of that. Drop both before the suite means anything.
+Re-run from 2026-08-04. Per-test state, the fix log and the still-open categories live in
+[`functional-suite-tracker.md`](functional-suite-tracker.md); this section keeps only the patterns.
+
+Drop cached chain data and persisted CTAM state directories before believing a run: the header
+change invalidated those, and the id change invalidates every block id and the genesis constant on
+top of it.
+
+Two patterns from that run that generalise beyond the functional suite:
+
+- **A block's id is not derivable from its bytes, on either side of the wire.** The Python
+  framework had to stop computing SHA256d for `CBlockHeader.hash_hex`/`hash_int` and start getting
+  the digest from a daemon. Anything else that "hashes a header" is the same bug wearing a
+  different hat.
+- **Deriving an id for a header whose parent is not the trunk tip costs a rewind, and the rewind
+  runway is finite.** Before assuming a CTAM daemon "cannot" answer, check whether the answer is
+  already sitting in a node's block index — a BNG header carries its own height, so a header on a
+  node's active chain is identified by one `getblockhash` and a byte comparison, no CTAM at all.
+  That is the difference between a two-RPC lookup and a 291-step rewind that fails.
 
 ### 7. BNG changed regtest's bech32 HRP, and hard-coded addresses did not follow
 

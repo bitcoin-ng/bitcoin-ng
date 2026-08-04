@@ -661,26 +661,22 @@ private:
      * non-connecting headers (this can happen due to BIP 130 headers
      * announcements for blocks interacting with the 2hr (MAX_FUTURE_BLOCK_TIME) rule). */
     void HandleUnconnectingHeaders(CNode& pfrom, Peer& peer, const std::vector<CBlockHeader>& headers) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
-    /** Return true if the headers connect to each other, false otherwise */
-    bool CheckHeadersAreContinuous(const std::vector<CBlockHeader>& headers) const;
-    /* Retired: byte-only two-pass headers sync cannot prove CTA linkage.
-     * Assumes the caller has already verified the headers connect, and has
-     * checked that each header satisfies the proof-of-work target included in
-     * the header.
-     *  @param[in]  peer                            The peer we're syncing with.
-     *  @param[in]  pfrom                           CNode of the peer
-     *  @param[in,out] headers                      The headers to be processed.
-     *  @return     True if the passed in headers were successfully processed
-     *              as the continuation of a low-work headers sync in progress;
-     *              false otherwise.
-     *              If false, the passed in headers will be returned back to
-     *              the caller.
-     *              If true, the returned headers may be empty, indicating
-     *              there is no more work for the caller to do; or the headers
-     *              may be populated with entries that have passed anti-DoS
-     *              checks (and therefore may be validated for block index
-     *              acceptance by the caller).
-     */
+    /** Return true if the batch's claimed heights count up by one.
+     *
+     *  Core checks that each header's hashPrevBlock equals its predecessor's
+     *  hash. We cannot: a BNG header's id is the CTA-SHA256 digest of the
+     *  header replayed against its parent's CTAM state, so it is not derivable
+     *  from the bytes of the batch alone, and the batch's own parent may be a
+     *  block we do not hold.
+     *
+     *  The claimed height is what remains checkable from the bytes, and it is
+     *  enough for this purpose: a batch whose heights do not count up by one
+     *  contradicts itself whatever it turns out to connect to. That makes a
+     *  failure here a hard local judgement the caller may punish for -- unlike
+     *  the claim's other use, selecting a work-requirement tuple, where being
+     *  unable to place the batch is a *cannot tell* and must not be punished.
+     *  add-block-height-into-header.md §5.2a. */
+    bool CheckHeaderHeightsAreConsecutive(const std::vector<CBlockHeader>& headers) const;
     /** Check work on a headers chain to be processed, and if insufficient,
      * initiate our anti-DoS headers sync mechanism.
      *
@@ -1769,6 +1765,13 @@ void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidati
                                               bool via_compact_block, const std::string& message)
 {
     PeerRef peer{GetPeerRef(nodeid)};
+    // Say why, before deciding what to do about it. The reject reason lives in
+    // `state` and nothing downstream prints it: the caller's `message` is a
+    // fixed string ("invalid header received") chosen by the call site, so
+    // every distinct rejection reads the same in the log. That matters more
+    // than it used to -- checks that ran inside ProcessNewBlock now run in the
+    // header pass, because deriving a block's CTA id is what they need.
+    LogDebug(BCLog::VALIDATION, "peer=%d: %s (%s)\n", nodeid, message, state.ToString());
     switch (state.GetResult()) {
     case BlockValidationResult::BLOCK_RESULT_UNSET:
         break;
@@ -2529,7 +2532,7 @@ void PeerManagerImpl::HandleUnconnectingHeaders(CNode& pfrom, Peer& peer,
     // key; the peer will announce it again after the missing ancestry arrives.
 }
 
-bool PeerManagerImpl::CheckHeadersAreContinuous(const std::vector<CBlockHeader>& headers) const
+bool PeerManagerImpl::CheckHeaderHeightsAreConsecutive(const std::vector<CBlockHeader>& headers) const
 {
     std::optional<int64_t> last_claimed_height;
     for (const CBlockHeader& header : headers) {
@@ -2732,7 +2735,7 @@ void PeerManagerImpl::ProcessHeadersMessage(CNode& pfrom, Peer& peer,
     }
 
     // Establish the batch shape before deriving heights from its first parent.
-    if (!CheckHeadersAreContinuous(headers)) {
+    if (!CheckHeaderHeightsAreConsecutive(headers)) {
         Misbehaving(peer, "non-continuous headers sequence");
         return;
     }

@@ -44,13 +44,22 @@ DEFAULT_PORT = 8080
 CTAM_REPO_ROOT_ENV = "CTAM_REPO_ROOT"
 
 # CTAM's own default is 288 (Core's MIN_BLOCKS_TO_KEEP, two days at a 10-minute
-# target). Regtest keeps the old small window on purpose: the retarget period here
-# is 4 blocks and the week is 8, so nMajorWorkCtxSize can move on nearly every
-# block, max_backing_drift_bits would truncate the journal anyway, and 288 entries
-# of retained overlay buy a runway no functional test uses. Tests must assert
-# against rewind_usable_depth from /status, never against this number.
-# See add-block-height-into-header.md sections 4.1 and 4.3.
-REGTEST_REWIND_HISTORY_DEPTH = 16
+# target). Regtest used to keep a 16-entry window on the argument that the retarget
+# period here is 4 blocks and the week is 8, so nMajorWorkCtxSize can move on nearly
+# every block, max_backing_drift_bits would truncate the journal anyway, and a longer
+# runway bought nothing a functional test used.
+#
+# That last clause stopped being true when a block's id became its CTA-SHA256 digest.
+# The Python framework now derives ids through the daemon (see
+# test_framework/ctam_block_solver.py), and deriving one for a header whose parent is
+# not the trunk tip means rewinding to that parent first. A test that asks about a
+# block it saw earlier — `wait_for_block()` re-reading a stale `last_message` is the
+# common shape — asks for a rewind as deep as the chain has grown since. At 16 that
+# fails with `rewind-history-unavailable` on chains of a few dozen blocks.
+#
+# Tests must still assert against rewind_usable_depth from /status, never against this
+# number. See add-block-height-into-header.md sections 4.1 and 4.3.
+REGTEST_REWIND_HISTORY_DEPTH = 288
 
 
 class CtamUnavailable(Exception):
@@ -66,8 +75,28 @@ def find_ctam_repo() -> Path:
     return Path(os.environ.get(CTAM_REPO_ROOT_ENV, default_repo))
 
 
+# Which cargo profiles to look in, best first. A release daemon is worth
+# preferring by a wide margin: every block in every test is mined through CTAM,
+# and a debug build of a hashing workload runs an order of magnitude slower —
+# slow enough that `generate(98)` in one call overruns the 30s RPC timeout.
+# Set CTAM_PROFILE=debug to pin the old behaviour when debugging the daemon.
+CTAM_PROFILE_ENV = "CTAM_PROFILE"
+CTAM_PROFILES = ("release", "debug")
+
+
+def ctam_profiles() -> tuple[str, ...]:
+    pinned = os.environ.get(CTAM_PROFILE_ENV)
+    return (pinned,) if pinned else CTAM_PROFILES
+
+
 def ctam_binary_path(repo: Path) -> Path:
-    return repo / "target" / "debug" / "ctam"
+    """The best already-built ctam binary, or where the preferred one would go."""
+    profiles = ctam_profiles()
+    for profile in profiles:
+        candidate = repo / "target" / profile / "ctam"
+        if candidate.exists() and os.access(candidate, os.X_OK):
+            return candidate
+    return repo / "target" / profiles[0] / "ctam"
 
 
 def check_ctam_available(repo: Path | None = None) -> Path:
@@ -88,7 +117,10 @@ def ensure_ctam_binary(repo: Path) -> Path:
         return binary
     if shutil.which("cargo") is None:
         raise CtamUnavailable(f"ctam binary missing at {binary} and cargo is not on PATH")
-    subprocess.run(["cargo", "build", "--manifest-path", str(repo / "Cargo.toml")], check=True)
+    build = ["cargo", "build", "--manifest-path", str(repo / "Cargo.toml")]
+    if binary.parent.name == "release":
+        build.append("--release")
+    subprocess.run(build, check=True)
     return binary
 
 
@@ -107,7 +139,10 @@ def ctam_command(repo: Path, state_path: str, port: int,
     binary = ctam_binary_path(repo)
     if binary.exists() and os.access(binary, os.X_OK):
         return [str(binary), *args]
-    return ["cargo", "run", "--manifest-path", str(repo / "Cargo.toml"), "--", *args]
+    run = ["cargo", "run", "--manifest-path", str(repo / "Cargo.toml")]
+    if binary.parent.name == "release":
+        run.append("--release")
+    return [*run, "--", *args]
 
 
 def ctam_request(url: str, path: str, payload=None, *, method: str | None = None):
@@ -244,7 +279,14 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
     env = os.environ.copy()
     env.setdefault("RUST_LOG", "info")
 
-    log_file = open(log_path, "wb")
+    # Append, not truncate. A state directory outlives the daemon that made it
+    # (ctam_restart_coordination.py restarts a daemon on the same state dir
+    # several times in one test), and truncating here would leave only the last
+    # incarnation's log -- discarding exactly the history needed to explain why
+    # a later start came back on the wrong trunk.
+    log_file = open(log_path, "ab")
+    log_file.write(f"=== ctam daemon starting: {' '.join(command)}\n".encode())
+    log_file.flush()
     process = subprocess.Popen(command, cwd=str(repo), env=env, stdout=log_file, stderr=subprocess.STDOUT)
 
     if not wait_for_health(url, retries=ready_retries, process=process):

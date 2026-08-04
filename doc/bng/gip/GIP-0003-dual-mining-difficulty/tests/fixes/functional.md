@@ -7,7 +7,19 @@ re-discovered/re-diagnosed from scratch.
 
 ## Regtest bech32 hrp mismatch breaks the shared chain-cache bootstrap
 
-**Status: open, not fixed.**
+**Status: FIXED (verified 2026-08-04).** `test/functional/test_framework/address.py` and
+`segwit_addr.py` now encode for BNG's regtest `bngr` hrp: `REGTEST_BECH32_HRP` is defined in
+`segwit_addr.py` and re-exported, `ADDRESS_BCRT1_*` hold `bngr1…` values, and
+`create_deterministic_address_bcrt1_p2tr_op_true()` asserts a `bngr1p…` address. The shared
+199-block chain cache builds. The description below is kept as the bug record.
+
+The account of what broke is still accurate as history; do not re-open it from this file. The
+live tracker for the functional suite is
+[`../functional-suite-tracker.md`](../functional-suite-tracker.md).
+
+---
+
+### Original record
 
 BNG renamed the bech32 human-readable prefix (hrp) per network in
 [`src/kernel/chainparams.cpp`](../../../../../../src/kernel/chainparams.cpp):

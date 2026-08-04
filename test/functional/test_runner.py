@@ -37,6 +37,81 @@ ADDITIONAL_SPACE_PER_JOB = 100 * 1024 * 1024
 # Minimum amount of space required for --nocleanup
 MIN_NO_CLEANUP_SPACE = 12 * 1024 * 1024 * 1024
 
+# How long one test may run before the runner kills it. A functional test that
+# stops making progress does not fail: it sits in whatever wait_until it is in,
+# and several of those carry timeouts of 960s. Time-boxing turns a stall into a
+# data point. Generous enough that the slowest healthy test (feature_taproot, a
+# few minutes) is never touched. 0 disables it.
+DEFAULT_TEST_TIMEOUT = 600
+
+# Tests that may share the machine with other tests.
+#
+# Everything not listed here runs alone. The default is sequential because in
+# BNG every node owns a CTAM daemon holding retained overlay state, so N
+# parallel tests multiply resident memory by N, and a machine under memory
+# pressure produces failures that have nothing to do with the code. The C++
+# suite hit the same wall from the other side: concurrent ctest runs against
+# CTAM yield a large, convincing and entirely spurious failure list.
+#
+# Membership is measured, not guessed: a test is listed if it has been observed
+# finishing in under 20 seconds. Duration is a proxy for CTAM footprint and a
+# decent one -- a test that finishes quickly has not mined much, so its daemons'
+# committed_branch_stack stays short and their memory with it. A test with no
+# measurement is not listed, so new tests are sequential until someone measures
+# them. Re-derive after a run rather than editing by hand; the tracker at
+# doc/bng/gip/GIP-0003-dual-mining-difficulty/tests/functional-suite-tracker.md
+# records how.
+PARALLEL_SAFE_SCRIPTS = {
+    'ctam_node_isolation.py', 'example_test.py', 'feature_addrman.py',
+    'feature_anchors.py', 'feature_asmap.py', 'feature_blocksxor.py',
+    'feature_bng_replay_protection.py', 'feature_dirsymlinks.py', 'feature_discover.py',
+    'feature_fastprune.py', 'feature_filelock.py', 'feature_framework_miniwallet.py',
+    'feature_framework_unit_tests.py', 'feature_help.py', 'feature_includeconf.py',
+    'feature_logging.py', 'feature_minchainwork.py', 'feature_nulldummy.py',
+    'feature_port.py', 'feature_posix_fs_permissions.py', 'feature_proxy.py',
+    'feature_startupnotify.py', 'feature_uacomment.py', 'feature_utxo_set_hash.py',
+    'interface_bitcoin_cli.py', 'interface_ctam_rest_mining.py', 'interface_http.py',
+    'interface_rest.py', 'mempool_accept.py', 'mempool_accept_wtxid.py',
+    'mempool_datacarrier.py', 'mempool_dust.py', 'mempool_expiry.py',
+    'mempool_package_limits.py', 'mempool_package_onemore.py', 'mempool_packages.py',
+    'mempool_reorg.py', 'mempool_resurrect.py', 'mempool_sigoplimit.py',
+    'mempool_spend_coinbase.py', 'mempool_truc.py', 'mempool_unbroadcast.py',
+    'mining_prioritisetransaction.py', 'mining_template_verification.py', 'p2p_add_connections.py',
+    'p2p_addrfetch.py', 'p2p_addrv2_relay.py', 'p2p_block_sync.py',
+    'p2p_blocksonly.py', 'p2p_compactblocks_blocksonly.py', 'p2p_disconnect_ban.py',
+    'p2p_eviction.py', 'p2p_feefilter.py', 'p2p_filter.py',
+    'p2p_fingerprint.py', 'p2p_getaddr_caching.py', 'p2p_getdata.py',
+    'p2p_i2p_ports.py', 'p2p_i2p_sessions.py', 'p2p_initial_headers_sync.py',
+    'p2p_invalid_locator.py', 'p2p_invalid_tx.py', 'p2p_leak.py',
+    'p2p_message_capture.py', 'p2p_net_deadlock.py', 'p2p_nobloomfilter_messages.py',
+    'p2p_outbound_eviction.py', 'p2p_ping.py', 'p2p_sendtxrcncl.py',
+    'p2p_timeouts.py', 'p2p_tx_privacy.py', 'p2p_v2_misbehaving.py',
+    'rpc_decodescript.py', 'rpc_deprecated.py', 'rpc_deriveaddresses.py',
+    'rpc_estimatefee.py', 'rpc_getdescriptoractivity.py', 'rpc_getdescriptorinfo.py',
+    'rpc_invalid_address_message.py', 'rpc_misc.py', 'rpc_named_arguments.py',
+    'rpc_net.py', 'rpc_orphans.py', 'rpc_scantxoutset.py',
+    'rpc_setban.py', 'rpc_signer.py', 'rpc_signmessagewithprivkey.py',
+    'rpc_signrawtransactionwithkey.py', 'rpc_uptime.py', 'rpc_users.py',
+    'rpc_validateaddress.py', 'rpc_whitelist.py', 'tool_utxo_to_sqlite.py',
+    'wallet_anchor.py', 'wallet_avoid_mixing_output_types.py', 'wallet_balance.py',
+    'wallet_blank.py', 'wallet_coinbase_category.py', 'wallet_create_tx.py',
+    'wallet_createwallet.py', 'wallet_createwalletdescriptor.py', 'wallet_crosschain.py',
+    'wallet_descriptor.py', 'wallet_disable.py', 'wallet_encryption.py',
+    'wallet_fallbackfee.py', 'wallet_fast_rescan.py', 'wallet_gethdkeys.py',
+    'wallet_importprunedfunds.py', 'wallet_keypool.py', 'wallet_listdescriptors.py',
+    'wallet_miniscript_decaying_multisig_descriptor_psbt.py', 'wallet_multisig_descriptor_psbt.py', 'wallet_rescan_unconfirmed.py',
+    'wallet_resendwallettransactions.py', 'wallet_sendall.py', 'wallet_sendmany.py',
+    'wallet_signer.py', 'wallet_signmessagewithaddress.py', 'wallet_signrawtransactionwithwallet.py',
+    'wallet_simulaterawtx.py', 'wallet_spend_unconfirmed.py', 'wallet_startup.py',
+    'wallet_timelock.py', 'wallet_txn_clone.py', 'wallet_txn_doublespend.py',
+}
+
+
+def is_sequential_script(test):
+    """True if `test` must have the machine to itself."""
+    return test.split()[0] not in PARALLEL_SAFE_SCRIPTS
+
+
 # Formatting. Default colors to empty strings.
 DEFAULT, BOLD, GREEN, RED = ("", ""), ("", ""), ("", ""), ("", "")
 try:
@@ -94,6 +169,7 @@ BASE_SCRIPTS = [
     # vv Tests less than 5m vv
     'ctam_mining_flows.py',
     'ctam_node_isolation.py',
+    'ctam_restart_coordination.py',
     'feature_fee_estimation.py',
     'feature_taproot.py',
     'feature_block.py',
@@ -404,7 +480,16 @@ def main():
     parser.add_argument('--exclude', '-x', help='specify a comma-separated-list of scripts to exclude.')
     parser.add_argument('--extended', action='store_true', help='run the extended test suite in addition to the basic tests')
     parser.add_argument('--help', '-h', '-?', action='store_true', help='print help text and exit')
-    parser.add_argument('--jobs', '-j', type=int, default=4, help='how many test scripts to run in parallel. Default=4.')
+    # BNG runs the functional suite sequentially. Upstream's default of 4 is
+    # safe for Core, where a test is a few bitcoind processes; here every node
+    # also owns a CTAM daemon holding retained overlay state, so N parallel
+    # tests multiply both the process count and the resident memory by N. The
+    # C++ suite already found the same thing from the other side: concurrent
+    # runs against CTAM produce a large, convincing and entirely spurious
+    # failure list. Raise it deliberately with -j if you know the machine can
+    # take it; do not raise it as a matter of course.
+    parser.add_argument('--jobs', '-j', type=int, default=1, help='how many test scripts to run in parallel. Default=1 (sequential); parallel runs contend on CTAM daemons and memory.')
+    parser.add_argument('--test-timeout', type=int, default=DEFAULT_TEST_TIMEOUT, metavar='n', help=f'kill any single test that runs longer than n seconds and report it as failed. Default={DEFAULT_TEST_TIMEOUT}; 0 disables.')
     parser.add_argument('--keepcache', '-k', action='store_true', help='the default behavior is to flush the cache directory on startup. --keepcache retains the cache from the previous testrun.')
     parser.add_argument('--quiet', '-q', action='store_true', help='only print dots, results summary and failure logs')
     parser.add_argument('--tmpdirprefix', '-t', default=tempfile.gettempdir(), help="Root directory for datadirs")
@@ -545,6 +630,7 @@ def main():
         build_dir=config["environment"]["BUILDDIR"],
         tmpdir=tmpdir,
         jobs=args.jobs,
+        test_timeout=args.test_timeout,
         enable_coverage=args.coverage,
         args=passon_args,
         combined_logs_len=args.combinedlogslen,
@@ -553,7 +639,7 @@ def main():
         results_filepath=results_filepath,
     )
 
-def run_tests(*, test_list, build_dir, tmpdir, jobs=1, enable_coverage=False, args=None, combined_logs_len=0, failfast=False, use_term_control, results_filepath=None):
+def run_tests(*, test_list, build_dir, tmpdir, jobs=1, enable_coverage=False, args=None, combined_logs_len=0, failfast=False, use_term_control, results_filepath=None, test_timeout=DEFAULT_TEST_TIMEOUT):
     args = args or []
 
     # Warn if bitcoind is already running
@@ -606,6 +692,7 @@ def run_tests(*, test_list, build_dir, tmpdir, jobs=1, enable_coverage=False, ar
         test_list=test_list,
         flags=flags,
         use_term_control=use_term_control,
+        test_timeout=test_timeout,
     )
     start_time = time.time()
     test_results = []
@@ -715,7 +802,7 @@ class TestHandler:
     Trigger the test scripts passed in via the list.
     """
 
-    def __init__(self, *, num_tests_parallel, tests_dir, tmpdir, test_list, flags, use_term_control):
+    def __init__(self, *, num_tests_parallel, tests_dir, tmpdir, test_list, flags, use_term_control, test_timeout=DEFAULT_TEST_TIMEOUT):
         assert num_tests_parallel >= 1
         self.num_jobs = num_tests_parallel
         self.tests_dir = tests_dir
@@ -724,12 +811,20 @@ class TestHandler:
         self.flags = flags
         self.jobs = []
         self.use_term_control = use_term_control
+        self.test_timeout = test_timeout
 
     def done(self):
         return not (self.jobs or self.test_list)
 
     def get_next(self):
         while len(self.jobs) < self.num_jobs and self.test_list:
+            # A test that needs the machine to itself waits for the machine to
+            # be free, and holds it: nothing starts alongside it. Each node in a
+            # BNG test owns a CTAM daemon with retained overlay state, so the
+            # heavy tests are heavy in memory as well as in CPU.
+            if is_sequential_script(self.test_list[0]) and self.jobs:
+                break
+
             # Add tests
             test = self.test_list.pop(0)
             portseed = len(self.test_list)
@@ -748,6 +843,11 @@ class TestHandler:
                               testdir,
                               log_stdout,
                               log_stderr))
+
+            # Holding the machine also means not sharing it with whatever comes
+            # next, so stop filling the slots.
+            if is_sequential_script(test):
+                break
         if not self.jobs:
             raise IndexError('pop from empty list')
 
@@ -762,6 +862,34 @@ class TestHandler:
             ret = []
             for job in self.jobs:
                 (name, start_time, proc, testdir, log_out, log_err) = job
+
+                # Time-box the test itself, not just the suite. A functional
+                # test that stops making progress does not fail -- it sits in
+                # whatever wait_until it is in, and several carry timeouts of
+                # 960s. One of those stalls a sequential run for a quarter of an
+                # hour and tells you nothing you did not know at minute two.
+                # Killing it turns a stall into a data point.
+                if self.test_timeout and proc.poll() is None and time.time() - start_time > self.test_timeout:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
+                    # The test never reached its own shutdown, so its bitcoinds
+                    # and CTAM daemons are still up and still holding memory.
+                    # Leaving them is how one stalled test turns into a run
+                    # whose later failures are all resource contention. Every
+                    # one of them names this test's directory on its command
+                    # line, which makes them safe to pick out.
+                    killed = subprocess.run(["pkill", "-f", testdir], capture_output=True).returncode == 0
+                    log_err.seek(0, os.SEEK_END)
+                    log_err.write(
+                        f"\nTest runner killed this test after {self.test_timeout}s "
+                        f"(--test-timeout); it stopped making progress rather than failing. "
+                        f"Leftover processes under {testdir} were "
+                        f"{'killed too' if killed else 'not found'}; the directory is left in place.\n".encode())
+
                 if proc.poll() is not None:
                     log_out.seek(0), log_err.seek(0)
                     [stdout, stderr] = [log_file.read().decode('utf-8') for log_file in (log_out, log_err)]

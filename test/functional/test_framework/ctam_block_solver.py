@@ -35,6 +35,14 @@ class _ParentNotFound(Exception):
     """A parent header is known neither to the node nor to this solver."""
 
 
+def _http_error_body(error):
+    """CTAM's typed error body, for an HTTPError whose status alone says little."""
+    try:
+        return error.read().decode("utf-8", "replace").strip()
+    except Exception:
+        return "<no body>"
+
+
 class CtamBlockSolver:
     """Mine Python CBlock headers on retained CTAM branches.
 
@@ -50,6 +58,7 @@ class CtamBlockSolver:
         self._node_tips = {}
         self._trunk_states = {}
         self._solved = {}
+        self._ids = {}
 
     def configure(self, nodes, urls):
         self._nodes = list(nodes)
@@ -58,6 +67,9 @@ class CtamBlockSolver:
         self._node_tips.clear()
         self._trunk_states.clear()
         self._solved.clear()
+        # Deliberately not cleared: a digest is a property of the header bytes
+        # and its parent's state, so it stays true across a reconfigure. Every
+        # other cache here is about which daemon currently holds what.
 
     @staticmethod
     def _request(url, method, path, payload=None, *, timeout=30):
@@ -240,18 +252,33 @@ class CtamBlockSolver:
 
     def _select_base(self, block):
         parent_hash = f"{block.hashPrevBlock:064x}"
+        declined = {}
         for attempt in range(BASE_ATTEMPTS):
-            base = self._select_base_once(parent_hash)
+            base = self._select_base_once(parent_hash, declined)
             if base is not None:
                 return base
             if attempt + 1 < BASE_ATTEMPTS:
                 # Let whatever the node was committing land before re-reading.
                 time.sleep(0.05)
 
-        raise AssertionError(f"no node with a CTAM backend knows parent {parent_hash}")
+        # Say why each node came up short. Without this the failure is a bare
+        # "nobody knows the parent", which is true of a daemon that never had
+        # the block, a rewind past its retained runway and a trunk that moved
+        # under the sweep alike — three quite different bugs.
+        detail = "; ".join(f"node{index}: {reason}" for index, reason in sorted(declined.items()))
+        raise AssertionError(
+            f"no node with a CTAM backend knows parent {parent_hash}"
+            + (f" ({detail})" if detail else "")
+        )
 
-    def _select_base_once(self, parent_hash):
-        """One sweep over the live nodes, or None if every one came up short."""
+    def _select_base_once(self, parent_hash, declined=None):
+        """One sweep over the live nodes, or None if every one came up short.
+
+        `declined` collects the last reason each node gave, for the error the
+        caller raises once every attempt is spent.
+        """
+        if declined is None:
+            declined = {}
         for node in self._live_nodes():
             url = self._urls[node.index]
             status = self._request(url, "GET", "status")
@@ -277,15 +304,23 @@ class CtamBlockSolver:
                     return url, branch_key, status
                 del self._branches[(url, parent_hash)]
 
-            if status.get("bng_block_hash") is not None:
-                try:
-                    branch_key = self._materialize_parent(node, url, status, parent_hash)
-                    return url, branch_key, status
-                except (JSONRPCException, _ParentNotFound):
-                    pass
-                except HTTPError as error:
-                    if error.code not in UNAVAILABLE_PARENT_STATUSES:
-                        raise
+            if status.get("bng_block_hash") is None:
+                declined[node.index] = "daemon trunk is unlabelled and the node is past genesis"
+                continue
+
+            try:
+                branch_key = self._materialize_parent(node, url, status, parent_hash)
+                return url, branch_key, status
+            except _ParentNotFound as missing:
+                declined[node.index] = f"neither the node nor this solver has {missing.args[0]}"
+            except JSONRPCException as error:
+                declined[node.index] = f"node RPC refused the walk back: {error}"
+            except HTTPError as error:
+                if error.code not in UNAVAILABLE_PARENT_STATUSES:
+                    raise
+                declined[node.index] = (
+                    f"daemon returned {error.code} for {error.url}: {_http_error_body(error)}"
+                )
 
         return None
 
@@ -326,6 +361,10 @@ class CtamBlockSolver:
             raise AssertionError("CTAM did not retain the winning functional-test branch")
 
         block.nNonce = job["winning_nonce"]
+        # The mining response already carries the digest of the winning header,
+        # so record it before anything asks for `block.hash_hex` and pays for a
+        # round trip to learn what we were just told.
+        self._record_digest(block._serialize_header().hex(), job["digest_hex"])
         self._remember_branch(url, block.hash_hex, job["branch_key"])
 
         # Snapshot the solved header. Tests keep mutating and re-solving the
@@ -341,6 +380,82 @@ class CtamBlockSolver:
                 "injection_rounds_difficulty": block.nMinorWorkRounds,
             },
         }
+
+    def _record_digest(self, payload_hex, digest_hex):
+        """Record a CTAM digest as the block id tests will read.
+
+        `uint256` holds the digest in CTAM's byte order and prints it reversed
+        (`src/node/ctam_miner.cpp`, `const uint256 solved_hash{replay.digest}`),
+        so the id is the digest read backwards.
+        """
+        return self._record_id(payload_hex, bytes.fromhex(digest_hex)[::-1].hex())
+
+    def _record_id(self, payload_hex, block_id):
+        self._ids[payload_hex] = block_id
+        return block_id
+
+    def _id_from_node_index(self, payload_hex, header):
+        """The id a node already has for this header, or None.
+
+        A BNG header carries its own height, so a header on some node's active
+        chain can be identified by asking that node for the block at that height
+        and comparing the serialized headers. Exact — the header bytes either
+        match or they do not — and it costs two RPCs instead of a CTAM rewind to
+        the parent, which for a block a few hundred deep is not available at all.
+
+        This is the common case by a wide margin: tests ask for the id of blocks
+        they received from a node, and `wait_for_block()` re-reading a stale
+        `last_message` asks about ones from much earlier in the chain.
+        """
+        for node in self._live_nodes():
+            try:
+                candidate = node.getblockhash(header.nHeight)
+                if node.getblockheader(candidate, False) == payload_hex:
+                    return candidate
+            except JSONRPCException:
+                continue
+        return None
+
+    def block_id(self, header):
+        """`header`'s block id, as RPC prints it.
+
+        The id is the proof-of-work hash (GIP-0003 `spec/03-block-identity.md`):
+        the CTA-SHA256 digest of the header replayed against its parent's CTAM
+        state. It cannot be derived from the header bytes alone, so this either
+        finds a node that already knows the answer or has a daemon replay it —
+        verify-and-forget on a throwaway branch, so asking for an id never moves
+        the trunk or disturbs a retained branch.
+
+        Memoized on the header bytes. Tests read `.hash_hex` inside `wait_until`
+        predicates, and an unmemoized property would turn each poll into a
+        daemon round trip.
+        """
+        payload_hex = header._serialize_header().hex()
+        cached = self._ids.get(payload_hex)
+        if cached is not None:
+            return cached
+
+        known = self._id_from_node_index(payload_hex, header)
+        if known is not None:
+            return self._record_id(payload_hex, known)
+
+        self._drain_tip_commits()
+        url, clone_from, status = self._select_base(header)
+        payload = {
+            "payload_hex": payload_hex,
+            "energy_difficulty": header.nBits,
+            "context_size_difficulty": header.nMajorWorkCtxSize,
+            "injection_rounds_difficulty": header.nMinorWorkRounds,
+            "keep_branch": False,
+        }
+        if clone_from is not None:
+            payload["clone_from"] = clone_from
+        if status.get("bng_height") is not None:
+            payload["expect_height"] = status["bng_height"]
+            payload["expect_block_hash"] = status["bng_block_hash"]
+
+        result = self._request(url, "POST", "crypto/cta_sha256", payload)
+        return self._record_digest(payload_hex, result["digest_hex"])
 
     def invalidate_work(self, block):
         """Renonce `block` until its CTA-SHA256 digest misses the energy target.
@@ -420,3 +535,13 @@ def solve_ctam_block(block):
 
 def invalidate_ctam_work(block):
     _solver.invalidate_work(block)
+
+
+def block_pow_hash_hex(header):
+    """A header's block id as RPC prints it."""
+    return _solver.block_id(header)
+
+
+def block_pow_hash_int(header):
+    """A header's block id as the integer `deser_uint256()` would produce."""
+    return int(_solver.block_id(header), 16)
