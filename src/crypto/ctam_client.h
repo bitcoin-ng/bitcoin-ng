@@ -133,9 +133,16 @@ public:
         uint64_t branch_count;
         uint64_t rewind_depth;
         uint64_t rewind_usable_depth;
+        //! Checkpoint a full-depth rewind would land on. Null for two different
+        //! reasons, and rewind_can_reach_s0 is what tells them apart: either
+        //! there is no usable history at all, or the journal runs all the way
+        //! down and the landing state is S0, which no height/hash names.
         std::optional<uint64_t> rewind_oldest_height;
         std::optional<std::string> rewind_oldest_block_hash;
         std::optional<uint32_t> rewind_oldest_context_size;
+        //! True when the journal bottoms out at S0. Its last operand undoes
+        //! genesis, so every committed block is reachable, genesis included.
+        bool rewind_can_reach_s0;
         uint64_t pending_context_resizes;
         uint32_t min_context_size;
         std::string resize_mode;

@@ -119,7 +119,7 @@ CtamRestClient::StatusResult StatusAtOwnS0(std::string_view tag,
                                            bool seed_empty_trunk)
 {
     CtamRestClient::StatusResult status{};
-    status.ctam_version = "0.7.1";
+    status.ctam_version = "0.7.2";
     status.status = "running";
     status.context_size = CTAM_S0_FLOOR_CONTEXT_SIZE;
     status.backing_context_size = CTAM_S0_FLOOR_CONTEXT_SIZE;

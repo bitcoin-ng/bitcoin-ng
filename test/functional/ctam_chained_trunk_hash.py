@@ -100,7 +100,9 @@ def compute_network_s0(context_size=BNG_FLOOR_CONTEXT_SIZE,
 
     The arguments exist so case 2 can perturb one input at a time.
     """
-    return compute_ctam_s0(context_size, resize_seed_blob_sha256, seed_empty_trunk, tag)
+    return compute_ctam_s0(resize_seed_blob_sha256=resize_seed_blob_sha256,
+                           seed_empty_trunk=seed_empty_trunk, tag=tag,
+                           floor_context_size=context_size)
 
 
 #: Regtest's network identity, pinned so a changed preimage fails at import.
@@ -208,7 +210,12 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
                 f"the server matches an S0 computed with the wrong {label}")
 
         assert_equal(self.nodes[0].getblockcount(), 0)
-        self.record_trunk("S0", status["trunk_hash"])
+
+        # This server's trunk is already off S0: genesis is an ordinary block
+        # and was committed when the node connected it, so trunk_hash holds S1
+        # and case 3 names it. S0 is where the chain of states starts, and it is
+        # the value case 3 returns the trunk to.
+        self.record_trunk("S0", status["network_s0_hash"])
 
     def genesis_is_committed_and_undoing_it_reaches_s0(self):
         """Case 3: the trunk holds S1 = (0, genesis id), and popping it lands on S0.
@@ -251,6 +258,7 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
                     "tip_height": 0,
                     "tip_block_hash": genesis_hash,
                     "tip_context_size": status["context_size"],
+                    "back_to_context_size": BNG_FLOOR_CONTEXT_SIZE,
                     "num_of_commits": 1,
                 })
             except HTTPError as exc:

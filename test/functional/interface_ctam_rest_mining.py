@@ -235,7 +235,7 @@ class InterfaceCtamRestMiningTest(BitcoinTestFramework):
             # rather than taken on faith -- which also proves this server holds
             # this network's seed blob, since the blob digest and the
             # blob-vs-zeros fill are both S0 inputs.
-            assert_equal(status["trunk_hash"], compute_ctam_s0(status["context_size"]))
+            assert_equal(status["trunk_hash"], compute_ctam_s0())
             assert status_is_initial_state(status)
             assert_equal(status["branch_count"], 0)
 

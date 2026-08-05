@@ -297,7 +297,7 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
         assert_equal(result["status"], "reset")
         assert_equal(result["context_size"], EXPECTED_CTAM_CONTEXT_SIZE)
         # A reset lands on S0 by construction; assert it observably.
-        assert_equal(result["trunk_hash"], compute_ctam_s0(EXPECTED_CTAM_CONTEXT_SIZE))
+        assert_equal(result["trunk_hash"], compute_ctam_s0())
         assert_equal(result["bng_height"], None)
         assert_equal(result["bng_block_hash"], None)
         assert_equal(result["branch_count"], 0)

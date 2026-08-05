@@ -206,13 +206,19 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
             try {
                 const CBlockIndex* replay_base{ancestor};
                 if (ancestor != ctam_tip) {
-                    if (status.rewind_usable_depth == 0 || !status.rewind_oldest_height) {
+                    if (status.rewind_usable_depth == 0 ||
+                        (!status.rewind_oldest_height && !status.rewind_can_reach_s0)) {
                         throw std::runtime_error("CTAM has no usable rewind checkpoint");
                     }
-                    if (*status.rewind_oldest_height > static_cast<uint64_t>(ancestor->nHeight)) {
+                    // A journal that bottoms out at S0 reports no oldest
+                    // checkpoint block, because its last operand undoes genesis
+                    // and genesis's parent is a state, not a block. That is the
+                    // deepest runway there is, so every height is in range.
+                    const uint64_t oldest_usable_height{status.rewind_oldest_height.value_or(0)};
+                    if (oldest_usable_height > static_cast<uint64_t>(ancestor->nHeight)) {
                         throw std::runtime_error(strprintf(
                             "CTAM common ancestor height %u predates its oldest usable checkpoint at height %u",
-                            ancestor->nHeight, *status.rewind_oldest_height));
+                            ancestor->nHeight, oldest_usable_height));
                     }
 
                     // A fast-forward commit can span up to one 16-block
@@ -221,7 +227,7 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
                     // by at most one segment to the nearest real checkpoint,
                     // rewind there, then replay the prefix to the ancestor.
                     const int lowest_candidate_height{std::max<int>(
-                        static_cast<int>(*status.rewind_oldest_height),
+                        static_cast<int>(oldest_usable_height),
                         ancestor->nHeight - static_cast<int>(CtamRestClient::MAX_REPLAY_SEGMENT_BLOCKS - 1))};
                     bool rewound{false};
                     for (int height{ancestor->nHeight}; height >= lowest_candidate_height; --height) {

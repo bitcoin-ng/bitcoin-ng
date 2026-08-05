@@ -249,7 +249,7 @@ std::string RequireJSONString(const UniValue& response, std::string_view field, 
 
 //! The CTAM release BNG requires. Every trunk identity this client parses is
 //! published from this release on, so a missing one means the wrong server.
-constexpr std::string_view MIN_CTAM_VERSION{"0.7.1"};
+constexpr std::string_view MIN_CTAM_VERSION{"0.7.2"};
 
 //! Parse a CTAM trunk identity: 64 hex characters, either case on the wire.
 //!
@@ -410,6 +410,7 @@ CtamRestClient::StatusResult ParseStatus(const UniValue& response, std::string_v
         .rewind_oldest_height = ParseOptionalUInt64(response, "rewind_oldest_height", endpoint),
         .rewind_oldest_block_hash = ParseOptionalString(response, "rewind_oldest_block_hash", endpoint),
         .rewind_oldest_context_size = ParseOptionalUInt32(response, "rewind_oldest_context_size", endpoint),
+        .rewind_can_reach_s0 = RequireJSONBool(response, "rewind_can_reach_s0", endpoint),
         .pending_context_resizes = RequireJSONUInt64(response, "pending_context_resizes", endpoint),
         .min_context_size = RequireJSONUInt32(response, "min_context_size", endpoint),
         .resize_mode = RequireJSONString(response, "resize_mode", endpoint),

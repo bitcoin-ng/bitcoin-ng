@@ -5017,7 +5017,7 @@ ChainReplayVerifyResult VerifyCtamChainByReplay(ChainstateManager& chainman)
                     "CTAM refused to checkpoint the pre-replay trunk"};
         }
         LogInfo("CTAM full-chain replay: checkpointed the pre-replay trunk at height=%s (generation %u); "
-                "rebuilding and re-proving %d block(s) from the zero state. The node cannot mine or "
+                "rebuilding and re-proving %d block(s) from S0. The node cannot mine or "
                 "verify inbound headers until this completes.",
                 before.bng_height ? util::ToString(*before.bng_height) : "none",
                 saved.generation, tip_height);
@@ -5030,6 +5030,19 @@ ChainReplayVerifyResult VerifyCtamChainByReplay(ChainstateManager& chainman)
                     "CTAM durable reset failed at the start of the full-chain replay"};
         }
         node::InvalidateCtamVerificationBranches(backend->Endpoint());
+
+        // The reset leaves the trunk at S0, and height 1 was proved against the
+        // state genesis's commit produced, not against S0. Genesis is an
+        // ordinary block: mine it, prove it and commit it, exactly as the other
+        // rebuild paths do, so the replay below starts where height 1's parent
+        // really was. Its id is configuration, so CommitCtamGenesis checks the
+        // derived digest against chainparams rather than re-proving it here.
+        try {
+            node::CommitCtamGenesis(client, chainman.GetParams());
+        } catch (const std::exception& e) {
+            return {ChainReplayVerifyStatus::INCOMPLETE, 0, 0, -1,
+                    strprintf("CTAM could not commit genesis onto the reset trunk: %s", e.what())};
+        }
 
         for (int base_height{0}; base_height < tip_height; base_height += CHAIN_REPLAY_CHUNK_BLOCKS) {
             const int chunk_end{std::min(tip_height, base_height + CHAIN_REPLAY_CHUNK_BLOCKS)};
