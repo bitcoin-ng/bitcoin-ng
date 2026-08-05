@@ -108,24 +108,34 @@ static NetworkSetup g_networksetup_instance;
 void ResetCtamStateForTest()
 {
     const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
-    const auto reset = CtamRestClient{options.client_options}.AdminReset(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
-    // A reset lands on S0 by construction, so this asserts it observably rather
-    // than assuming it -- and because the seed blob digest and fill flag are S0
-    // inputs, it also catches a CTAM server that is not this network's.
+    CtamRestClient client{options.client_options};
+    const auto reset = client.AdminReset(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
+    // Two separate assertions, deliberately not folded together.
+    //
+    // That the reset landed on the initial state is `trunk_hash ==
+    // network_s0_hash`: the reset is at the floor size, where the reset origin
+    // and the network identity coincide.
+    //
+    // That the server is *this network's* is the handshake, and it is checked
+    // here because the unit suite has no init.cpp to run it in -- a foreign
+    // server would otherwise derive different block ids for the whole run and
+    // fail somewhere far from the cause.
     const auto& params{Params().GetConsensus()};
-    const auto blob_digest{CtamTrunkHashFromHex(params.ctam_resize_seed_blob_sha256)};
-    if (!blob_digest) {
-        throw std::runtime_error("chainparams carries no valid CTAM resize seed blob digest");
+    const auto status{client.Status()};
+    if (!node::CheckCtamNetworkIdentity(status, params)) {
+        throw std::runtime_error(node::CtamNetworkIdentityMismatchMessage(status, params));
     }
-    const CtamTrunkHash expected_s0{ComputeCtamS0(params.ctam_trunk_s0_tag,
-                                                  BNG_MAJOR_WORK_CTX_SIZE_DEFAULT,
-                                                  *blob_digest,
-                                                  params.ctam_seed_empty_trunk)};
     if (reset.status != "reset" || reset.context_size != BNG_MAJOR_WORK_CTX_SIZE_DEFAULT ||
-        reset.trunk_hash != expected_s0 ||
+        reset.trunk_hash != status.network_s0_hash ||
         reset.bng_height || reset.bng_block_hash || reset.branch_count != 0) {
         throw std::runtime_error("CTAM admin reset did not return the expected initial trunk state");
     }
+
+    // Genesis is an ordinary block and is committed like one, which a real node
+    // does when it reconciles the trunk to its tip at startup. The unit suite
+    // has no init.cpp to do that, so every fixture would otherwise start on a
+    // trunk that names no block at all.
+    node::CommitCtamGenesis(client, Params());
 }
 
 void SetupCommonTestArgs(ArgsManager& argsman)
@@ -415,22 +425,17 @@ TestChain100Setup::TestChain100Setup(
 
     {
         LOCK(::cs_main);
-        // Deterministic tip of the CTAM-mined 100-block regtest chain. This hash
-        // changed from Bitcoin Core's when BNG made CTAM PoW mandatory, for two
-        // reasons: (1) the header now carries the extra nMajorWorkCtxSize/
-        // nMinorWorkRounds/nHeight fields, changing the serialized header; and
-        // (2) PoW is the custom CTA-SHA256 digest computed by the CTAM daemon
-        // (not SHA256d), so a different winning nonce satisfies the target. The
-        // value is stable across runs and machines because CTAM mining scans
-        // nonces deterministically from 0 (see harden-ctam-mining.md).
+        // Deterministic tip of the CTAM-mined 100-block regtest chain: the
+        // CTA-SHA256 digest the CTAM server computed for the height-100 header
+        // against its parent's trunk state. The whole chain is a sequence of
+        // such digests rooted at genesis's committed state, so this one value
+        // pins every block under it.
         //
-        // It changed again when the block id stopped being a SHA256d over the
-        // header bytes and became the CTA-SHA256 digest itself: this is now the
-        // digest the CTAM daemon computed for the height-100 header against its
-        // parent's state. Chains identified by SHA256d are not comparable.
+        // Stable across runs and machines because CTAM mining scans nonces
+        // deterministically from 0 (see harden-ctam-mining.md).
         assert(
             m_node.chainman->ActiveChain().Tip()->GetBlockHash().ToString() ==
-            "2faeffbf4319a888e206d70f9bf8b20fe9f0d3312c62f260be50900e08aab6b7");
+            "15189fa457c57e526c0e6438ba9b390e11802164c0df0fd154eef28d83643dfa");
     }
 }
 

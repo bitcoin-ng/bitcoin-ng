@@ -69,12 +69,13 @@ GET /status
 
 ```json
 {
-  "ctam_version": "0.7.0",
+  "ctam_version": "0.7.2",
   "status": "running",
   "context_size": 27,
   "backing_context_size": 28,
   "required_backing_context_size": 28,
   "trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "network_s0_hash": "d0b3eb3254f24b7f2854fe9c63614f8bf08009f825f48ab7c5462f9f36034ac7",
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 5,
@@ -83,6 +84,7 @@ GET /status
   "rewind_oldest_height": 812343,
   "rewind_oldest_block_hash": "00000000000000000000abc...",
   "rewind_oldest_context_size": 27,
+  "rewind_can_reach_s0": false,
   "pending_context_resizes": 1,
   "min_context_size": 27,
   "resize_mode": "synchronous-blocking",
@@ -97,13 +99,19 @@ GET /status
 
 ### Response Fields
 
-- **ctam_version** (string) — CTAM version, from `CARGO_PKG_VERSION` (e.g., "0.7.0")
+- **ctam_version** (string) — CTAM version, from `CARGO_PKG_VERSION` (e.g., "0.7.2")
 - **status** (string) — Machine status; always `"running"` if responsive
 - **context_size** (integer) — Current context size (exponent); context bitspace = 2^context_size
 - **backing_context_size** (integer) — Physical trunk allocation exponent currently retained
 - **required_backing_context_size** (integer) — Reachability high-water mark from the live
   trunk, journal, and live branches; explains why backing has not yet shrunk
-- **trunk_hash** (string) — Trunk identity, 64-char lowercase hex. Equals S0 when no commit has happened since the last reset.
+- **trunk_hash** (string) — Trunk identity, 64-char lowercase hex. **Moves with the chain**: it is
+  set to a reset origin value by `POST /admin/reset` and chained by every commit. On a freshly
+  reset machine it equals `network_s0_hash`. Do not use it to identify the network — that is
+  `network_s0_hash`
+- **network_s0_hash** (string) — **Network identity (`S0`)**, 64-char lowercase hex. A per-network
+  constant: invariant across resize, commit, reset and restart. This is the handshake value; see
+  [Network identity handshake](#network-identity-handshake) below
 - **bng_height** (integer|null) — BNG block height represented by the current trunk checkpoint
 - **bng_block_hash** (string|null) — BNG block hash represented by the current trunk checkpoint
 - **branch_count** (integer) — Number of active branches
@@ -111,26 +119,75 @@ GET /status
   reports the same count *as persisted*; the two disagreeing is what `state_in_sync: false`
   means, so the two are deliberately not merged
 - **rewind_usable_depth** (integer) — how many of those a rewind would actually accept across
-  recorded context-size transitions. The walk stops at a corrupt/disconnected operand or one
-  with no parent checkpoint to rewind *to* — the first commit after a reset is
-  retained but not rewindable. **Plan jumps against this, not `rewind_depth`.**
+  recorded context-size transitions. The walk stops at a corrupt/disconnected operand.
+  **Plan jumps against this, not `rewind_depth`.**
 - **rewind_oldest_height** (integer|null) — checkpoint a full-depth rewind would land on;
-  `null` when the runway is zero
+  `null` when the runway is zero **and** when the landing state is `S0`, which is a state rather
+  than a block and so has no height — `rewind_can_reach_s0` is what distinguishes the two
 - **rewind_oldest_block_hash** (string|null) — its hash
 - **rewind_oldest_context_size** (integer|null) — its journal-derived logical size
+- **rewind_can_reach_s0** (boolean) — `true` when rewinding the full `rewind_usable_depth` would
+  land on `S0`, the reset state that precedes the first committed block. Address that target with
+  **null** `back_to_height` and `back_to_block_hash` on `POST /branches/{key}/rewind`.
+  It describes where the runway *ends*, not where the machine is: once you actually arrive at
+  `S0` the journal has been consumed, so `bng_height` is null, `rewind_usable_depth` is `0`, and
+  this is `false`. It is also `false` once `rewind_history_depth` has evicted the genesis-side
+  operand, and a request for `S0` then answers `409`
 - **pending_context_resizes** (integer) — persisted resizes awaiting a checkpointed commit
 - **min_context_size** (integer) — Protocol floor for accepted resize requests
 - **resize_mode** (string) — Resize execution mode; currently always `"synchronous-blocking"`
 - **seed_empty_trunk** (boolean) — whether a fresh trunk is seeded from the blob rather than
-  zeroed (`always_preseed_random_state` in `config.toml`). Reported because it is an input to
-  S0: two nodes with the same blob and opposite flags hold different initial trunks
-- **resize_seed_blob_sha256** (string) — SHA256 digest of the configured `minrndseed.blob`
+  zeroed (`always_preseed_random_state` in `config.toml`). One of the four inputs to
+  `network_s0_hash`: two nodes with the same blob and opposite flags hold materially different
+  initial trunks, and without this input they would compute the same network identity
+- **resize_seed_blob_sha256** (string) — SHA256 digest of the configured `minrndseed.blob`.
+  Also an input to `network_s0_hash`
 - **resize_seed_blob_size_bytes** (integer) — Size of the configured resize seed blob in bytes;
   the blob is pinned at exactly `2^27 / 8 = 16777216` bytes and its digest is verified on load
 - **persisted_height** (integer|null) — Checkpoint height a restart would come back at
 - **persisted_block_hash** (string|null) — Checkpoint hash a restart would come back at
 - **state_in_sync** (boolean) — `false` when the live trunk is ahead of disk, i.e. a persist
   failed. See [`GET /admin/state`](#get-adminstate) for the reason.
+
+### Network identity handshake
+
+`network_s0_hash` identifies the **network**, not the position in it. It is a constant for a
+given network, shared by every client and every CTAM server on that network, and it does not
+change for anything the chain does — resize, commit, reset or restart.
+
+    S0 = SHA256(SHA256(tag) ‖ SHA256(tag) ‖ floor_context_size:u64le ‖ blob_sha256[32] ‖ seed_empty_trunk:u8)
+
+Four inputs, all per-network constants:
+
+| Input | Value |
+|---|---|
+| domain tag | `BNG/CTAM/TrunkS0/1` |
+| floor context size | the protocol floor, pinned at 27 — **not** the live `context_size` |
+| seed blob digest | `resize_seed_blob_sha256` |
+| seeding flag | `seed_empty_trunk` |
+
+The live `context_size` is deliberately excluded. It moves with difficulty retargeting, and a
+value that follows chain state cannot identify a network: the handshake would start failing the
+moment the first retarget landed.
+
+**How a client uses it.** Derive `S0` from your own configuration, once, at startup — before the
+connection exists — then read the server's from `GET /status` and compare. Never adopt the value
+the server reports; the point is that both sides computed it independently.
+
+Three outcomes, and *no answer is not a wrong answer*:
+
+- **Match** — proceed. The check is not repeated; `S0` cannot change while either process runs.
+- **No connection** — nothing has been compared, so nothing is known to be wrong. The server may
+  simply not be up yet, which is an ordinary condition rather than a misconfiguration. **Retry**,
+  and on giving up report "no CTAM server at `<endpoint>`" — never an identity error.
+- **Mismatch** — **refuse to start.** No retry, no fallback, no negotiation: the answer will not
+  change, because the two are configured for different networks. Report both hex values and the
+  four inputs, since the operator's next step is to fix a config file.
+
+A server that answers but omits `network_s0_hash` is a pre-handshake server. That is an answer,
+and it is the wrong one — treat it as a mismatch, not as a missing connection.
+
+To identify the *position* instead, use `trunk_hash`, plus `bng_height` / `bng_block_hash`.
 
 ### Use Cases
 
@@ -375,10 +432,18 @@ checkpoint, use [`POST /admin/state/load`](#post-adminstateload) instead.
 ### Behavior
 
 Reset reinitializes the trunk at the requested size and clears branches, BNG checkpoint
-metadata, the retained rewind stack, and the mining job registry. `trunk_hash` goes back to
-**S0** for the requested `context_size` — a value BNG can compute independently from
-`context_size`, `resize_seed_blob_sha256` and `seed_empty_trunk`, so `trunk_hash == S0` is an
-exact "no commits since reset" test with no extra flag on `/status`. It can both grow and shrink the live state relative to the current size.
+metadata, the retained rewind stack, and the mining job registry. It can both grow and shrink the
+live state relative to the current size. `trunk_hash` goes back to the **reset origin** for the
+requested `context_size` — the same preimage as the network identity, evaluated at that size — so
+`trunk_hash == ` that value is an exact "no commits since reset" test with no extra flag on
+`/status`.
+
+**BNG resets at 27**, where the reset origin *is* `network_s0_hash`, so `trunk_hash ==
+network_s0_hash` reads directly off one response. Resetting at another size is a machine-level
+affordance for CTAM's own tests; no BNG path takes it.
+
+A reset does **not** change `network_s0_hash`; nothing does. If you are checking which network a
+server belongs to, that is the field, and a reset is irrelevant to it.
 
 **Persistence is opt-in on purpose.** Overwriting the checkpoint on every reset would make a
 mistaken reset unrecoverable; leaving it means a restart or `POST /admin/state/load` still
@@ -600,10 +665,11 @@ curl http://127.0.0.1:8080/status | jq .
 Output:
 ```json
 {
-  "ctam_version": "0.7.0",
+  "ctam_version": "0.7.2",
   "status": "running",
   "context_size": 27,
   "trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "network_s0_hash": "d0b3eb3254f24b7f2854fe9c63614f8bf08009f825f48ab7c5462f9f36034ac7",
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 2,

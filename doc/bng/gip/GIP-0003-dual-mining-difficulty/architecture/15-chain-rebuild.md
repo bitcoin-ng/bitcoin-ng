@@ -66,9 +66,10 @@ handling. Same one-branch advance, same commit cadence. Two differences:
    refuses the block, the run stops there and the segment is not committed. `observe_step` cannot
    express this — it only observes.
 
-The base is the CTAM zero state: `AdminReset(context_size, persist=true)` when the rebuild starts
-from nothing, so the first block anchors on `parent_is_zero_state`. Everything after it is one
-overlay branch, cloned forward from height zero.
+The base is **genesis**. A rebuild that starts from nothing does
+`AdminReset(context_size, persist=true)` to reach the initial trunk state S0 — *pre-genesis*, where
+the committed block is null and the checkpoint metadata is void — and then commits genesis onto it.
+The base is therefore a committed block with a real `(height, hash)` checkpoint like any other. 
 
 **No new CTAM server primitives.** `POST /crypto/cta_sha256` with `clone_from` + `keep_branch`,
 and `POST /branches/{key}/commit`, are the entire API surface this needs.
@@ -120,16 +121,19 @@ by then. The Step 12 reconcile, the genesis self-check and `-ctamverifychain` st
 — see [`13-startup-and-persistence.md`](13-startup-and-persistence.md) for why that order is
 deliberate.
 
-### 4.2 `CommitConnectedBlock` has no height-0 guard
+### 4.2 `CommitConnectedBlock` must handle height 0
 
 Moving construction earlier exposes a callback that has never fired: genesis activates inside
 `LoadExternalBlockFile` before Step 12, so `BlockConnected(genesis)` is never delivered to
-`CtamNodeSync`. `CommitConnectedBlock` would find `CtamTrunkMatchesBlock(status, 0, …)` false
-against the zero state — whose `bng_height` is `nullopt` — and commit genesis as a real height-0
-checkpoint, contradicting `IsCtamZeroBlockState` being *the* canonical height-0 trunk state.
+`CtamNodeSync`. Once it is, `CommitConnectedBlock` finds `CtamTrunkMatchesBlock(status, 0, …)`
+false against S0 — whose `bng_height` is `nullopt` — and must commit genesis.
 
-It must return early at height 0, mirroring the genesis-boundary reasoning already in
-`RewindDisconnectedBlock`.
+Genesis is an ordinary block: its state S1 is one commit above the initial trunk state S0, and it
+is committed at `(0, hashGenesisBlock)` like every other block at its own height. What is
+different is only the *base*: S0 carries no `(height, hash)` pair to pass as a precondition, so
+this is the one commit whose base is asserted by identity instead. `CommitCtamGenesis()`
+([`../spec/08-genesis-and-height-zero.md` §4](../spec/08-genesis-and-height-zero.md#4-genesis-is-committed-the-s0-to-s1-transition))
+makes that assertion and is what the height-0 arm calls.
 
 ### 4.3 A cannot-tell silently abandons the file
 

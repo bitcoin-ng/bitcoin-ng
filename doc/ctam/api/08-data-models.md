@@ -28,10 +28,11 @@ Comprehensive machine status.
 
 ```json
 {
-  "ctam_version": "0.7.0",
+  "ctam_version": "0.7.2",
   "status": "running",
   "context_size": 27,
   "trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "network_s0_hash": "d0b3eb3254f24b7f2854fe9c63614f8bf08009f825f48ab7c5462f9f36034ac7",
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 5,
@@ -48,16 +49,17 @@ Comprehensive machine status.
 
 | Field                      | Type    | Description                                      |
 | -------------------------- | ------- | ------------------------------------------------ |
-| ctam_version               | string  | CTAM version (e.g., "0.7.0")                     |
+| ctam_version               | string  | CTAM version (e.g., "0.7.2")                     |
 | status                     | string  | Machine status; always "running"                 |
 | context_size               | integer | Current context size exponent                    |
-| trunk_hash                 | string  | 32-byte trunk identity, 64-char lowercase hex    |
+| trunk_hash                 | string  | 32-byte trunk identity, 64-char lowercase hex. Moves with the chain |
+| network_s0_hash            | string  | 32-byte **network** identity (`S0`), 64-char lowercase hex. A per-network constant; invariant across resize, commit, reset and restart |
 | bng_height                 | integer|null | BNG block height represented by the current trunk checkpoint |
 | bng_block_hash             | string|null | BNG block hash represented by the current trunk checkpoint |
 | branch_count               | integer | Number of active branches                        |
 | min_context_size           | integer | Protocol floor for accepted resize requests      |
 | resize_mode                | string  | Current resize mode (`synchronous-blocking`)     |
-| seed_empty_trunk           | boolean | Whether a fresh trunk is blob-seeded; an S0 input |
+| seed_empty_trunk           | boolean | Whether a fresh trunk is blob-seeded; an input to `network_s0_hash` |
 | resize_seed_blob_sha256    | string  | SHA256 digest of the configured resize seed blob |
 | resize_seed_blob_size_bytes| integer | Size of the configured resize seed blob in bytes |
 | persisted_height           | integer|null | Checkpoint height a restart would come back at |
@@ -103,7 +105,7 @@ Request body for `POST /admin/reset`. Required — the endpoint has no default b
 | -------------- | ------------ | ---------------------------------------------------- |
 | status         | string       | Always `"reset"` on success                          |
 | context_size   | integer      | Live context size after the reset                    |
-| trunk_hash     | string       | S0 for the reset `context_size` — see below          |
+| trunk_hash     | string       | The reset origin for the reset `context_size` — see below |
 | bng_height     | integer\|null | Always `null` after a reset                          |
 | bng_block_hash | string\|null  | Always `null` after a reset                          |
 | branch_count   | integer      | Always `0` — reset clears the branch registry        |
@@ -131,10 +133,10 @@ Request body for `POST /branches/{key}/rewind`.
 | tip_height         | integer      | Caller's view of the live tip; must equal the live checkpoint         |
 | tip_block_hash     | string       | Caller's view of the live tip hash; 64-char hex                       |
 | tip_context_size   | integer      | Logical size of the checkpoint named by the tip fields                |
-| back_to_height     | integer      | Target height; must be `< tip_height`                                 |
-| back_to_block_hash | string       | Target hash; 64-char hex                                              |
+| back_to_height     | integer\|null | Target height; must be `< tip_height`. **Null (with a null hash) targets `S0`** |
+| back_to_block_hash | string\|null  | Target hash; 64-char hex, or null together with `back_to_height` for `S0` |
 | back_to_context_size | integer    | Required journal-derived logical size of the target                   |
-| num_of_commits     | integer\|null | Optional cross-check; when set must equal `tip_height - back_to_height` |
+| num_of_commits     | integer\|null | Optional cross-check; when set must equal `tip_height - back_to_height`, or the full retained depth when targeting `S0` |
 
 Both context-size fields are required. They are fail-closed caller assertions: CTAM derives the
 tip and target sizes from pending resize transitions plus the retained journal, compares them
@@ -167,8 +169,8 @@ assertion differs.
 | branch_key         | integer | Rewound branch key                                            |
 | tip_height         | integer | Live tip height used as the source                            |
 | tip_block_hash     | string  | Live tip hash used as the source                              |
-| back_to_height     | integer | Historical checkpoint presented by the branch                |
-| back_to_block_hash | string  | Historical checkpoint hash                                    |
+| back_to_height     | integer\|null | Historical checkpoint presented by the branch; null for `S0` |
+| back_to_block_hash | string\|null  | Historical checkpoint hash; null for `S0`                    |
 | num_of_commits     | integer | Folded journal depth (`tip_height - back_to_height`)           |
 | overlay_entries    | integer | Entries in the collapsed symmetric-difference overlay         |
 | ctx_seed           | integer | Sliding-window seed at the historical checkpoint              |
@@ -817,28 +819,49 @@ TaggedHash(tag, msg) = SHA256( SHA256(tag) ‖ SHA256(tag) ‖ msg )
 
 The doubled tag prefix is exactly one SHA-256 block, so the midstate can be precomputed.
 
-### S0 — the initial state
+### S0 — the network identity
 
 ```
 tag = "BNG/CTAM/TrunkS0/1"
-msg = context_size:u64le ‖ resize_seed_blob_sha256:[32] ‖ seed_empty_trunk:u8
+msg = floor_context_size:u64le ‖ resize_seed_blob_sha256:[32] ‖ seed_empty_trunk:u8
 ```
 
-All three inputs are reported by `GET /status`, which is why that route gained `seed_empty_trunk`
-in 0.7.0. `seed_empty_trunk` is **not optional padding**: it selects whether a fresh trunk is
-zeroed or filled from the seed blob, so two nodes with the same blob and opposite settings of
+**All four inputs are per-network constants**, floor context size included: it is the protocol
+floor, pinned at 27 (`CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE`, `machine::DEFAULT_CONTEXT_SIZE`),
+and never the live `context_size`. That is what makes the value an identity rather than a
+position: BNG derives it from `chainparams` before the connection exists, and a server on another
+network cannot produce a matching one whatever it reports about itself. The live `context_size` is
+excluded deliberately — it moves with difficulty retargeting, so a handshake built on it would
+pass at startup and begin failing at the first retarget between two correctly configured peers.
+
+`seed_empty_trunk` is **not optional padding**: it selects whether a fresh trunk is zeroed or
+filled from the seed blob, so two nodes with the same blob and opposite settings of
 `always_preseed_random_state` hold materially different initial trunks. Without it they would
 compute an identical S0 and the divergence would stay silent.
 
-`trunk_hash == S0` is therefore an **exact** "no commits since the last reset" test — under the
-chain rule below it is unreachable any other way. This is why there is no `is_initial_state` flag
-on `/status`, and why none should be added: a second way to ask one question only invites the two
-answers to disagree.
+The server publishes its own value as **`network_s0_hash`** on `GET /status` (0.7.1). Compare
+that against the locally derived one; never adopt the server's. See
+[`03-admin.md`](03-admin.md#network-identity-handshake) for the three handshake outcomes.
 
-S0 is **derived live, not frozen at reset**. It is a function of `context_size`, and BNG's mining
-bootstrap is `POST /admin/reset` followed by a resize; a value captured at reset time would go
-stale on exactly that sequence. A machine that has committed keeps its chained identity across a
-resize.
+**Changed in 0.7.1.** 0.7.0 evaluated this preimage at the *live* `context_size` and called the
+result S0, which made it a function of chain state. The preimage, the tag and the fixed vectors
+are unchanged — only which `context_size` goes in, and there is now a field carrying the answer.
+
+### The reset origin — the same preimage at the live size
+
+The same function evaluated at the live `context_size` is what `POST /admin/reset` installs as
+`trunk_hash`, and what the chain below links off (`Machine::reset_trunk_hash`). It identifies a
+**trunk generation**, not a network.
+
+`trunk_hash ==` that value is an exact **"the trunk is at `S0`"** test. Under the chain rule below
+no commit can land on it, and the two ways to be there both *are* `S0`: a reset installs it, and
+(since 0.7.2) a rewind that unwinds the whole journal pops back onto it, restoring the recorded
+value along with the bits and the seed. This is why there is no `is_initial_state` flag on
+`/status`, and why none should be added: a second way to ask one question only invites the two
+answers to disagree. BNG resets at 27, where the reset origin and `network_s0_hash` coincide, so
+the test reads as `trunk_hash == network_s0_hash` off a single response with nothing recomputed.
+Resetting at another size makes them differ; that is a machine-level affordance for CTAM's own
+tests, not a BNG path.
 
 ### S1+ — one link per commit
 
@@ -896,13 +919,24 @@ reproduce the first two; the rest are recorded so a future divergence is attribu
 
 | Value | Inputs | Expected |
 |---|---|---|
-| S0 | `context_size 27`, blob digest all-zero, `seed_empty_trunk = false` | `6b0b2e812900329e7d5b3dc7f6549e23df9562584044e46b6210763662f3145c` |
-| S0 | `context_size 27`, blob digest all-zero, `seed_empty_trunk = true` | `4454e501b10b6e7e0d9b342ea6deea4da13bdf708267c8b6e25e672411fe4e7f` |
+| S0 | floor `27`, blob digest all-zero, `seed_empty_trunk = false` | `6b0b2e812900329e7d5b3dc7f6549e23df9562584044e46b6210763662f3145c` |
+| S0 | floor `27`, blob digest all-zero, `seed_empty_trunk = true` | `4454e501b10b6e7e0d9b342ea6deea4da13bdf708267c8b6e25e672411fe4e7f` |
+| **S0, shipped blob** | floor `27`, `b3f09ab7…63e1`, `seed_empty_trunk = false` | `c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9` |
+| **S0, shipped blob** | floor `27`, `b3f09ab7…63e1`, `seed_empty_trunk = true` | `d0b3eb3254f24b7f2854fe9c63614f8bf08009f825f48ab7c5462f9f36034ac7` |
 | branch_digest | states `{0:true, 5:false, 300:true}`, `context_size 27`, `last_ctx_seed Some(0x1234)`, one resize transition | `287395868b84df163d40e436ff84e7510931cc21fb88ea84b8693c95c5b94517` |
-| chain link | that digest over S0(27, zeros, true), checkpoint `(42, "ab"×32)`, `context_size 28` | `06946de8124f62acc4a53f29061f3ff1e60b4a5a4573bdd1c0787ffa676cc681` |
+| chain link | that digest over the origin at `(27, zeros, true)`, checkpoint `(42, "ab"×32)`, `context_size 28` | `06946de8124f62acc4a53f29061f3ff1e60b4a5a4573bdd1c0787ffa676cc681` |
+| chain link, no checkpoint | same, `checkpoint = None` | `45c76f882f717a41012341c2fcbb061a3e0a3ae7ec52e18ffb356c5331975cf0` |
 
-**Note the flag's effect.** The two S0 rows differ in one byte of preimage and share no structure
-in the output — which is the whole point.
+**Note the flag's effect.** The paired S0 rows differ in one byte of preimage and share no
+structure in the output — which is the whole point.
+
+The two **shipped-blob** rows are the real network identities: `b3f09ab7…63e1` is the digest of
+the `minrndseed.blob` every BNG network pins, so one of these two values is what a correctly
+configured server publishes as `network_s0_hash`. Which one depends on `always_preseed_random_state`
+— the harness starts CTAM with **no config file**, where the server's own default is `false`, while
+the shipped `config.toml` sets it `true`. A deployment using that config file is therefore not this
+network's server, and the handshake says so at startup instead of deriving different block ids in
+silence.
 
 ---
 

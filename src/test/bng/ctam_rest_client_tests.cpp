@@ -105,8 +105,7 @@ BOOST_AUTO_TEST_CASE(status_and_kept_branch_commit_smoke)
     BOOST_CHECK_EQUAL(commit.status, "committed");
 
     const auto committed_status = client.Status();
-    // The trunk identity is no longer the committed branch's key: since
-    // CTAM-0008 it chains from the previous identity and a digest of the
+    // The trunk identity chains from the previous identity and a digest of the
     // committed delta. What a commit must do is *move* it, and move it off S0.
     BOOST_CHECK(committed_status.trunk_hash != before_commit.trunk_hash);
     BOOST_CHECK(!CtamStatusIsAtInitialState(committed_status));
@@ -143,8 +142,8 @@ BOOST_AUTO_TEST_CASE(admin_context_resize_smoke)
     // function of context_size, so an uncommitted machine's identity is
     // *re-derived* by a resize; a machine with history keeps its chained
     // identity, which names the last committed trunk and not the live size.
-    // (CTAM-0008 §2. BNG's mining bootstrap is reset-then-resize, so the first
-    // branch is the one that actually runs.)
+    // BNG's mining bootstrap is reset-then-resize, so the first branch is the
+    // one that actually runs.
     if (CtamStatusIsAtInitialState(before)) {
         BOOST_CHECK(CtamStatusIsAtInitialState(grown_status));
         BOOST_CHECK(grown_status.trunk_hash != before.trunk_hash);

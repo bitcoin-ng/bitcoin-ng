@@ -130,4 +130,8 @@ segment's checkpoint commit; the post-commit status check enforces that.
   exceeded. Deeper divergence and the height-zero boundary use reset plus oldest-first replay.
   Plan against `rewind_usable_depth`, never against the configured `rewind_history_depth` — the
   0.6.0 default of 288 does not change that rule.
+  The **height-zero** half of that is a node-side choice, not a server limit: since CTAM 0.7.2 the
+  genesis commit is rewindable and `S0` is an addressable target (null `back_to_*`,
+  `rewind_can_reach_s0`). What the node does with that is unverified against 0.7.2 and is tracked
+  in [`../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md`](../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md).
 - One CTAM daemon per BNG node remains the supported state-ownership model.

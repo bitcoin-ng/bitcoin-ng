@@ -111,6 +111,8 @@ The rewind is validated before anything is allocated. A caller must be ready for
 | 409 | target branch is orphaned or non-empty | Caller bug: rewind wants a *fresh* branch |
 | 409 `reorg-metadata-required` | dirty rewind commit omitted replacement identity | Supply the adopted replacement tip, or discard and rebuild a pure-pop flow |
 | 409 `mining-job-running` (on commit) | a mining job is running | Stop the job, wait for terminal state, then commit |
+| 422 | one of `back_to_height` / `back_to_block_hash` is null and the other is not | `S0` is named by *both* being null (0.7.2); anything else is a height/hash target |
+| 409 | `S0` was requested but its operand has been evicted by `rewind_history_depth` | `rewind_can_reach_s0` was already `false`; reset + replay |
 
 The second row is the normal case, not an edge case: a commit elsewhere destroys the branch and
 shifts `k` by one ([OUC-004](../OUC-004-trunk-commit-impact/README.md)). Asserting `tip_*` is what

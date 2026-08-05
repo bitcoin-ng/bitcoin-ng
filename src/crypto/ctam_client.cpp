@@ -247,18 +247,21 @@ std::string RequireJSONString(const UniValue& response, std::string_view field, 
     return response[field_name].get_str();
 }
 
+//! The CTAM release BNG requires. Every trunk identity this client parses is
+//! published from this release on, so a missing one means the wrong server.
+constexpr std::string_view MIN_CTAM_VERSION{"0.7.1"};
+
 //! Parse a CTAM trunk identity: 64 hex characters, either case on the wire.
 //!
-//! The version hint in the error matters. Against a pre-0.7.0 server this field
-//! is a JSON number named `trunk_key`, so the failure is "you are talking to
-//! the wrong CTAM" -- which a bare missing-field message does not convey, and
-//! which is the first thing to check when a node will not start.
+//! A missing or non-string field means the server does not publish it, so the
+//! error names the release that does: "wrong CTAM" is the first thing to check
+//! when a node will not start, and a bare missing-field message does not say it.
 CtamTrunkHash RequireJSONTrunkHash(const UniValue& response, std::string_view field, std::string_view endpoint)
 {
     const std::string field_name{field};
     if (!response.exists(field_name) || !response[field_name].isStr()) {
         throw std::runtime_error("CTAM " + std::string(endpoint) + " did not return string " + field_name +
-                                 "; a CTAM server older than 0.7.0 cannot be used (CTAM-0008)");
+                                 "; this requires a CTAM server of at least " + std::string(MIN_CTAM_VERSION));
     }
     const auto parsed{CtamTrunkHashFromHex(response[field_name].get_str())};
     if (!parsed) {
@@ -398,6 +401,7 @@ CtamRestClient::StatusResult ParseStatus(const UniValue& response, std::string_v
         .backing_context_size = RequireJSONUInt32(response, "backing_context_size", endpoint),
         .required_backing_context_size = RequireJSONUInt32(response, "required_backing_context_size", endpoint),
         .trunk_hash = RequireJSONTrunkHash(response, "trunk_hash", endpoint),
+        .network_s0_hash = RequireJSONTrunkHash(response, "network_s0_hash", endpoint),
         .bng_height = ParseOptionalUInt64(response, "bng_height", endpoint),
         .bng_block_hash = ParseOptionalString(response, "bng_block_hash", endpoint),
         .branch_count = RequireJSONUInt64(response, "branch_count", endpoint),
@@ -1093,12 +1097,9 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
     return status;
 }
 
-bool CtamStatusIsAtInitialState(const CtamRestClient::StatusResult& status, std::string_view s0_tag)
+bool CtamStatusIsAtInitialState(const CtamRestClient::StatusResult& status)
 {
-    const auto blob_digest{CtamTrunkHashFromHex(status.resize_seed_blob_sha256)};
-    if (!blob_digest) return false;
-    return status.trunk_hash ==
-           ComputeCtamS0(s0_tag, status.context_size, *blob_digest, status.seed_empty_trunk);
+    return status.trunk_hash == status.network_s0_hash;
 }
 
 CtamChainRebuild::CtamChainRebuild(const CtamRestClient& client, uint64_t base_height, std::string base_hash)
@@ -1108,17 +1109,8 @@ CtamChainRebuild::CtamChainRebuild(const CtamRestClient& client, uint64_t base_h
     if (status.status != "running") {
         throw std::runtime_error("CTAM chain rebuild requires a running daemon");
     }
-    if (base_height == 0) {
-        // Genesis is uncommitted, so BNG height 0's trunk state is S0, and S0
-        // carries no BNG metadata -- there is nothing to compare m_tip_hash
-        // against here. (That genesis *should* be committed, making this an
-        // ordinary height, is spec/08-genesis-and-height-zero.md §7.)
-        if (!CtamStatusIsAtInitialState(status) || status.bng_height || status.bng_block_hash) {
-            throw std::runtime_error(
-                "CTAM chain rebuild from BNG height 0 requires the CTAM server's initial trunk state");
-        }
-    } else if (!status.bng_height || *status.bng_height != base_height ||
-               !status.bng_block_hash || *status.bng_block_hash != m_tip_hash) {
+    if (!status.bng_height || *status.bng_height != base_height ||
+        !status.bng_block_hash || *status.bng_block_hash != m_tip_hash) {
         throw std::runtime_error(strprintf(
             "CTAM chain rebuild base is BNG height %u (%s) but the trunk sits elsewhere",
             base_height, m_tip_hash));

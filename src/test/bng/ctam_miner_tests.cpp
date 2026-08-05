@@ -202,11 +202,23 @@ private:
     bool m_unexpected{false};
 };
 
+//! This network's genesis block id, for fixtures that need a real one.
+//!
+//! Read from chainparams rather than written as a literal: a block id is a
+//! CTA-SHA256 digest, so it changes whenever the network's genesis is re-mined,
+//! and a pasted constant would go stale silently. Fixtures that only need *some*
+//! 32-byte value should not use this -- they should use an obviously synthetic
+//! one, so a reader can tell which fixtures are claiming to be genesis.
+uint256 GenesisId()
+{
+    return Params().GetConsensus().hashGenesisBlock;
+}
+
 //! A stand-in chained trunk identity for a fixture modelling a trunk that has
 //! **committed** something.
 //!
 //! Deliberately not S0: a machine with history never reports it, and a fixture
-//! that did would make IsCtamInitialState() answer true for a trunk sitting at
+//! that did would make CtamIsAtInitialState() answer true for a trunk sitting at
 //! a real height -- a state no CTAM server can be in. Derived from the height
 //! so consecutive checkpoints differ, which is what lets a test assert that the
 //! trunk moved.
@@ -215,9 +227,9 @@ std::string CommittedTrunkHashJson(uint64_t bng_height)
     return strprintf("%064x", 0xC0FFEE0000ULL + bng_height);
 }
 
-std::string StatusJson(uint64_t bng_height = 0, std::string bng_block_hash = uint256::ONE.ToString(), uint32_t context_size = CTAM_CONTEXT_SIZE)
+std::string StatusJson(uint64_t bng_height = 0, std::string bng_block_hash = GenesisId().ToString(), uint32_t context_size = CTAM_CONTEXT_SIZE)
 {
-    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"%s","bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"%s","network_s0_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
                      context_size, context_size, context_size, CommittedTrunkHashJson(bng_height),
                      bng_height, bng_block_hash, bng_height, bng_block_hash);
 }
@@ -227,7 +239,7 @@ std::string StatusJsonWithRewind(uint64_t bng_height, const uint256& bng_block_h
                                  uint64_t rewind_oldest_height, const uint256& rewind_oldest_hash,
                                  uint32_t rewind_oldest_context_size)
 {
-    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"%s","bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":%u,"rewind_usable_depth":%u,"rewind_oldest_height":%u,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":%u,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"%s","network_s0_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":%u,"rewind_usable_depth":%u,"rewind_oldest_height":%u,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":%u,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
                      context_size, context_size, context_size, CommittedTrunkHashJson(bng_height),
                      bng_height, bng_block_hash.ToString(),
                      rewind_usable_depth, rewind_usable_depth, rewind_oldest_height,
@@ -237,13 +249,16 @@ std::string StatusJsonWithRewind(uint64_t bng_height, const uint256& bng_block_h
 
 std::string StatusJsonWithoutBngMetadata()
 {
-    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_height":null,"bng_block_hash":null,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","network_s0_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_height":null,"bng_block_hash":null,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
                      CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE);
 }
 
+//! A trunk that holds a committed block but has not persisted it. The only
+//! fixture for the post-commit persistence check, so it carries the metadata a
+//! committed trunk really reports.
 std::string StatusJsonOutOfSync()
 {
-    std::string status{StatusJsonWithoutBngMetadata()};
+    std::string status{StatusJson()};
     const std::string healthy{R"("state_in_sync":true)"};
     const auto position{status.find(healthy)};
     if (position == std::string::npos) throw std::runtime_error("mock status lacks state_in_sync");
@@ -253,13 +268,13 @@ std::string StatusJsonOutOfSync()
 
 std::string StatusJsonWithoutHeight()
 {
-    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
-                     CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, uint256::ONE.ToString());
+    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","network_s0_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
+                     CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, GenesisId().ToString());
 }
 
 std::string StatusJsonWithoutBlockHash()
 {
-    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_height":0,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":0,"persisted_block_hash":null,"state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","network_s0_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_height":0,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":0,"persisted_block_hash":null,"state_in_sync":true})",
                      CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE);
 }
 
@@ -292,8 +307,8 @@ CBlockHeader Header()
 {
     CBlockHeader header;
     header.nVersion = 4;
-    header.hashPrevBlock = uint256::ONE;
-    header.hashMerkleRoot = uint256::ONE;
+    header.hashPrevBlock = GenesisId();
+    header.hashMerkleRoot = GenesisId();
     header.nTime = 1'700'000'000;
     header.nBits = EASY_ENERGY_DIFFICULTY;
     header.nMajorWorkCtxSize = CTAM_CONTEXT_SIZE;
@@ -414,7 +429,7 @@ BOOST_AUTO_TEST_CASE(options_difficulty_and_header_work)
     BOOST_CHECK_EQUAL(work.nonce_offset, BNG_HEADER_V2_NONCE_OFFSET);
 }
 
-BOOST_AUTO_TEST_CASE(genesis_pow_hash_uses_ctam_zero_state)
+BOOST_AUTO_TEST_CASE(genesis_pow_hash_derives_from_the_initial_trunk_state)
 {
     static constexpr std::string_view DIGEST{
         "0102030405060708090001020304050607080900010203040506070809000102"};
@@ -440,12 +455,11 @@ BOOST_AUTO_TEST_CASE(genesis_pow_hash_uses_ctam_zero_state)
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
-//! CTAM 0.5.1 byte-order fix. A proof-of-work digest is a little-endian 256-bit
-//! integer, exactly as Bitcoin Core reads a block hash. The two vectors below are
-//! chosen so the two readings disagree, so reverting to the old big-endian
-//! comparison flips both assertions instead of passing quietly. The daemon pins
-//! the same rule in its rest_mining.rs / rest_crypto_mine_csha256.rs tests; the
-//! two sides must never diverge.
+//! A proof-of-work digest is a little-endian 256-bit integer, exactly as Bitcoin
+//! Core reads a block hash. The two vectors below are chosen so the two readings
+//! disagree, so a big-endian comparison flips both assertions instead of passing
+//! quietly. The CTAM server pins the same rule in its rest_mining.rs /
+//! rest_crypto_mine_csha256.rs tests; the two sides must never diverge.
 BOOST_AUTO_TEST_CASE(digest_meets_target_reads_the_digest_little_endian)
 {
     constexpr unsigned int bits{0x1d00ffff}; // target = 0xffff * 256^26
@@ -489,9 +503,9 @@ BOOST_AUTO_TEST_CASE(digest_meets_target_rejects_unusable_compact_targets)
 
 BOOST_AUTO_TEST_CASE(client_0_5_status_branch_and_problem_surfaces)
 {
-    const std::string tip_hash{uint256::ONE.ToString()};
+    const std::string tip_hash{GenesisId().ToString()};
     const std::string status_json{strprintf(
-        R"({"ctam_version":"0.7.0","status":"running","context_size":28,"backing_context_size":29,"required_backing_context_size":29,"trunk_hash":"7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2","bng_height":103,"bng_block_hash":"%s","branch_count":1,"rewind_depth":4,"rewind_usable_depth":3,"rewind_oldest_height":100,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":27,"pending_context_resizes":1,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":102,"persisted_block_hash":"%s","state_in_sync":false})",
+        R"({"ctam_version":"0.7.0","status":"running","context_size":28,"backing_context_size":29,"required_backing_context_size":29,"trunk_hash":"7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2","network_s0_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_height":103,"bng_block_hash":"%s","branch_count":1,"rewind_depth":4,"rewind_usable_depth":3,"rewind_oldest_height":100,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":27,"pending_context_resizes":1,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":102,"persisted_block_hash":"%s","state_in_sync":false})",
         tip_hash, tip_hash, tip_hash)};
     MockCtamServer server{{
         {EVHTTP_REQ_GET, "/status", status_json},
@@ -572,7 +586,7 @@ BOOST_AUTO_TEST_CASE(client_0_5_status_branch_and_problem_surfaces)
 
 BOOST_AUTO_TEST_CASE(client_0_5_rewind_is_create_rewind_pure_pop)
 {
-    const std::string tip_hash{uint256::ONE.ToString()};
+    const std::string tip_hash{GenesisId().ToString()};
     const std::string target_hash{"0000000000000000000000000000000000000000000000000000000000000002"};
     MockCtamServer server{{
         {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":12})"},
@@ -608,7 +622,7 @@ BOOST_AUTO_TEST_CASE(client_0_5_rewind_is_create_rewind_pure_pop)
 
 BOOST_AUTO_TEST_CASE(client_rewind_infers_folded_fast_forward_depth)
 {
-    const std::string tip_hash{uint256::ONE.ToString()};
+    const std::string tip_hash{GenesisId().ToString()};
     const std::string target_hash{"0000000000000000000000000000000000000000000000000000000000000002"};
     MockCtamServer server{{
         {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":12})"},
@@ -635,7 +649,7 @@ BOOST_AUTO_TEST_CASE(client_rewind_infers_folded_fast_forward_depth)
 
 BOOST_AUTO_TEST_CASE(client_0_5_admin_persistence_reset_and_resize_surfaces)
 {
-    const std::string tip_hash{uint256::ONE.ToString()};
+    const std::string tip_hash{GenesisId().ToString()};
     MockCtamServer server{{
         {EVHTTP_REQ_GET, "/admin/state",
          strprintf(R"({"present":true,"state_path":"/var/lib/ctam","format_version":6,"generation":12,"context_size":27,"trunk_hash":"7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2","checkpoint_height":103,"checkpoint_block_hash":"%s","branch_count":0,"rewind_depth":16,"bytes_on_disk":16781312,"modified_unix":1753000000,"in_sync":false,"last_save_error":"disk full"})",
@@ -706,7 +720,7 @@ BOOST_AUTO_TEST_CASE(client_0_5_admin_persistence_reset_and_resize_surfaces)
 
 BOOST_AUTO_TEST_CASE(replay_fast_forward_segments_at_epoch_runway_and_tip_tail)
 {
-    const std::string hash{uint256::ONE.ToString()};
+    const std::string hash{GenesisId().ToString()};
     std::deque<MockReply> replies;
     replies.push_back({EVHTTP_REQ_GET, "/status", StatusJson(0, hash, 27)});
 
@@ -816,7 +830,7 @@ BOOST_AUTO_TEST_CASE(replay_fast_forward_segments_at_epoch_runway_and_tip_tail)
 
 BOOST_AUTO_TEST_CASE(replay_applies_shrink_then_regrow_in_checkpoint_order)
 {
-    const std::string hash{uint256::ONE.ToString()};
+    const std::string hash{GenesisId().ToString()};
     MockCtamServer server{{
         {EVHTTP_REQ_GET, "/status", StatusJson(0, hash, 27)},
         {EVHTTP_REQ_POST, "/admin/context-size", R"({"old":27,"new":28,"old_backing_context_size":27,"new_backing_context_size":28})"},
@@ -878,7 +892,7 @@ BOOST_AUTO_TEST_CASE(replay_applies_shrink_then_regrow_in_checkpoint_order)
 //! in-flight branch.
 BOOST_AUTO_TEST_CASE(replay_observer_sees_every_step_digest_before_its_commit)
 {
-    const std::string hash{uint256::ONE.ToString()};
+    const std::string hash{GenesisId().ToString()};
     const std::array<unsigned char, 1> work_1{1};
     const std::array<unsigned char, 1> work_2{2};
     const CTAMDifficultyTriple difficulty{
@@ -941,13 +955,13 @@ BOOST_AUTO_TEST_CASE(replay_observer_sees_every_step_digest_before_its_commit)
 BOOST_AUTO_TEST_CASE(solve_header_commits_winning_branch)
 {
     MockCtamServer server{{
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
         {EVHTTP_REQ_POST, "/mining", JobJson("running", false, 42, false, "null", 0)},
         {EVHTTP_REQ_GET, "/mining/1", JobJson("completed", true, 42, true, "7", 8)},
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
         {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":43,"branch_kept":false,"injection_rounds_difficulty":16,"rounds":64})"},
         {EVHTTP_REQ_POST, "/branches/42/commit", R"({"status":"committed"})"},
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
     }};
 
     CBlockHeader header = Header();
@@ -955,7 +969,7 @@ BOOST_AUTO_TEST_CASE(solve_header_commits_winning_branch)
     uint64_t max_tries{100};
     ArgsManager args;
     ConfigureArgs(args, server);
-    BOOST_CHECK(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE, &pow_hash));
+    BOOST_CHECK(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, GenesisId(), &pow_hash));
     BOOST_CHECK_EQUAL(header.nNonce, 7U);
     BOOST_CHECK_EQUAL(max_tries, 92U);
 
@@ -988,14 +1002,14 @@ BOOST_AUTO_TEST_CASE(solve_header_commits_winning_branch)
 BOOST_AUTO_TEST_CASE(solve_header_retries_same_job_after_poll_timeout)
 {
     MockCtamServer server{{
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
         {EVHTTP_REQ_POST, "/mining", JobJson("running", false, 42, false, "null", 0)},
         {EVHTTP_REQ_GET, "/mining/1", "", HTTP_OK, std::chrono::milliseconds{0}, /*drop=*/true},
         {EVHTTP_REQ_GET, "/mining/1", JobJson("completed", true, 42, true, "7", 8)},
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
         {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":43,"branch_kept":false,"injection_rounds_difficulty":16,"rounds":64})"},
         {EVHTTP_REQ_POST, "/branches/42/commit", R"({"status":"committed"})"},
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
     }};
 
     CBlockHeader header = Header();
@@ -1008,7 +1022,7 @@ BOOST_AUTO_TEST_CASE(solve_header_retries_same_job_after_poll_timeout)
     // races the very first /status.
     args.ForceSetArg("-ctamtimeoutms", "250");
 
-    BOOST_CHECK(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE));
+    BOOST_CHECK(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, GenesisId()));
     BOOST_CHECK_EQUAL(header.nNonce, 7U);
     BOOST_CHECK_EQUAL(max_tries, 92U);
 
@@ -1023,10 +1037,10 @@ BOOST_AUTO_TEST_CASE(solve_header_retries_same_job_after_poll_timeout)
 BOOST_AUTO_TEST_CASE(solve_header_detects_persistence_lag_after_commit)
 {
     MockCtamServer server{{
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
         {EVHTTP_REQ_POST, "/mining", JobJson("running", false, 42, false, "null", 0)},
         {EVHTTP_REQ_GET, "/mining/1", JobJson("completed", true, 42, true, "7", 8)},
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
         {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":43,"branch_kept":false,"injection_rounds_difficulty":16,"rounds":64})"},
         {EVHTTP_REQ_POST, "/branches/42/commit", R"({"status":"committed"})"},
         {EVHTTP_REQ_GET, "/status", StatusJsonOutOfSync()},
@@ -1038,7 +1052,7 @@ BOOST_AUTO_TEST_CASE(solve_header_detects_persistence_lag_after_commit)
     ConfigureArgs(args, server);
     BOOST_CHECK_THROW(
         node::CtamMiningBackend{args}.SolveHeader(
-            m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE),
+            m_interrupt, header, max_tries, /*expected_trunk_height=*/0, GenesisId()),
         std::runtime_error);
     BOOST_CHECK_EQUAL(header.nNonce, 0U);
     BOOST_CHECK(HasRequestPath(server.Requests(), "/branches/42/commit"));
@@ -1058,7 +1072,7 @@ BOOST_AUTO_TEST_CASE(solve_header_rejects_unavailable_ctam_server_without_fallba
     ArgsManager args;
     args.ForceSetArg("-ctamresturl", unavailable_url);
     args.ForceSetArg("-ctamtimeoutms", "1");
-    BOOST_CHECK_THROW(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE), std::runtime_error);
+    BOOST_CHECK_THROW(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, GenesisId()), std::runtime_error);
     BOOST_CHECK_EQUAL(header.nNonce, 0U);
     BOOST_CHECK_EQUAL(max_tries, 100U);
 }
@@ -1090,7 +1104,7 @@ BOOST_AUTO_TEST_CASE(mining_preflight_rejects_stale_ctam_trunk_without_starting_
         uint64_t max_tries{100};
         ArgsManager args;
         ConfigureArgs(args, server);
-        BOOST_CHECK_THROW(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE), std::runtime_error);
+        BOOST_CHECK_THROW(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, GenesisId()), std::runtime_error);
         BOOST_CHECK_EQUAL(header.nNonce, 0U);
         BOOST_CHECK_EQUAL(max_tries, 100U);
 
@@ -1115,7 +1129,7 @@ BOOST_AUTO_TEST_CASE(stopped_and_exhausted_jobs_do_not_commit)
         uint64_t max_tries{100};
         ArgsManager args;
         ConfigureArgs(args, server);
-        BOOST_CHECK(!node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE));
+        BOOST_CHECK(!node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, GenesisId()));
         BOOST_CHECK_EQUAL(header.nNonce, 0U);
         BOOST_CHECK_EQUAL(max_tries, 97U);
         BOOST_CHECK(!HasBranchCommitRequest(server.Requests()));
@@ -1132,7 +1146,7 @@ BOOST_AUTO_TEST_CASE(stopped_and_exhausted_jobs_do_not_commit)
         uint64_t max_tries{100};
         ArgsManager args;
         ConfigureArgs(args, server);
-        BOOST_CHECK(!node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE));
+        BOOST_CHECK(!node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, GenesisId()));
         BOOST_CHECK_EQUAL(header.nNonce, 0U);
         BOOST_CHECK_EQUAL(max_tries, 0U);
         BOOST_CHECK(!HasBranchCommitRequest(server.Requests()));
@@ -1158,7 +1172,7 @@ BOOST_AUTO_TEST_CASE(tip_change_stops_active_mining_job)
     std::exception_ptr failure;
     std::thread miner{[&] {
         try {
-            solved = backend.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE);
+            solved = backend.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, GenesisId());
         } catch (...) {
             failure = std::current_exception();
         }
@@ -1196,7 +1210,7 @@ BOOST_AUTO_TEST_CASE(malformed_winning_job_is_rejected)
     uint64_t max_tries{100};
     ArgsManager args;
     ConfigureArgs(args, server);
-    BOOST_CHECK_THROW(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE), std::runtime_error);
+    BOOST_CHECK_THROW(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, GenesisId()), std::runtime_error);
     BOOST_CHECK_EQUAL(header.nNonce, 0U);
     BOOST_CHECK(!HasBranchCommitRequest(server.Requests()));
 }
@@ -1205,7 +1219,7 @@ BOOST_AUTO_TEST_CASE(winning_job_rechecks_ctam_trunk_before_replay_and_commit)
 {
     for (const auto& stale_status : {
              StatusJson(/*bng_height=*/0, /*bng_block_hash=*/uint256::ZERO.ToString()),
-             StatusJson(/*bng_height=*/0, /*bng_block_hash=*/uint256::ONE.ToString(), /*context_size=*/CTAM_CONTEXT_SIZE + 1),
+             StatusJson(/*bng_height=*/0, /*bng_block_hash=*/GenesisId().ToString(), /*context_size=*/CTAM_CONTEXT_SIZE + 1),
          }) {
         MockCtamServer server{{
             {EVHTTP_REQ_GET, "/status", StatusJson()},
@@ -1218,7 +1232,7 @@ BOOST_AUTO_TEST_CASE(winning_job_rechecks_ctam_trunk_before_replay_and_commit)
         uint64_t max_tries{100};
         ArgsManager args;
         ConfigureArgs(args, server);
-        BOOST_CHECK_THROW(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, uint256::ONE), std::runtime_error);
+        BOOST_CHECK_THROW(node::CtamMiningBackend{args}.SolveHeader(m_interrupt, header, max_tries, /*expected_trunk_height=*/0, GenesisId()), std::runtime_error);
         BOOST_CHECK_EQUAL(header.nNonce, 0U);
 
         const auto requests = server.Requests();
@@ -1245,7 +1259,7 @@ BOOST_AUTO_TEST_CASE(verify_header_uses_disposable_parent_branch_and_retains_lin
     const CBlockHeader header = Header();
     ArgsManager args;
     ConfigureArgs(args, server);
-    BOOST_CHECK(VerifyHeaderForTest(node::CtamMiningBackend{args}, header, /*expected_trunk_height=*/0, uint256::ONE));
+    BOOST_CHECK(VerifyHeaderForTest(node::CtamMiningBackend{args}, header, /*expected_trunk_height=*/0, GenesisId()));
 
     const auto requests = server.Requests();
     BOOST_REQUIRE_EQUAL(requests.size(), 4U);
@@ -1254,14 +1268,14 @@ BOOST_AUTO_TEST_CASE(verify_header_uses_disposable_parent_branch_and_retains_lin
     BOOST_CHECK_EQUAL(requests[3].path, "/branches/1");
     const UniValue branch_request = ParseBody(requests[1].body);
     BOOST_CHECK_EQUAL(branch_request["expect_height"].getInt<int>(), 0);
-    BOOST_CHECK_EQUAL(branch_request["expect_block_hash"].get_str(), uint256::ONE.ToString());
+    BOOST_CHECK_EQUAL(branch_request["expect_block_hash"].get_str(), GenesisId().ToString());
     const UniValue verify_request = ParseBody(requests[2].body);
     BOOST_CHECK(verify_request.exists("payload_hex"));
     BOOST_CHECK(!verify_request.exists("nonce_start"));
     BOOST_CHECK(!verify_request.exists("nonce_end"));
     BOOST_CHECK_EQUAL(verify_request["clone_from"].getInt<int>(), 1);
     BOOST_CHECK_EQUAL(verify_request["expect_height"].getInt<int>(), 0);
-    BOOST_CHECK_EQUAL(verify_request["expect_block_hash"].get_str(), uint256::ONE.ToString());
+    BOOST_CHECK_EQUAL(verify_request["expect_block_hash"].get_str(), GenesisId().ToString());
     BOOST_REQUIRE(verify_request["keep_branch"].isBool());
     BOOST_CHECK(verify_request["keep_branch"].get_bool());
     BOOST_CHECK(!server.SawUnexpectedRequest());
@@ -1270,7 +1284,7 @@ BOOST_AUTO_TEST_CASE(verify_header_uses_disposable_parent_branch_and_retains_lin
 BOOST_AUTO_TEST_CASE(verify_header_rewinds_to_off_tip_parent_without_mutating_trunk)
 {
     const uint256 trunk_hash{uint256::ZERO};
-    const uint256 parent_hash{uint256::ONE};
+    const uint256 parent_hash{GenesisId()};
     MockCtamServer server{{
         {EVHTTP_REQ_GET, "/status",
          StatusJsonWithRewind(/*bng_height=*/3, trunk_hash, /*context_size=*/28,
@@ -1387,7 +1401,7 @@ BOOST_AUTO_TEST_CASE(verify_header_rewinds_to_common_ancestor_and_replays_compet
 BOOST_AUTO_TEST_CASE(verify_header_rejects_wrong_rewind_response_metadata)
 {
     const uint256 trunk_hash{uint256::ZERO};
-    const uint256 parent_hash{uint256::ONE};
+    const uint256 parent_hash{GenesisId()};
     MockCtamServer server{{
         {EVHTTP_REQ_GET, "/status",
          StatusJsonWithRewind(/*bng_height=*/3, trunk_hash, /*context_size=*/28,
@@ -1430,7 +1444,7 @@ BOOST_AUTO_TEST_CASE(verify_ordered_headers_chain_one_retained_lineage)
     ArgsManager args;
     ConfigureArgs(args, server);
     node::CtamMiningBackend backend{args};
-    const auto first_result{VerifyHeaderForTest(backend, first, /*expected_parent_height=*/0, uint256::ONE)};
+    const auto first_result{VerifyHeaderForTest(backend, first, /*expected_parent_height=*/0, GenesisId())};
     BOOST_REQUIRE(first_result);
     second.hashPrevBlock = first_result.pow_hash;
     BOOST_CHECK(VerifyHeaderForTest(backend, second, /*expected_parent_height=*/1, first_result.pow_hash,
@@ -1445,20 +1459,20 @@ BOOST_AUTO_TEST_CASE(verify_ordered_headers_chain_one_retained_lineage)
     BOOST_REQUIRE(second_verify_request["keep_branch"].isBool());
     BOOST_CHECK(second_verify_request["keep_branch"].get_bool());
     BOOST_CHECK_EQUAL(second_verify_request["expect_height"].getInt<uint64_t>(), 0U);
-    BOOST_CHECK_EQUAL(second_verify_request["expect_block_hash"].get_str(), uint256::ONE.ToString());
+    BOOST_CHECK_EQUAL(second_verify_request["expect_block_hash"].get_str(), GenesisId().ToString());
     BOOST_CHECK(!HasVerificationForbiddenMutation(requests));
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
-BOOST_AUTO_TEST_CASE(verify_first_header_maps_genesis_to_ctam_zero_state)
+//! A header whose parent is genesis takes the ordinary trunk-position path.
+//!
+//! Genesis is committed, so the trunk names it like any other block and the
+//! fork carries the same (height, hash) precondition every other height gets.
+BOOST_AUTO_TEST_CASE(verify_first_header_forks_from_the_committed_genesis_checkpoint)
 {
     MockCtamServer server{{
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_GET, "/status", StatusJson()},
         {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":2})"},
-        // The fork's own report of which trunk generation it landed on. S0 has
-        // no (height, hash) pair to pass as a tip precondition, so this is how
-        // the path fails closed on a trunk that moved under it.
-        {EVHTTP_REQ_GET, "/branches/2", R"({"key":2,"name":null,"parent_trunk_hash":")" "c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9" R"(","context_size":27,"orphan":false,"cxor_count":0,"overlay_entries":0,"last_ctx_seed":null,"rewind":null})"},
         {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":10,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
         {EVHTTP_REQ_DELETE, "/branches/2", R"({"status":"deleted","branch_key":2})"},
     }};
@@ -1466,54 +1480,16 @@ BOOST_AUTO_TEST_CASE(verify_first_header_maps_genesis_to_ctam_zero_state)
     const CBlockHeader header = Header();
     ArgsManager args;
     ConfigureArgs(args, server);
-    BOOST_CHECK(VerifyHeaderForTest(node::CtamMiningBackend{args}, 
-        header, /*expected_parent_height=*/0, uint256::ONE, CTAM_CONTEXT_SIZE));
+    BOOST_CHECK(VerifyHeaderForTest(node::CtamMiningBackend{args},
+        header, /*expected_parent_height=*/0, GenesisId(), CTAM_CONTEXT_SIZE));
 
     const auto requests = server.Requests();
-    BOOST_REQUIRE_EQUAL(requests.size(), 5U);
+    BOOST_REQUIRE_EQUAL(requests.size(), 4U);
     const UniValue branch_request = ParseBody(requests[1].body);
-    BOOST_CHECK(!branch_request.exists("expect_height"));
-    BOOST_CHECK(!branch_request.exists("expect_block_hash"));
-    BOOST_CHECK_EQUAL(requests[2].path, "/branches/2");
-    const UniValue verify_request = ParseBody(requests[3].body);
+    BOOST_CHECK_EQUAL(branch_request["expect_height"].getInt<uint64_t>(), 0U);
+    BOOST_CHECK_EQUAL(branch_request["expect_block_hash"].get_str(), GenesisId().ToString());
+    const UniValue verify_request = ParseBody(requests[2].body);
     BOOST_CHECK_EQUAL(verify_request["clone_from"].getInt<int>(), 2);
-    BOOST_CHECK(!verify_request.exists("expect_height"));
-    BOOST_CHECK(!verify_request.exists("expect_block_hash"));
-    BOOST_CHECK(!server.SawUnexpectedRequest());
-}
-
-//! The repair for the one verification path that used to fail open.
-//!
-//! A trunk that moved between the /status read and the fork gives the branch a
-//! different parent_trunk_hash. Before CTAM-0008 there was nothing to compare,
-//! because S0 had no identity and no (height, hash) pair to pass as a
-//! precondition, so the header was verified against whatever the trunk had
-//! become. See spec/08-genesis-and-height-zero.md §6.1 defect 2.
-BOOST_AUTO_TEST_CASE(verify_genesis_parent_fails_closed_when_the_trunk_moved)
-{
-    MockCtamServer server{{
-        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
-        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":2})"},
-        // Forked off a trunk that is no longer S0: something committed between
-        // the status read and the fork.
-        {EVHTTP_REQ_GET, "/branches/2", R"({"key":2,"name":null,"parent_trunk_hash":"00000000c0ffee0000000000000000000000000000000000000000000000002a","context_size":27,"orphan":false,"cxor_count":0,"overlay_entries":0,"last_ctx_seed":null,"rewind":null})"},
-        {EVHTTP_REQ_DELETE, "/branches/2", R"({"status":"deleted","branch_key":2})"},
-    }};
-
-    const CBlockHeader header = Header();
-    ArgsManager args;
-    ConfigureArgs(args, server);
-    const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args},
-        header, /*expected_parent_height=*/0, uint256::ONE)};
-
-    // Cannot-tell, not invalid: the trunk moved, the header was never hashed,
-    // and nothing was learned about the header itself.
-    BOOST_CHECK(result.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH);
-    BOOST_CHECK(result.status != node::CtamVerificationStatus::INVALID_HEADER);
-
-    const auto requests = server.Requests();
-    BOOST_CHECK(!HasRequestPath(requests, "/crypto/cta_sha256"));
-    BOOST_CHECK(!HasBranchCommitRequest(requests));
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
@@ -1535,7 +1511,7 @@ BOOST_AUTO_TEST_CASE(verify_header_rebuilds_once_after_tip_mismatch)
     ArgsManager args;
     ConfigureArgs(args, server);
     const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
-        header, /*expected_parent_height=*/0, uint256::ONE)};
+        header, /*expected_parent_height=*/0, GenesisId())};
     BOOST_CHECK(result);
     BOOST_CHECK(result.status == node::CtamVerificationStatus::VALID);
 
@@ -1547,7 +1523,7 @@ BOOST_AUTO_TEST_CASE(verify_header_rebuilds_once_after_tip_mismatch)
     for (const size_t request_index : {size_t{2}, size_t{6}}) {
         const UniValue body{ParseBody(requests[request_index].body)};
         BOOST_CHECK_EQUAL(body["expect_height"].getInt<int>(), 0);
-        BOOST_CHECK_EQUAL(body["expect_block_hash"].get_str(), uint256::ONE.ToString());
+        BOOST_CHECK_EQUAL(body["expect_block_hash"].get_str(), GenesisId().ToString());
     }
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
@@ -1565,7 +1541,7 @@ BOOST_AUTO_TEST_CASE(verify_header_failure_taxonomy)
         ArgsManager args;
         ConfigureArgs(args, server);
         const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
-            Header(), /*expected_parent_height=*/0, uint256::ONE)};
+            Header(), /*expected_parent_height=*/0, GenesisId())};
         BOOST_CHECK(result.status == node::CtamVerificationStatus::INVALID_HEADER);
         BOOST_CHECK(result.problem_code.empty());
         BOOST_CHECK(!server.SawUnexpectedRequest());
@@ -1582,7 +1558,7 @@ BOOST_AUTO_TEST_CASE(verify_header_failure_taxonomy)
         ArgsManager args;
         ConfigureArgs(args, server);
         const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
-            Header(), /*expected_parent_height=*/0, uint256::ONE)};
+            Header(), /*expected_parent_height=*/0, GenesisId())};
         BOOST_CHECK(result.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH);
         BOOST_CHECK_EQUAL(result.problem_code, "context-size-mismatch");
         BOOST_CHECK(!server.SawUnexpectedRequest());
@@ -1597,7 +1573,7 @@ BOOST_AUTO_TEST_CASE(verify_header_failure_taxonomy)
     unavailable_args.ForceSetArg("-ctamresturl", unavailable_url);
     unavailable_args.ForceSetArg("-ctamtimeoutms", "1");
     const auto unavailable{VerifyHeaderForTest(node::CtamMiningBackend{unavailable_args}, 
-        Header(), /*expected_parent_height=*/0, uint256::ONE)};
+        Header(), /*expected_parent_height=*/0, GenesisId())};
     BOOST_CHECK(unavailable.status == node::CtamVerificationStatus::BACKEND_UNAVAILABLE);
 
     {
@@ -1616,7 +1592,7 @@ BOOST_AUTO_TEST_CASE(verify_header_failure_taxonomy)
         ArgsManager args;
         ConfigureArgs(args, server);
         const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
-            Header(), /*expected_parent_height=*/0, uint256::ONE)};
+            Header(), /*expected_parent_height=*/0, GenesisId())};
         BOOST_CHECK(result.status == node::CtamVerificationStatus::TRUNK_MOVED);
         BOOST_CHECK_EQUAL(result.problem_code, "tip-mismatch");
         BOOST_CHECK_EQUAL(CountRequestPath(server.Requests(), "/status"), 2U);
@@ -1635,7 +1611,7 @@ BOOST_AUTO_TEST_CASE(verify_header_timeout_obeys_millisecond_bound_and_is_not_in
 
     const auto start{std::chrono::steady_clock::now()};
     const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args},
-        Header(), /*expected_parent_height=*/0, uint256::ONE)};
+        Header(), /*expected_parent_height=*/0, GenesisId())};
     const auto elapsed{std::chrono::steady_clock::now() - start};
 
     BOOST_CHECK(result.status == node::CtamVerificationStatus::BACKEND_UNAVAILABLE);
@@ -1660,7 +1636,7 @@ BOOST_AUTO_TEST_CASE(verify_header_rejects_stale_ctam_trunk_without_hashing)
         ArgsManager args;
         ConfigureArgs(args, server);
         const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args}, 
-            header, /*expected_trunk_height=*/0, uint256::ONE)};
+            header, /*expected_trunk_height=*/0, GenesisId())};
         BOOST_CHECK(result.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH);
 
         const auto requests = server.Requests();

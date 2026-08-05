@@ -12,6 +12,27 @@ Or even
 
   ./run-all-tests.sh <testname>
 
+# Comments and docstrings: current design only
+
+**Comments describe the code as it is now.** No version archaeology, no "previously", no
+"an earlier draft claimed", no "this used to be X". Delete history when you find it in a
+comment you are editing; do not extend it.
+
+This project carries a large body of specs, GIP documents and archive material, and that is
+where causality and history belong. Duplicating it into comments makes the code confusing and
+inconsistent, because the two drift apart. BNG has no network and no deployed versions, so a
+historical framing buys a reader nothing.
+
+Rules:
+- Write what the code does and why it is this way, in as few lines as it takes. A docstring is
+  not an essay.
+- If the causality genuinely matters, put it in the spec and link to the spec from one line.
+- Version numbers are fine when **operational** — an error message naming the minimum CTAM
+  release an operator must upgrade to. They are not fine when they narrate what an older
+  release did.
+- The same applies to test files. A test's docstring says what it establishes, not what an
+  earlier version of the test got wrong.
+
 # Copyright Headers (BNG)
 
 Every source file **added or modified** in this repo must carry a BNG copyright line, in

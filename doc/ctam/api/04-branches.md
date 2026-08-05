@@ -404,6 +404,28 @@ Content-Type: application/json
 sizes reconstructed from pending transitions and the journal. Both hashes must be 64-character
 hex and the `tip_*` pair must match the live BNG checkpoint.
 
+### Rewinding to `S0`
+
+Send **`back_to_height: null` and `back_to_block_hash: null`** to rewind to `S0`, the reset state
+that precedes the first committed block. `S0` is a state, not a block, so no height/hash pair can
+address it — the absence is the address, and one field without the other is `422`. The jump
+unwinds the whole retained journal, so `num_of_commits`, if given, must equal `rewind_depth`;
+`back_to_context_size` is still asserted and must be the size `S0` had.
+
+`GET /status` advertises the target with `rewind_can_reach_s0: true` (and a null
+`rewind_oldest_height`, since there is no block there). It is `false` once the genesis-side
+operand has been evicted by `rewind_history_depth`, and a request for `S0` then answers `409`.
+
+Committing the untouched branch is an ordinary pure pop. It leaves the trunk bit-identical to a
+reset at that context size — same trunk bits, same context seed, same `trunk_hash`, and
+`bng_height`/`bng_block_hash` back to `null` — without going through `POST /admin/reset`, which
+discards the journal instead of consuming it. A fabricated "block 0" checkpoint is still refused:
+`S0` is reachable only by the null form.
+
+For BNG this is how the genesis commit is undone: genesis is an ordinary block, `S1` is a real
+trunk state, and the state before it is `S0`. See
+[`spec/08-genesis-and-height-zero.md`](../../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md).
+
 ### Response
 
 ```json

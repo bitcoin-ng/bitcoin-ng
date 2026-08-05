@@ -98,11 +98,13 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <fstream>
 #include <functional>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -1311,6 +1313,51 @@ static ChainstateLoadResult InitAndLoadChainstate(
     }
     chainman.SetCtamMiningBackend(node.ctam_mining);
     if (chainman.m_interrupt) return {ChainstateLoadStatus::INTERRUPTED, {}};
+
+    // The CTAM server handshake, before anything else touches the server.
+    //
+    // Every block id on this chain is a CTA-SHA256 digest taken against a trunk
+    // descended from this network's S0, so a server configured for another
+    // network derives different ids from the same headers with nothing to say
+    // so. `network_s0_hash` is that constant, and both sides derive it
+    // independently -- this node's from chainparams, before the connection
+    // exists. See doc/ctam/api/03-admin.md, "Network identity handshake".
+    //
+    // Three outcomes, and no answer is not a wrong answer: a match proceeds, a
+    // mismatch is fatal and never retried, and a transport failure is neither --
+    // the server may simply not be up yet, so it retries and only ever reports
+    // "no CTAM server at <endpoint>".
+    {
+        constexpr int handshake_attempts{30};
+        constexpr auto handshake_retry_delay{std::chrono::milliseconds{500}};
+        std::string transport_error;
+        std::optional<CtamRestClient::StatusResult> status;
+        for (int attempt{0}; attempt < handshake_attempts; ++attempt) {
+            if (chainman.m_interrupt) return {ChainstateLoadStatus::INTERRUPTED, {}};
+            try {
+                status = node.ctam_mining->SharedClient()->Status();
+                break;
+            } catch (const std::exception& e) {
+                transport_error = e.what();
+            }
+            if (attempt == 0) {
+                LogInfo("Waiting for the CTAM server at %s", node.ctam_mining->Endpoint());
+            }
+            UninterruptibleSleep(handshake_retry_delay);
+        }
+        if (!status) {
+            return {ChainstateLoadStatus::FAILURE_FATAL,
+                    Untranslated(strprintf("No CTAM server at %s: %s",
+                                           node.ctam_mining->Endpoint(), transport_error))};
+        }
+        if (!node::CheckCtamNetworkIdentity(*status, chainman.GetConsensus())) {
+            return {ChainstateLoadStatus::FAILURE_FATAL,
+                    Untranslated(node::CtamNetworkIdentityMismatchMessage(
+                        *status, chainman.GetConsensus()))};
+        }
+        LogInfo("CTAM server at %s is on this network (network_s0_hash %s)",
+                node.ctam_mining->Endpoint(), CtamTrunkHashToHex(status->network_s0_hash));
+    }
 
     // This is defined and set here instead of inline in validation.h to avoid a hard
     // dependency between validation and index/base, since the latter is not in

@@ -5,13 +5,23 @@ It is a list of edits, in dependency order, each with its own acceptance test.
 
 **What it is not:** a re-argument of the design. That is settled upstream at
 `ctam/doc/proposals/CTAM-0008-trunk-hash-identity/`, and its consequences for this GIP's model are
-worked through in [`08-genesis-and-height-zero.md` §1.1](08-genesis-and-height-zero.md#11-ctam-070-gives-s0-an-identity).
+worked through in
+[`08-genesis-and-height-zero.md` §1.2](08-genesis-and-height-zero.md#12-the-two-hashes-and-what-each-answers).
 Read that first; this document assumes it.
 
-**Sequencing note.** §7 of `08-genesis-and-height-zero.md` — commit genesis — is a *different*
-change, and it is the larger one. This plan deliberately lands first and does not depend on it.
-Every step below is valid whether or not genesis is ever committed. Where a step would look
-different afterwards, that is said in place.
+**Sequencing note.** Committing genesis
+([`08-genesis-and-height-zero.md` §4](08-genesis-and-height-zero.md#4-genesis-is-committed-the-s0-to-s1-transition))
+is a *different* change, and it is the larger one. This plan landed first and did not depend on
+it. Every step below was valid whether or not genesis was committed; where a step looks different
+now that it is, that is said in place.
+
+**One thing this plan got wrong, corrected in place below.** It specified S0 over the **live**
+`context_size`. That is not an identity: GIP-0003 retargets the memory dial, so the value would
+follow chain state and the handshake would pass at startup and begin failing at the first memory
+retarget. What shipped pins the **floor** size and splits the value in two — `network_s0_hash`
+(which network?) and `trunk_hash` (where is the trunk?).
+[`10-ctam-server-handshake.md`](10-ctam-server-handshake.md) owns that contract and is normative
+where this document and it disagree.
 
 ---
 
@@ -19,8 +29,8 @@ different afterwards, that is said in place.
 
 `trunk_key: uint64_t` becomes `trunk_hash`, a 32-byte value that arrives as 64-char lowercase hex.
 BNG gains the ability to **compute** one specific value of it — S0, the initial trunk state — from
-chain parameters plus three fields on `GET /status`. Three things follow: a shape test becomes an
-equality test, a three-term cache match becomes a one-term match, and a class of silent
+chain parameters **alone**, before it has spoken to any server. Three things follow: a shape test
+becomes an equality test, a three-term cache match becomes a one-term match, and a class of silent
 seed-divergence becomes a startup error. Nothing about block identity changes.
 
 ---
@@ -45,20 +55,18 @@ Consequences that must be handled in the same change, not deferred:
 
 **Block ids do not change.** `trunk_hash` is metadata about trunk mutations; it is not an input to
 CTA-SHA256. Replaying the same blocks yields the same trunk states and the same digests. Genesis
-constants in `chainparams.cpp` are untouched by this change. (§7 of the genesis document *does*
-change them — that is the other change.)
+constants in `chainparams.cpp` are untouched by this change. (Committing genesis is the change
+that re-mines them — see the genesis document §4.1.)
 
 Verified against the CTAM tree rather than assumed: `trunk_hash` occurs in `src/state/` and
 `src/server/rest/` only, never in `src/crypto/`, and `BranchState::cxor` takes the trunk's bits
 (`&TrunkState`) rather than its identity.
 
-### 1.2 The state-directory reset is an opportunity
+### 1.2 The state-directory reset was an opportunity, and it was taken
 
-Every deployment must discard its CTAM state directory and replay anyway. If
-[`08-genesis-and-height-zero.md` §7](08-genesis-and-height-zero.md#7-the-fix-commit-genesis) is
-going to land, landing it in the same cycle pays for one rebuild instead of two. This plan does not
-require that, but the scheduling question should be asked once, deliberately, rather than
-rediscovered later.
+Every deployment had to discard its CTAM state directory and replay anyway, so landing
+[genesis's commit](08-genesis-and-height-zero.md#4-genesis-is-committed-the-s0-to-s1-transition)
+in the same cycle paid for one rebuild instead of two. Both are in the same branch.
 
 ---
 
@@ -233,7 +241,7 @@ vector above.
 
 ---
 
-## 4. Step 3 — `IsCtamInitialState()`
+## 4. Step 3 — `CtamIsAtInitialState()`
 
 **Files:** new shared declaration in [`src/node/ctam_sync.h`](../../../../../src/node/ctam_sync.h)
 (or a new `ctam_trunk_state.h`); callers in
@@ -255,7 +263,7 @@ vector above.
 //! evidence *for* it. And it says nothing about *history*: a reset at the same
 //! context size reproduces the same S0, so this answers "nothing committed
 //! since the last reset", never "nothing ever committed".
-bool IsCtamInitialState(const CtamRestClient::StatusResult& status,
+bool CtamIsAtInitialState(const CtamRestClient::StatusResult& status,
                         const Consensus::Params& params);
 ```
 
@@ -284,10 +292,10 @@ optional.**
 |---|---|---|
 | 1 | `ctam_sync.cpp:80` | delete — becomes the shared definition |
 | 2 | `ctam_miner.cpp:42` | delete the duplicate |
-| 3 | `ctam_miner.cpp:58` `RequireCtamTrunkState` | `expected_height == 0 && IsCtamInitialState(...)`. The `expected_height == 0` half **stays** and stays wrong; it is §7's to remove, not this change's. Leave a comment saying so, pointing at the genesis document. |
+| 3 | `ctam_miner.cpp:58` `RequireCtamTrunkState` | `expected_height == 0 && CtamIsAtInitialState(...)`. The `expected_height == 0` half **stays** and stays wrong; it is §7's to remove, not this change's. Leave a comment saying so, pointing at the genesis document. |
 | 5 | `ctam_sync.cpp:94` `matches_target` | same shape, same caveat |
-| 6 | `ctam_sync.cpp:222-225` import base | `trunk_is_usable = IsCtamInitialState(status, params)`. This one **gains** a real check: today it reads `status.trunk_key == 0` inside a branch already guarded by absent height/hash, i.e. it checks nothing. |
-| 11 | `ctam_miner.cpp:251-253` `canonical_zero` | collapses to `IsCtamInitialState(original, params)`. Delete the separate `original.context_size == difficulty.major_ctam_difficulty_context_size` term — **only after** confirming the difficulty's context size is what S0 is computed at; if the self-check can run at a non-default size, pass that size explicitly rather than trusting `status.context_size`. |
+| 6 | `ctam_sync.cpp:222-225` import base | `trunk_is_usable = CtamIsAtInitialState(status, params)`. This one **gains** a real check: today it reads `status.trunk_key == 0` inside a branch already guarded by absent height/hash, i.e. it checks nothing. |
+| 11 | `ctam_miner.cpp:251-253` `canonical_zero` | collapses to `CtamIsAtInitialState(original, params)`. Delete the separate `original.context_size == difficulty.major_ctam_difficulty_context_size` term — **only after** confirming the difficulty's context size is what S0 is computed at; if the self-check can run at a non-default size, pass that size explicitly rather than trusting `status.context_size`. |
 | — | `ctam_miner.cpp:287-289` reset postcondition | `reset.trunk_key != 0` becomes `reset.trunk_hash != ComputeCtamS0(...)`. A reset that does not land on S0 is now detectable rather than assumed. |
 | — | `ctam_sync.cpp:1075` (client-side) | the `status.trunk_key != 0 \|\| ...` guard follows the same rewrite |
 
@@ -380,7 +388,7 @@ change.
 (`GetGenesisPowHash`)
 
 Today the self-check runs save → `AdminReset` → derive → `AdminLoadState` unless `canonical_zero`
-holds. With `IsCtamInitialState()` that condition is now *exactly* right rather than approximately
+holds. With `CtamIsAtInitialState()` that condition is now *exactly* right rather than approximately
 right, so the fast path can be taken with confidence in the case that matters most — a fresh
 datadir, which is every functional test run.
 
@@ -398,7 +406,7 @@ entirely — both depend on §7 and are not in scope here.
 
 | File | Change |
 |---|---|
-| `src/test/bng/ctam_miner_tests.cpp` | ~10 `/status` JSON blobs: `"trunk_key":0` → `"trunk_hash":"<64 hex>"`, add `"seed_empty_trunk"`, bump `"ctam_version"` to `0.7.0`. **Use a real computed S0 for the initial-state blobs**, not a placeholder — a fixture that is not S0 makes every `IsCtamInitialState()` assertion vacuous. |
+| `src/test/bng/ctam_miner_tests.cpp` | ~10 `/status` JSON blobs: `"trunk_key":0` → `"trunk_hash":"<64 hex>"`, add `"seed_empty_trunk"`, bump `"ctam_version"` to `0.7.0`. **Use a real computed S0 for the initial-state blobs**, not a placeholder — a fixture that is not S0 makes every `CtamIsAtInitialState()` assertion vacuous. |
 | `src/test/bng/ctam_miner_tests.cpp:483-484` | `"parent_key":N` → `"parent_trunk_hash":"<hex>"` |
 | `src/test/bng/ctam_miner_tests.cpp:625-633` | `/admin/state`, `save`, `load`, `reset` blobs; `"format_version":5` → `6` |
 | `src/test/bng/ctam_rest_client_tests.cpp:107,133,142` | assertions comparing `trunk_key` to a branch key — `trunk_hash` is no longer derived from the branch key, so these become "changed"/"unchanged" assertions rather than equality-with-key |
@@ -420,7 +428,7 @@ pasted. Pin it with the same two fixed vectors.
 |---|---|---|---|
 | 1 | Wire type (§2) | — | the node talks to a 0.7.0 server at all |
 | 2 | `ComputeCtamS0` + chainparams (§3) | 1 | seed divergence becomes detectable |
-| 3 | `IsCtamInitialState()` (§4) | 2 | one definition; context size and blob checked everywhere |
+| 3 | `CtamIsAtInitialState()` (§4) | 2 | one definition; context size and blob checked everywhere |
 | 4 | Cache match (§5) | 3 | removes a term that was never an identity |
 | 5 | Fail-closed fork (§6) | 3 | closes the one open-failing verification path |
 | 6 | Self-check (§7) | 3 | the fast path is now provably correct |
@@ -459,7 +467,7 @@ Recorded here rather than left implicit, so the plan is readable as a status.
 | §2 wire type + DTO retypes + `RequireJSONTrunkHash` | done |
 | §3 `ComputeCtamS0`, `crypto/ctam_trunk_identity.{h,cpp}` | done, 7-case suite, both cross-repo vectors |
 | §3.2 chainparams pin (all five networks) + the S0 domain tag | done, values taken from a live 0.7.0 server |
-| §4 one `IsCtamInitialState()` behind a header; both copies deleted | done |
+| §4 one `CtamIsAtInitialState()` behind a header; both copies deleted | done |
 | §5 three-term cache match collapsed to one | done |
 | §6 fail-closed fork at S0 | done, with a test that the trunk moving is a cannot-tell |
 | §7 self-check predicate swap | done (via §4 site 11) |

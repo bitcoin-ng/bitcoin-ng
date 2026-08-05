@@ -7,7 +7,7 @@ the code-verified clarifications listed below.
 | | |
 |---|---|
 | Upstream tree | `ctam/doc/api/` in the CTAM repository |
-| Snapshot version | **CTAM 0.7.0** (`Cargo.toml` `version`, also reported as `ctam_version` by `GET /status`) |
+| Snapshot version | **CTAM 0.7.2** (`Cargo.toml` `version`, also reported as `ctam_version` by `GET /status`) |
 | Last refreshed | 2026-08-05 |
 
 ## What is adapted locally
@@ -44,9 +44,9 @@ branch logical size from live trunk generation.
 Three adaptations were added in the 0.7.0 refresh:
 
 - **`08-data-models.md` gains a "Trunk identity: the cross-repo encoding" section.** Upstream
-  documents `trunk_hash` as an opaque hex string; BNG does not treat it as opaque, because
-  `IsCtamInitialState()` **recomputes S0 in C++ and compares**. The tagged-hash construction, the
-  exact preimage layout for S0/S1+/`branch_digest`, and the fixed vectors are reproduced from
+  documents `trunk_hash` as an opaque hex string; BNG does not treat it as opaque, because it
+  **recomputes S0 in C++ and compares**. The tagged-hash construction, the exact preimage layout
+  for S0/S1+/`branch_digest`, and the fixed vectors are reproduced from
   `ctam/src/state/identity.rs`, which stays the normative source. This is the one local section
   that is a hard correctness dependency rather than a clarification — if it drifts, two honest
   nodes disagree.
@@ -57,6 +57,38 @@ Three adaptations were added in the 0.7.0 refresh:
   "Integer Types" list but left `Range: 0 to 2^64 - 1` / `JSON representation: decimal number`
   under it. The local copy splits key fields (still `u64`, and still restarting) from identity
   fields (hex string, never repeating).
+
+A fourth local adaptation applies across `03-admin.md` and `08-data-models.md`:
+
+- **BNG's reset size is stated where reset behaviour is described.** BNG resets the CTAM server at
+  context size 27 and at no other size, so for BNG the reset origin is always `network_s0_hash`.
+  Upstream necessarily documents the general case, since the endpoint accepts any size; the local
+  copies name the BNG convention and mark the other sizes as what they are — a machine-level
+  affordance for CTAM's own tests. Behaviour is unchanged, so this is a framing clarification.
+
+The 0.7.1 refresh carried one upstream change and no new local adaptations:
+
+- **`/status` gained `network_s0_hash`**, and the two identities are now documented apart.
+  `03-admin.md` carries the field and a new "Network identity handshake" section; `08-data-models.md`
+  renames its "S0 — the initial state" section to "S0 — the network identity" and adds "The reset
+  origin", the same preimage evaluated at the live `context_size`. The preimage, the domain tag and
+  the existing fixed vectors are **unchanged** — only which `context_size` goes into S0, which is
+  now the pinned floor. The two shipped-blob network identities were added to the fixed-vector
+  table, since those are the values BNG actually compares at handshake.
+
+  Upstream renamed `Machine::initial_trunk_hash` to `reset_trunk_hash` in the same release. The
+  vendored pages describe the behaviour, not the symbol, so only the "derived live, not frozen at
+  reset" paragraph needed rewriting — it was arguing for the 0.7.0 semantics.
+
+The 0.7.2 refresh carried the upstream `S0`-rewind change and two local additions:
+
+- **`04-branches.md` closes its new "Rewinding to `S0`" section with a pointer to
+  [`spec/08-genesis-and-height-zero.md`](../../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md).**
+  Upstream states the capability; the BNG-local line says which BNG requirement it discharges,
+  since undoing the genesis commit is the only reason BNG asks for this target.
+- **`09-examples.md` walkthrough 2 gains the `S0` step**, and its runway-planning `jq` selects
+  `rewind_can_reach_s0`. Upstream changed only the version string on that page, but an example set
+  that reads `rewind_oldest_height` alone now cannot tell an empty runway from an `S0` floor.
 
 ## Refreshing
 
@@ -112,18 +144,75 @@ The 0.6.0 → 0.7.0 refresh added no routes either, but it is the first **couple
 
 **BNG-side consequences, which do not land automatically:** the C++ client DTOs
 (`src/crypto/ctam_client.h`) must carry the hash rather than a `uint64_t`;
-`IsCtamZeroBlockState` — which exists twice — becomes `IsCtamInitialState()`, a *computed*
+`IsCtamZeroBlockState` — which exists twice — becomes `CtamIsAtInitialState()`, a *computed*
 comparison against S0 rather than a shape test; and the three-term cache match in
 `ctam_miner.cpp` loses its `trunk_key` term. Tracked in
 [`../../bng/gip/GIP-0003-dual-mining-difficulty/spec/09-trunk-hash-adoption.md`](../../bng/gip/GIP-0003-dual-mining-difficulty/spec/09-trunk-hash-adoption.md).
 
+The 0.7.0 → 0.7.1 refresh adds one `GET /status` field, `network_s0_hash`, and no routes. It is
+**not** coupled on disk — `STATE_FORMAT_VERSION` stays 6 — and a 0.7.1 server still answers a
+0.7.0 client, which simply ignores the field. The reverse does not hold once the client requires
+it: a node that treats the field as mandatory, as BNG's handshake does, rejects a 0.7.0 server as
+a pre-handshake server.
+
+- **`GET /status` gains `network_s0_hash`** — the four-input, floor-pinned network identity. The
+  preimage and the `BNG/CTAM/TrunkS0/1` tag are unchanged from 0.7.0; what changed is that S0 is
+  evaluated at the **floor** context size rather than the live one.
+- **`trunk_hash`'s documented meaning narrows** to the trunk's position. `POST /admin/reset`
+  installs the *reset origin* — the same preimage at the reset `context_size`. BNG resets at 27,
+  so for BNG the origin is always `network_s0_hash`.
+- The "no `is_initial_state` field" decision above stands, and is now cheaper to honour: the test
+  is `trunk_hash == network_s0_hash`, read off one response with nothing recomputed.
+
+**BNG-side consequences:** `ComputeCtamS0()` loses its `context_size` argument and becomes a
+per-network constant derived from `chainparams` alone; `CtamStatusIsAtInitialState()` stops
+recomputing and compares the two reported hashes; and a new startup handshake compares the
+server's `network_s0_hash` against the locally derived one before anything else touches the
+server. Tracked in
+[`../../bng/gip/GIP-0003-dual-mining-difficulty/spec/10-ctam-server-handshake.md`](../../bng/gip/GIP-0003-dual-mining-difficulty/spec/10-ctam-server-handshake.md).
+
+The 0.7.1 → 0.7.2 refresh adds one `GET /status` field, `rewind_can_reach_s0`, and no routes. It
+is **additive on the wire and unchanged on disk** — `STATE_FORMAT_VERSION` stays 6, so a 0.7.1
+state directory loads — and a client that never sends a null rewind target sees identical
+behaviour apart from a larger `rewind_usable_depth`.
+
+- **`S0` is a rewind target.** `POST /branches/{key}/rewind` accepts **null** `back_to_height` and
+  `back_to_block_hash` together, which names the reset state preceding the first committed block.
+  One field without the other is `422`; a fabricated height-0 checkpoint is still `409`; `S0` is
+  reachable only by the null form. `num_of_commits`, if sent, must equal the whole retained depth,
+  and `back_to_context_size` is still asserted. Committing that branch untouched is an ordinary
+  pure pop: same trunk bits, same context seed, the recorded reset `trunk_hash` restored,
+  `bng_*` back to null, journal consumed. It is not a reset — a reset *discards* the journal,
+  this *consumes* it as the undo record it always was.
+- **The first commit after a reset counts as usable runway.** Its journal entry has no parent
+  checkpoint because its parent is a state rather than a block; the runway walk and pop-mode commit
+  used to read that absence as "nothing to rewind to". `rewind_usable_depth` is therefore one
+  larger wherever that operand is retained, and the vendored `rewind_usable_depth` prose no longer
+  says the operand is retained-but-unusable.
+- **`rewind_oldest_height` is null for two different reasons now** — an empty runway, or a runway
+  whose floor is `S0` — and `rewind_can_reach_s0` is the field that separates them. It describes
+  where the runway ends, not where the machine is: on arrival at `S0` the journal is consumed, so
+  it reads `false` there. It is advisory; every rewind is validated against the journal anyway.
+
+**BNG-side consequences, none of which land automatically:** `CtamRestClient::Rewind()` and
+`RewindBranch()` must be able to *send* the null target (an omitted field is not the same wire
+value as an explicit null, and the pure-pop-to-`S0` call is the one that needs it); the client's
+status DTO should carry `rewind_can_reach_s0` rather than inferring an `S0` floor from a null
+`rewind_oldest_height`; and `EnsureCtamAlignedTo()`'s "rewind vs. reset + replay" choice may now
+reach `S0` by rewind where it previously had to reset. What the node does today is written
+against 0.7.1 and is **unverified against 0.7.2** — the functional and unit suites have to be
+re-run from scratch before any claim here is treated as established. Requirement side:
+[`../../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md`](../../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md).
+
 ## Checking a live daemon against this snapshot
 
 ```bash
-curl -s http://127.0.0.1:8080/status | jq .ctam_version    # must read "0.7.0"
-curl -s http://127.0.0.1:8080/status | jq '.trunk_hash, .seed_empty_trunk'
-# trunk_hash: 64-char lowercase hex, never a number. seed_empty_trunk must be present —
-# its absence means a pre-0.7.0 server, against which S0 cannot be computed.
+curl -s http://127.0.0.1:8080/status | jq .ctam_version    # must read "0.7.2"
+curl -s http://127.0.0.1:8080/status | jq '.trunk_hash, .seed_empty_trunk, .network_s0_hash, .rewind_can_reach_s0'
+# trunk_hash: 64-char lowercase hex, never a number. seed_empty_trunk and network_s0_hash must
+# both be present — the first is an S0 input, the second is the handshake value, and a server
+# missing either is pre-0.7.1. A missing rewind_can_reach_s0 means a pre-0.7.2 server, on which
+# the first commit after a reset cannot be rewound and S0 is reachable only by admin/reset.
 ```
 
 The daemon also serves its own hand-written OpenAPI spec at `/api/v1/openapi.json` when

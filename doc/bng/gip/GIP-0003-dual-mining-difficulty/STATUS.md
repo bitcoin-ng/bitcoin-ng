@@ -141,7 +141,7 @@ is a fail-closed consensus precondition and the name invites sending it wrong or
 CTAM-0008 replaced the inferred `trunk_key: u64` with a chained 32-byte `trunk_hash`, and made the
 initial state **S0** computable by BNG from `context_size`, `resize_seed_blob_sha256` and
 `seed_empty_trunk`. The plan is [`spec/09-trunk-hash-adoption.md`](spec/09-trunk-hash-adoption.md):
-wire type, `ComputeCtamS0`, one `IsCtamInitialState()` behind a header, the collapsed cache match,
+wire type, `ComputeCtamS0`, one `CtamIsAtInitialState()` behind a header, the collapsed cache match,
 and the fixtures. Coupled upgrade — a 0.7.0 server does not interoperate with a node built against
 0.6.0, and pre-v6 state directories are refused.
 *Done when:* the node builds and its suite is green against a 0.7.0 CTAM server, with the two
@@ -241,9 +241,9 @@ while `m_blockman.LoadingBlocks()` is true the import owns the trunk — the tip
 down, the four Step 12 CTAM steps defer, and `FinishCtamChainImport` hands the trunk back aligned.
 See [`architecture/15-chain-rebuild.md`](architecture/15-chain-rebuild.md) §8.4 for why registering
 the notifications earlier would have been worse, and for the lock cycle this removes.
-Both consequences are fixed too: `CommitConnectedBlock` returns early at height 0, and a
-mid-import `state.IsError()` is now a logged fatal import error instead of a silent `break`
-followed by "Reindexing finished".
+Both consequences are fixed too: `CommitConnectedBlock` commits genesis onto the initial trunk
+state instead of skipping height 0, and a mid-import `state.IsError()` is now a logged fatal import
+error instead of a silent `break` followed by "Reindexing finished".
 
 ### O-08 A fork inside a block file is not rebuilt
 The rebuild branch is linear, so at a fork point in `blk*.dat` only one child can be on it. The
@@ -321,11 +321,12 @@ Two distinct parent situations produce it:
   without submitting it leaves the verification path unable to find the lineage it just used.
 - **Parent is genesis.** `ctam_mining_flows`'s fast-forward commits the trunk to a block and then
   submits that block to a second node; the first `submitblock` (height 1, parent genesis) fails.
-  That half is **C-I** — the zero state has no BNG identity to point at, see the functional
-  tracker's category I.
+  That half is **fixed by committing genesis** ([`spec/08`](spec/08-genesis-and-height-zero.md) §4):
+  height 0 is a named checkpoint like every other, so the parent state has an identity to point at
+  and the rewind guards no longer refuse it. Confirm on the next functional run.
 
-Only the second half is explained. The first is not, and it is the one that says a node cannot
-verify a header it has just produced.
+The first situation is unexplained, and it is the one that says a node cannot verify a header it
+has just produced.
 *Done when:* `submitheader` accepts a header the same node just mined, and the two situations above
 are distinguished in the error rather than sharing one message.
 

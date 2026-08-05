@@ -124,11 +124,9 @@ bool CtamTrunkMatchesBlock(const CtamRestClient::StatusResult& status, int heigh
 //!
 //! A CTA-SHA256 digest is a **little-endian** 256-bit integer — byte 0 least
 //! significant — exactly how Bitcoin Core reads a block hash through
-//! `UintToArith256`. Before CTAM 0.5.1 this compared a big-endian byte array
-//! against a big-endian target, and the daemon's `hash_meets_target` carried the
-//! identical bug, so the two agreed with each other and nothing looked broken.
-//! Both were fixed together. Changing this changes the set of accepted digests,
-//! so it must stay in lockstep with the daemon.
+//! `UintToArith256`. The CTAM server's `hash_meets_target` reads it the same
+//! way. Changing this changes the set of accepted digests, so it must stay in
+//! lockstep with the CTAM server.
 //!
 //! This is the **energy** dimension only. The memory dimension
 //! (`nMajorWorkCtxSize`) is not a target comparison at all: it is an equality

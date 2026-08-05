@@ -4,15 +4,16 @@ This is the client-facing entry point for the CTAM server used by BNG. It descri
 contract and the state transitions a caller builds from REST calls. It describes the state model
 where that model affects callers, without documenting the Rust service implementation itself.
 
-**Documented server version: CTAM 0.7.0.** The route paths are currently unversioned. The
-detailed API reference in [`api/`](api/README.md) is copied from the CTAM 0.7.0 source
+**Documented server version: CTAM 0.7.2.** The route paths are currently unversioned. The
+detailed API reference in [`api/`](api/README.md) is copied from the CTAM 0.7.2 source
 tree; see [`api/SYNC.md`](api/SYNC.md) for how that snapshot is refreshed.
 
 Statements below that name an older release (0.4.0, 0.5.0) are dating the change, not the
-current CTAM server — they say when a capability arrived and still hold. Since 0.5.0 three things
+current CTAM server — they say when a capability arrived and still hold. Since 0.5.0 five things
 moved: proof-of-work digests are compared little-endian (`0.5.1`, coupled with the BNG verifier
-fix), `rewind_history_depth` defaults to 288 rather than 16 (`0.6.0`), and the trunk gained a real
-identity (`0.7.0`).
+fix), `rewind_history_depth` defaults to 288 rather than 16 (`0.6.0`), the trunk gained a real
+identity (`0.7.0`), the network gained one separate from it (`0.7.1`), and `S0` became a rewind
+target (`0.7.2`).
 
 > **0.7.0 — `trunk_key` became `trunk_hash` (CTAM-0008).** The old `u64` was inferred on load, meant
 > "could not determine" when zero, and reused values because branch keys restart. It is replaced by
@@ -21,8 +22,8 @@ identity (`0.7.0`).
 >
 > Two consequences worth carrying into any BNG-side reading of this page:
 >
-> - **The initial state S0 is computable by BNG**, from `context_size`,
->   `resize_seed_blob_sha256` and `seed_empty_trunk`. `trunk_hash == S0` is an exact
+> - **The initial state is computable by BNG**, from the context size,
+>   `resize_seed_blob_sha256` and `seed_empty_trunk`. Comparing `trunk_hash` against it is an exact
 >   "nothing committed since reset" test, so no `is_initial_state` flag exists or should be added.
 >   The encoding is a cross-repo contract: [`api/08-data-models.md`](api/08-data-models.md#trunk-identity-the-cross-repo-encoding).
 > - **The sequence of `trunk_hash` values a CTAM server reports is the sequence of trunk mutations
@@ -33,6 +34,44 @@ identity (`0.7.0`).
 > This was a **coupled** release on both the wire and on disk: `STATE_FORMAT_VERSION` 5 → 6 with
 > pre-v6 refused outright and no migration. Upgrading means stop the CTAM server, discard the state
 > directory, replay.
+
+> **0.7.1 — `network_s0_hash`, the identity `trunk_hash` could never be.** 0.7.0 evaluated S0 at the
+> *live* `context_size`, so its value moved whenever the memory dial retargeted. That is fine for
+> naming a trunk generation and disqualifying for naming a network. 0.7.1 keeps the preimage, the
+> tag and the fixed vectors, and pins the context size at the **floor** for a second value published
+> as `network_s0_hash` on `GET /status`.
+>
+> - **`network_s0_hash` answers "which network?"** — four per-network constants, invariant across
+>   resize, commit, reset and restart. BNG derives it from `chainparams` before connecting and
+>   refuses to start against a server reporting a different one.
+> - **`trunk_hash` answers "where in it?"** — reset origin, then one link per commit.
+> - **The pair answers "is the trunk at `S0`?"** without recomputing anything:
+>   `trunk_hash == network_s0_hash` reads straight off one response. BNG resets at context size 27,
+>   so the reset origin *is* `network_s0_hash`. It is a statement about state, never about history —
+>   a reset reproduces the value, and so does a rewind back to `S0`.
+>
+> Not coupled: no format bump, and the only wire change is an added field.
+
+> **0.7.2 — `S0` is a rewind target.** The first commit after a reset used to be a one-way door:
+> its journal entry names no parent block, because its parent is a *state*, and both the runway walk
+> and the pop-mode commit read that absence as "nothing to rewind to". Nothing about the state made
+> the jump impossible — commit is a GF(2) flip, so the operand is a complete undo record — only the
+> way to name the target was missing.
+>
+> - **Null names it.** `POST /branches/{key}/rewind` with `back_to_height: null` *and*
+>   `back_to_block_hash: null` targets `S0`; one without the other is `422`, and a fabricated
+>   height-0 checkpoint is still `409`. Committing the untouched branch is an ordinary pure pop.
+> - **The result is `S0`, not something like it** — same trunk bits, same context seed, the recorded
+>   reset `trunk_hash` back, `bng_height`/`bng_block_hash` null, journal consumed. It is not a
+>   reset: a reset *discards* the journal, this *consumes* it.
+> - **`/status` gains `rewind_can_reach_s0`**, because `rewind_oldest_height` is null both for an
+>   empty runway and for an `S0` floor, and `rewind_usable_depth` is one larger wherever the
+>   genesis-side operand is retained.
+>
+> For BNG this is the release that makes genesis an ordinary block in both directions: it is mined,
+> CTA-hashed and committed like any other, and now its commit can be undone. See
+> [`../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md`](../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md).
+> Not coupled: no format bump, and the only wire changes are an added field and a widened type.
 
 ## Read this page first
 
@@ -433,8 +472,9 @@ are separate phases: evaluation is branch-only; adoption is rewind followed by o
 - `trunk_hash` **is** a state identity since CTAM 0.7.0: it never repeats, so caching and
   comparing it across blocks is sound, and `parent_trunk_hash == trunk_hash` is a complete
   generation check. It is still not a *chain* identity — BNG cannot derive the hash for a height
-  it has not replayed — so rewind targets are named by `(height, block_hash)` as before. The
-  one hash BNG can compute independently is S0.
+  it has not replayed — so rewind targets are named by `(height, block_hash)` as before. It is not
+  a *network* identity either; that is `network_s0_hash` (0.7.1), and it is the one value BNG
+  computes rather than observes.
 - CTAM checkpoint data never overrides BNG chain selection. If CTAM is behind, ahead, or aligned
   to the wrong side chain, derive the repair from BNG's canonical block index.
 - Use one CTAM daemon per BNG node. Sharing one trunk across nodes with different active chains

@@ -300,11 +300,6 @@ class CtamBlockSolver:
         tip_hash = status["bng_block_hash"]
         tip = self._header(node, tip_hash)
         common = self._common_ancestor(node, tip_hash, anchor_hash)
-        if common["height"] == 0:
-            raise AssertionError(
-                f"cannot materialize parent {parent_hash}: its fork from CTAM trunk "
-                f"{tip_hash} predates the first checkpointed block"
-            )
 
         created = self._request(
             url,

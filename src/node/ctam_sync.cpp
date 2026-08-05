@@ -5,10 +5,12 @@
 
 #include <node/ctam_sync.h>
 
+#include <chainparams.h>
 #include <consensus/params.h>
 
 #include <chain.h>
 #include <crypto/ctam_mining.h>
+#include <crypto/ctam_trunk_identity.h>
 #include <kernel/notifications_interface.h>
 #include <logging.h>
 #include <node/blockstorage.h>
@@ -78,33 +80,93 @@ ReplayRun BuildReplayRun(const std::vector<const CBlockIndex*>& indices, int epo
 
 } // namespace
 
-bool IsCtamInitialState(const CtamRestClient::StatusResult& status, const Consensus::Params& params)
+// Initial state is S0 in doc/bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md
+bool CtamIsAtInitialState(const CtamRestClient::StatusResult& status, const Consensus::Params& params)
 {
-    // The server's own answer first: is it at S0 for the configuration it
-    // reports? That is not circular -- trunk_hash is recorded state that chains
-    // on every commit, S0 is a pure function of configuration, so they agree
-    // only when nothing has been committed.
-    if (!CtamStatusIsAtInitialState(status, params.ctam_trunk_s0_tag)) return false;
+    (void)params; // See the header: the network question moved to CheckCtamNetworkIdentity().
+    if (!CtamStatusIsAtInitialState(status)) return false;
+    // Established by the hash first; this is the invariant *given* S0, not
+    // evidence for it. A response carrying both is self-contradictory, and
+    // refusing it is fail-closed.
+    return !status.bng_height && !status.bng_block_hash;
+}
 
-    // Then: is that configuration *this network's*? An empty pin disables the
-    // check for networks with no CTAM identity of their own.
-    if (!params.ctam_resize_seed_blob_sha256.empty()) {
-        if (status.resize_seed_blob_sha256 != params.ctam_resize_seed_blob_sha256) return false;
-        if (status.seed_empty_trunk != params.ctam_seed_empty_trunk) return false;
+// See the header for what this establishes.
+void CommitCtamGenesis(CtamRestClient& client, const CChainParams& chainparams)
+{
+    const auto status{client.Status()};
+    if (!CtamIsAtInitialState(status, chainparams.GetConsensus())) {
+        throw std::runtime_error(
+            "CTAM trunk is not at its initial state; genesis can only be committed onto S0");
     }
 
-    // Finally, S0's own invariant: a trunk at the initial state carries no BNG
-    // checkpoint, because no block has been hashed into it. A reset clears the
-    // metadata, and every commit moves the identity off S0, so no CTAM server
-    // can report both.
-    //
-    // This is **not** the absent-vs-zero substitution coming back. That bug
-    // *inferred* "the trunk is at S0" from missing height -- reading an absence
-    // as a value. Here the identity is established first, by the hash, and this
-    // is a consistency assertion on top of it: a response claiming S0 while
-    // carrying a checkpoint is self-contradictory, and the fail-closed answer
-    // is to refuse it rather than to believe half of it.
-    return !status.bng_height && !status.bng_block_hash;
+    const CBlockHeader genesis{chainparams.GenesisBlock()};
+    const uint256 genesis_hash{chainparams.GetConsensus().hashGenesisBlock};
+    const auto work{BuildCtamHeaderMiningWork(genesis)};
+    const CtamRestClient::CtamReplayStep step{
+        .work_bytes = work.work_bytes,
+        .difficulty = BuildCtamDifficulty(genesis),
+        .bng_height = 0,
+        .bng_block_hash = genesis_hash.ToString(),
+        .starts_new_epoch = true,
+    };
+    client.ReplayAndCommitRun(
+        std::span{&step, 1},
+        [&](const CtamRestClient::CtamReplayStep&, const std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>& digest) {
+            if (uint256{digest} != genesis_hash) {
+                throw std::runtime_error(strprintf(
+                    "CTAM derived genesis %s from its initial trunk state, expected %s",
+                    uint256{digest}.ToString(), genesis_hash.ToString()));
+            }
+        });
+}
+
+bool CheckCtamNetworkIdentity(const CtamRestClient::StatusResult& status, const Consensus::Params& params)
+{
+    // Networks with no CTAM identity of their own pin nothing, so there is
+    // nothing to compare against. Consensus::Params documents the empty digest
+    // as exactly that opt-out.
+    if (params.ctam_resize_seed_blob_sha256.empty()) return true;
+
+    const auto pinned_blob{CtamTrunkHashFromHex(params.ctam_resize_seed_blob_sha256)};
+    if (!pinned_blob) return false; // A malformed pin is a broken build, not a matching server.
+
+    return status.network_s0_hash == ComputeCtamS0(params.ctam_trunk_s0_tag,
+                                                   *pinned_blob,
+                                                   params.ctam_seed_empty_trunk);
+}
+
+std::string CtamNetworkIdentityMismatchMessage(const CtamRestClient::StatusResult& status,
+                                               const Consensus::Params& params)
+{
+    const auto pinned_blob{CtamTrunkHashFromHex(params.ctam_resize_seed_blob_sha256)};
+    const std::string expected{
+        pinned_blob ? CtamTrunkHashToHex(ComputeCtamS0(params.ctam_trunk_s0_tag,
+                                                       *pinned_blob,
+                                                       params.ctam_seed_empty_trunk))
+                    : std::string{"<this build's pinned seed blob digest is not 64 hex characters>"}};
+
+    // One hash comparison cannot say *which* input differs, so report the four
+    // inputs beside it: the operator's next step is to edit a config file, and
+    // three of the four are visible in the server's own answer.
+    return strprintf(
+        "This CTAM server is configured for a different network.\n"
+        "  network_s0_hash reported by the server:      %s\n"
+        "  network_s0_hash from this node's chainparams: %s\n"
+        "The four inputs to that value, this node's pin versus the server's report:\n"
+        "  domain tag:         %s (the server does not report its own)\n"
+        "  floor context size: %u (the server reports min_context_size %u)\n"
+        "  seed blob digest:   %s\n"
+        "                  vs. %s\n"
+        "  seed_empty_trunk:   %s vs. %s (`always_preseed_random_state` in the server's config.toml)\n"
+        "Fix the configuration on one side; there is no mode in which these interoperate.",
+        CtamTrunkHashToHex(status.network_s0_hash), expected,
+        params.ctam_trunk_s0_tag,
+        CTAM_S0_FLOOR_CONTEXT_SIZE, status.min_context_size,
+        params.ctam_resize_seed_blob_sha256,
+        status.resize_seed_blob_sha256,
+        params.ctam_seed_empty_trunk ? "true" : "false",
+        status.seed_empty_trunk ? "true" : "false");
 }
 
 void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target, CtamRestClient& client)
@@ -114,12 +176,6 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
     }
 
     const auto matches_target = [&](const CtamRestClient::StatusResult& status) {
-        // The `nHeight == 0` half is the genesis-is-uncommitted convention,
-        // not the identity check, and it is spec/08-genesis-and-height-zero.md
-        // §7's to remove -- not this change's.
-        if (target->nHeight == 0 && IsCtamInitialState(status, chainman.GetConsensus())) {
-            return true;
-        }
         return status.bng_height && *status.bng_height == static_cast<uint64_t>(target->nHeight) &&
                status.bng_block_hash && *status.bng_block_hash == target->GetBlockHash().ToString();
     };
@@ -142,9 +198,11 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
         // LastCommonAncestor only walks pprev pointers, which are immutable
         // once a CBlockIndex is created, so this doesn't need cs_main.
         const CBlockIndex* ancestor{ctam_tip ? LastCommonAncestor(ctam_tip, target) : nullptr};
-        // A rewind to the pre-first-commit state is a genesis-boundary 409 by
-        // contract, so only rewind to ancestors at height >= 1.
-        if (ancestor != nullptr && ancestor->nHeight > 0) {
+        // Height 0 is an ordinary rewind target: genesis is committed, so the
+        // journal holds its entry and landing on it is a pure pop. Only a
+        // rewind *below* genesis -- to S0 -- has no checkpoint to name, and
+        // nothing here asks for one.
+        if (ancestor != nullptr) {
             try {
                 const CBlockIndex* replay_base{ancestor};
                 if (ancestor != ctam_tip) {
@@ -204,6 +262,10 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
     if (reset.status != "reset" || !reset.persisted || !reset.state_in_sync) {
         throw std::runtime_error("CTAM durable reset failed while aligning to target");
     }
+    // Genesis takes the trunk from S0 to S1 and is committed on its own, so the
+    // replay below starts at height 1 with a trunk that already names a block.
+    CommitCtamGenesis(client, chainman.GetParams());
+
     // Walk to genesis directly rather than via chainman.ActiveChain().Genesis():
     // `target` may not be on the active chain (a branch under test, or a
     // just-disconnected side chain), and pprev is safe to walk without
@@ -245,13 +307,7 @@ CtamChainRebuildSession::CtamChainRebuildSession(ChainstateManager& chainman)
         uint64_t base_height{0};
         std::string base_hash{genesis_hash.ToString()};
         bool trunk_is_usable{false};
-        if (!status.bng_height && !status.bng_block_hash) {
-            // Already at S0, which is BNG height 0's trunk state for as long as
-            // genesis stays uncommitted. This previously read `trunk_key == 0`
-            // inside a branch already guarded by absent height/hash, i.e. it
-            // checked nothing; the S0 comparison is a real check.
-            trunk_is_usable = IsCtamInitialState(status, chainman.GetConsensus());
-        } else if (status.bng_height && status.bng_block_hash) {
+        if (status.bng_height && status.bng_block_hash) {
             const auto trunk_hash{uint256::FromHex(*status.bng_block_hash)};
             const CBlockIndex* trunk_index{
                 trunk_hash ? WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(*trunk_hash)) : nullptr};
@@ -267,12 +323,16 @@ CtamChainRebuildSession::CtamChainRebuildSession(ChainstateManager& chainman)
             // ordinary case being -reindex, which discarded the very index the
             // trunk was derived from. Persist the empty base before the rebuild
             // so a crash part-way through cannot resurrect it.
-            LogInfo("Block import: resetting the CTAM trunk to its zero state to rebuild block identity from BNG genesis");
+            LogInfo("Block import: resetting the CTAM trunk to its initial state to rebuild block identity from BNG genesis");
             const auto reset{client.AdminReset(CTAMDifficultyTriple::DEFAULT_MAJOR_CONTEXT_SIZE, /*persist=*/true)};
             if (reset.status != "reset" || !reset.persisted || !reset.state_in_sync) {
                 throw std::runtime_error("CTAM durable reset failed at the start of a chain rebuild");
             }
             InvalidateCtamVerificationBranches(m_endpoint);
+            // The rebuild derives every id after its base, so its base must be
+            // a committed block. Genesis's own id is configuration, not a
+            // rebuild output: commit it here and rebuild from height 1.
+            CommitCtamGenesis(client, chainman.GetParams());
             base_height = 0;
             base_hash = genesis_hash.ToString();
         }
@@ -350,15 +410,6 @@ bool CtamNodeSync::ImporterOwnsTrunk() const
 void CtamNodeSync::CommitConnectedBlock(const CBlockIndex* pindex) noexcept
 {
     if (pindex == nullptr) return;
-    if (pindex->nHeight == 0) {
-        // Genesis has no commit: the zero state *is* BNG height 0's trunk
-        // state, and it carries no BNG metadata (IsCtamInitialState). This
-        // callback never fired before the import became a coordinated CTAM
-        // operation, because genesis activates inside LoadExternalBlockFile.
-        // Committing here would label the zero state as a real height-0
-        // checkpoint and contradict every path that recognises it.
-        return;
-    }
     if (ImporterOwnsTrunk()) return;
     try {
         if (!WaitForCtamMiningCancellation()) {
@@ -400,6 +451,14 @@ void CtamNodeSync::CommitConnectedBlock(const CBlockIndex* pindex) noexcept
             // winner, or a previous call that partially succeeded.
             return;
         }
+        if (pindex->nHeight == 0) {
+            // Genesis's parent state is S0, which no checkpoint names, so this
+            // is the one commit whose base is asserted by identity rather than
+            // by a (height, hash) pair. CommitCtamGenesis makes that assertion.
+            CommitCtamGenesis(*m_client, m_chainman.GetParams());
+            InvalidateCtamVerificationBranches(m_endpoint);
+            return;
+        }
         const CtamHeaderMiningWork work{BuildCtamHeaderMiningWork(header)};
         const CtamRestClient::CtamReplayStep step{
             .work_bytes = work.work_bytes,
@@ -437,16 +496,6 @@ void CtamNodeSync::RewindDisconnectedBlock(const CBlockIndex* pindex) noexcept
             // Trunk isn't sitting at the block being disconnected (e.g. the
             // matching commit already failed and was never applied) --
             // nothing to undo here.
-            return;
-        }
-        if (pindex->nHeight == 1) {
-            // Rewind's contract forbids targeting height 0 (the genesis
-            // null-metadata boundary); reset is the only way back to it.
-            const auto reset{m_client->AdminReset(status.context_size, /*persist=*/true)};
-            if (reset.status != "reset" || !reset.persisted || !reset.state_in_sync) {
-                throw std::runtime_error("CTAM durable reset failed at the genesis boundary");
-            }
-            InvalidateCtamVerificationBranches(m_endpoint);
             return;
         }
         m_client->Rewind(static_cast<uint64_t>(pindex->nHeight), pindex->GetBlockHash().ToString(), pindex->nMajorWorkCtxSize,
@@ -493,11 +542,11 @@ void CtamNodeSync::CommitReorgPivot(const std::vector<const CBlockIndex*>& disco
         }
 
         const uint64_t distance{static_cast<uint64_t>(old_tip->nHeight - fork->nHeight)};
-        if (fork->nHeight == 0 || distance > status.rewind_usable_depth ||
+        if (distance > status.rewind_usable_depth ||
             status.pending_context_resizes != 0 ||
             first_connected->nMajorWorkCtxSize != fork->nMajorWorkCtxSize) {
-            // Genesis-boundary, history exhaustion, and a pivot that itself
-            // consumes a context resize use the general ordered reconciler.
+            // History exhaustion and a pivot that itself consumes a context
+            // resize use the general ordered reconciler.
             EnsureCtamAlignedTo(m_chainman, first_connected, *m_client);
             InvalidateCtamVerificationBranches(m_endpoint);
             m_dirty = false;

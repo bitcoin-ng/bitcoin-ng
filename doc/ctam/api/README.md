@@ -1,7 +1,7 @@
 # CTAM REST API Documentation
 
-**Version: CTAM 0.7.0.** This directory is a client-reference snapshot copied from the CTAM
-0.7.0 source tree. Start with the BNG integration and state-transition model in
+**Version: CTAM 0.7.2.** This directory is a client-reference snapshot copied from the CTAM
+0.7.2 source tree. Start with the BNG integration and state-transition model in
 [`../README.md`](../README.md), then use these pages for route and DTO details. See
 [`SYNC.md`](SYNC.md) for the upstream path, local cross-reference adaptations, and refresh
 procedure.
@@ -9,8 +9,22 @@ procedure.
 > **0.7.0 is a coupled release.** `trunk_key: u64` became a chained 32-byte `trunk_hash`
 > (CTAM-0008); both the wire contract and the on-disk format changed. A 0.7.0 server does not
 > interoperate with a node built against 0.6.0, and a 0.6.0 state directory will not load — there
-> is no migration, by design. The initial trunk state **S0** is now independently computable by
-> BNG; see [Trunk identity](08-data-models.md#trunk-identity-the-cross-repo-encoding).
+> is no migration, by design.
+
+> **0.7.1 splits the two identities.** `/status` gained `network_s0_hash`, a per-network constant
+> that never moves — the handshake value. `trunk_hash` keeps only the job it can actually do:
+> naming the trunk's *position*. 0.7.0's S0 was a function of the live `context_size`, which
+> retargeting moves, so it could never have identified a network. Wire-compatible with 0.7.0 apart
+> from the added field, and no format bump. See
+> [the handshake](03-admin.md#network-identity-handshake) and
+> [Trunk identity](08-data-models.md#trunk-identity-the-cross-repo-encoding).
+
+> **0.7.2 makes `S0` a rewind target.** The first commit after a reset is now rewindable: its
+> parent is `S0`, a state rather than a block, so the target is named by **null**
+> `back_to_height`/`back_to_block_hash` and `/status` advertises it with the new
+> `rewind_can_reach_s0`. `rewind_usable_depth` is one larger wherever that operand is still
+> retained. Additive on the wire, no format bump, and a client that never sends null sees no
+> change. See [Rewinding to `S0`](04-branches.md#rewinding-to-s0).
 
 This directory contains comprehensive documentation for the CTAM REST API.
 

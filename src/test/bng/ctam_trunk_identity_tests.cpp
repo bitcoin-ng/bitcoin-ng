@@ -4,13 +4,16 @@
 
 #include <chainparams.h>
 #include <consensus/params.h>
+#include <crypto/ctam_client.h>
 #include <crypto/ctam_trunk_identity.h>
 #include <primitives/block.h>
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
 
+#include <cstdint>
 #include <string>
+#include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(ctam_trunk_identity_tests, BasicTestingSetup)
 
@@ -37,28 +40,39 @@ const char* const BNG_BLOB{"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb
  * that cannot. A failure means the encoding has drifted and is a protocol
  * change, not a bug to paper over: if the encoding is intended to change, the
  * tag version bumps (`/1` -> `/2`) on both sides together.
+ *
+ * CTAM states these at context size 27, which is the floor ComputeCtamS0 pins,
+ * so they are reproduced here with no size argument to pass.
  */
 BOOST_AUTO_TEST_CASE(s0_matches_ctam_fixed_vectors)
 {
     BOOST_CHECK_EQUAL(
-        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, 27, ZERO_BLOB, /*seed_empty_trunk=*/false)),
+        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, ZERO_BLOB, /*seed_empty_trunk=*/false)),
         "6b0b2e812900329e7d5b3dc7f6549e23df9562584044e46b6210763662f3145c");
     BOOST_CHECK_EQUAL(
-        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, 27, ZERO_BLOB, /*seed_empty_trunk=*/true)),
+        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, ZERO_BLOB, /*seed_empty_trunk=*/true)),
         "4454e501b10b6e7e0d9b342ea6deea4da13bdf708267c8b6e25e672411fe4e7f");
 }
 
-//! Observed from a live CTAM 0.7.0 server started the way the functional
-//! harness starts one: no config file, so `always_preseed_random_state`
-//! defaults to false, against the shipped seed blob at the context-size floor.
-BOOST_AUTO_TEST_CASE(s0_matches_a_live_server_at_the_regtest_configuration)
+/**
+ * The two real network identities, from the same CTAM fixed-vector block.
+ *
+ * These are the values a correctly configured server publishes as
+ * `network_s0_hash`, for the shipped `minrndseed.blob` under either setting of
+ * `always_preseed_random_state`. The functional harness starts CTAM with **no
+ * config file**, where the server's own default is `false`, so the first is what
+ * a BNG node expects; the shipped `config.toml` sets it `true`, which is a
+ * plausible one-line misconfiguration and now produces a startup error rather
+ * than silently different block ids.
+ */
+BOOST_AUTO_TEST_CASE(s0_matches_the_shipped_blob_network_identities)
 {
     BOOST_CHECK_EQUAL(
-        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1,
-                                         BNG_MAJOR_WORK_CTX_SIZE_DEFAULT,
-                                         Blob(BNG_BLOB),
-                                         /*seed_empty_trunk=*/false)),
+        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, Blob(BNG_BLOB), /*seed_empty_trunk=*/false)),
         "c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9");
+    BOOST_CHECK_EQUAL(
+        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, Blob(BNG_BLOB), /*seed_empty_trunk=*/true)),
+        "d0b3eb3254f24b7f2854fe9c63614f8bf08009f825f48ab7c5462f9f36034ac7");
 }
 
 /**
@@ -66,18 +80,48 @@ BOOST_AUTO_TEST_CASE(s0_matches_a_live_server_at_the_regtest_configuration)
  *
  * `seed_empty_trunk` is the one that bites. It selects whether a fresh trunk is
  * blob-filled or zeroed, so two nodes differing only in it hold materially
- * different initial trunks -- and before CTAM-0008 every shape test called them
- * equal while they derived different block ids. This is the test that fails if
- * someone later decides the flag is redundant.
+ * different initial trunks while deriving different block ids. This is the test
+ * that fails if someone later decides the flag is redundant.
+ *
+ * The context size is **not** on this list, and that is deliberate: it is pinned
+ * at the floor inside ComputeCtamS0, because a value that moved with difficulty
+ * retargeting could not identify a network. The pinning itself is asserted
+ * below.
  */
 BOOST_AUTO_TEST_CASE(every_s0_input_is_covered)
 {
-    const auto base{ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, 27, Blob(BNG_BLOB), false)};
+    const auto base{ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, Blob(BNG_BLOB), false)};
 
-    BOOST_CHECK(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, 28, Blob(BNG_BLOB), false) != base);
-    BOOST_CHECK(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, 27, ZERO_BLOB, false) != base);
-    BOOST_CHECK(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, 27, Blob(BNG_BLOB), true) != base);
-    BOOST_CHECK(ComputeCtamS0("BNG/CTAM/TrunkS0/2", 27, Blob(BNG_BLOB), false) != base);
+    BOOST_CHECK(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, ZERO_BLOB, false) != base);
+    BOOST_CHECK(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, Blob(BNG_BLOB), true) != base);
+    BOOST_CHECK(ComputeCtamS0("BNG/CTAM/TrunkS0/2", Blob(BNG_BLOB), false) != base);
+}
+
+/**
+ * The floor is what goes into the preimage, and it is the floor of record.
+ *
+ * Written as a byte-level reconstruction rather than a call-with-27, because
+ * the failure this guards against is exactly a future edit that starts feeding
+ * a live `context_size` in: such an edit still passes every equality above,
+ * since those never name a size. Here it cannot.
+ */
+BOOST_AUTO_TEST_CASE(s0_is_pinned_at_the_floor_context_size)
+{
+    BOOST_CHECK_EQUAL(CTAM_S0_FLOOR_CONTEXT_SIZE, CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE);
+    // Genesis is mined at the floor on every network, which is why the reset
+    // origin the node cares about coincides with the network identity.
+    BOOST_CHECK_EQUAL(CTAM_S0_FLOOR_CONTEXT_SIZE, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
+
+    const auto blob{Blob(BNG_BLOB)};
+    std::vector<unsigned char> msg;
+    for (int i{0}; i < 8; ++i) {
+        msg.push_back(static_cast<unsigned char>((uint64_t{CTAM_S0_FLOOR_CONTEXT_SIZE} >> (8 * i)) & 0xff));
+    }
+    msg.insert(msg.end(), blob.begin(), blob.end());
+    msg.push_back(0);
+
+    BOOST_CHECK(CtamTaggedHash(CTAM_TRUNK_S0_TAG_V1, msg) ==
+                ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, blob, false));
 }
 
 //! BIP-340 construction, spelled out rather than trusted.

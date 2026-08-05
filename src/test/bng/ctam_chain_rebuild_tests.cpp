@@ -53,8 +53,8 @@ CTAMDifficultyTriple TestDifficulty(uint32_t context_size)
 }
 
 //! The id of the block every session here is based on. It stands in for BNG
-//! genesis, and like genesis it is only ever a label: the zero-state trunk
-//! carries no BNG metadata, so CTAM is never told what it is.
+//! genesis, and like genesis it is committed: the trunk these sessions start
+//! from names it at height 0.
 uint256 BaseId()
 {
     return uint256::FromHex(std::string(64, 'a')).value();
@@ -77,12 +77,25 @@ CBlockHeader TestHeader(const uint256& parent, uint32_t height, uint32_t context
     return header;
 }
 
-//! Reset the daemon to the zero state -- the base every rebuild in this file
-//! starts from, and BNG height 0's canonical trunk.
-uint32_t ResetToZeroState(const CtamRestClient& client, uint32_t context_size)
+//! Put the CTAM server at the base every rebuild in this file starts from:
+//! reset to the initial trunk state S0, then commit the stand-in genesis onto
+//! it at `(0, BaseId())`. Genesis is an ordinary block, so a rebuild bases
+//! itself on a named checkpoint at height 0 like it would at any other height.
+uint32_t ResetAndCommitBase(const CtamRestClient& client, uint32_t context_size)
 {
     const auto reset{client.AdminReset(context_size, /*persist=*/true)};
     BOOST_REQUIRE_EQUAL(reset.status, "reset");
+
+    const CBlockHeader base{TestHeader(uint256::ZERO, /*height=*/0, context_size)};
+    const CtamHeaderMiningWork work{BuildCtamHeaderMiningWork(base)};
+    const CtamRestClient::CtamReplayStep step{
+        .work_bytes = work.work_bytes,
+        .difficulty = TestDifficulty(context_size),
+        .bng_height = 0,
+        .bng_block_hash = BaseId().ToString(),
+        .starts_new_epoch = true,
+    };
+    client.ReplayAndCommitRun(std::span{&step, 1});
     return client.Status().context_size;
 }
 
@@ -179,7 +192,7 @@ BOOST_AUTO_TEST_CASE(rebuild_converges_with_fast_forward)
     const uint256 genesis{BaseId()};
     constexpr size_t BLOCKS{20}; // spans more than one MAX_REPLAY_SEGMENT_BLOCKS segment
 
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
     std::vector<RebuiltBlock> rebuilt;
     uint64_t commits{0};
     {
@@ -200,7 +213,7 @@ BOOST_AUTO_TEST_CASE(rebuild_converges_with_fast_forward)
     BOOST_REQUIRE(rebuilt_status.bng_block_hash.has_value());
     BOOST_CHECK_EQUAL(*rebuilt_status.bng_block_hash, rebuilt.back().id.ToString());
 
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
     FastForwardChain(client, rebuilt, context_size);
     const auto replayed_status{client.Status()};
     const std::string replayed_fingerprint{TrunkFingerprint(client, context_size)};
@@ -210,7 +223,7 @@ BOOST_AUTO_TEST_CASE(rebuild_converges_with_fast_forward)
     BOOST_CHECK_EQUAL(*replayed_status.bng_height, *rebuilt_status.bng_height);
     BOOST_CHECK_EQUAL(*replayed_status.bng_block_hash, *rebuilt_status.bng_block_hash);
 
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 }
 
 //! A block the caller refuses must leave the session exactly where it was, so
@@ -224,7 +237,7 @@ BOOST_AUTO_TEST_CASE(discarded_block_does_not_move_the_tip)
     if (!ContextIsUsable(context_size)) return;
 
     const uint256 genesis{BaseId()};
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 
     CtamChainRebuild session{client, /*base_height=*/0, genesis.ToString()};
     const auto accepted{RebuildChain(session, genesis, /*first_height=*/1, 3, context_size)};
@@ -273,7 +286,7 @@ BOOST_AUTO_TEST_CASE(discarded_block_does_not_move_the_tip)
     BOOST_REQUIRE(status.bng_block_hash.has_value());
     BOOST_CHECK_EQUAL(*status.bng_block_hash, resumed.back().id.ToString());
 
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 }
 
 //! An unfinished session must not commit. What it already committed is a
@@ -286,7 +299,7 @@ BOOST_AUTO_TEST_CASE(abandoned_session_commits_nothing_extra)
     if (!ContextIsUsable(context_size)) return;
 
     const uint256 genesis{BaseId()};
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 
     {
         // Fewer than MAX_REPLAY_SEGMENT_BLOCKS, so nothing has reached a
@@ -296,13 +309,17 @@ BOOST_AUTO_TEST_CASE(abandoned_session_commits_nothing_extra)
         BOOST_CHECK_EQUAL(session.Commits(), 0U);
     }
 
+    // The trunk is still on the session's base: three blocks were advanced on
+    // an overlay and none of them reached a commit.
     const auto status{client.Status()};
-    BOOST_CHECK(!status.bng_height.has_value());
-    BOOST_CHECK(!status.bng_block_hash.has_value());
+    BOOST_REQUIRE(status.bng_height.has_value());
+    BOOST_CHECK_EQUAL(*status.bng_height, 0U);
+    BOOST_REQUIRE(status.bng_block_hash.has_value());
+    BOOST_CHECK_EQUAL(*status.bng_block_hash, genesis.ToString());
     // The abandoned branches are released, not leaked.
     BOOST_CHECK_EQUAL(status.branch_count, 0U);
 
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 }
 
 //! The trunk is the base; the session refuses to start anywhere else. A
@@ -315,7 +332,7 @@ BOOST_AUTO_TEST_CASE(session_refuses_a_base_the_trunk_is_not_on)
     if (!ContextIsUsable(context_size)) return;
 
     const uint256 genesis{BaseId()};
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 
     // The trunk is the zero state, so any non-zero base is a lie.
     BOOST_CHECK_THROW((CtamChainRebuild{client, /*base_height=*/7, genesis.ToString()}), std::runtime_error);
@@ -333,7 +350,7 @@ BOOST_AUTO_TEST_CASE(session_refuses_a_base_the_trunk_is_not_on)
     // The truthful base is accepted.
     BOOST_CHECK_NO_THROW((CtamChainRebuild{client, /*base_height=*/2, rebuilt.back().id.ToString()}));
 
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 }
 
 //! A step that skips a height is a caller bug, not a fork: the branch would
@@ -345,7 +362,7 @@ BOOST_AUTO_TEST_CASE(session_refuses_a_height_gap)
     if (!ContextIsUsable(context_size)) return;
 
     const uint256 genesis{BaseId()};
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 
     CtamChainRebuild session{client, /*base_height=*/0, genesis.ToString()};
     const CBlockHeader header{TestHeader(genesis, /*height=*/5, context_size)};
@@ -357,7 +374,7 @@ BOOST_AUTO_TEST_CASE(session_refuses_a_height_gap)
     };
     BOOST_CHECK_THROW(session.Advance(step, genesis.ToString()), std::runtime_error);
 
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 }
 
 //! A marked epoch boundary must close the segment it ends, so the checkpoint
@@ -371,7 +388,7 @@ BOOST_AUTO_TEST_CASE(epoch_boundary_ends_a_segment)
     if (!ContextIsUsable(context_size)) return;
 
     const uint256 genesis{BaseId()};
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 
     constexpr uint32_t EPOCH{4};
     CtamChainRebuild session{client, /*base_height=*/0, genesis.ToString()};
@@ -394,7 +411,7 @@ BOOST_AUTO_TEST_CASE(epoch_boundary_ends_a_segment)
     BOOST_CHECK_EQUAL(*status.bng_height, 6U);
     BOOST_CHECK_EQUAL(*status.bng_block_hash, rebuilt.back().id.ToString());
 
-    ResetToZeroState(client, context_size);
+    ResetAndCommitBase(client, context_size);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

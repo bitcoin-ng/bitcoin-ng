@@ -5,11 +5,13 @@ Why the operations BNG orchestrates are sound, and what they cost. This page is 
 reconciliation, disconnect, or reorg handling — every one of those leans on a property stated
 here, and each is easy to get backwards from the endpoint names alone.
 
-Everything below is a property of the CTAM 0.7.0 server, condensed from its code and design notes
+Everything below is a property of the CTAM 0.7.2 server, condensed from its code and design notes
 (`doc/CXOR.md`, `doc/SLIDING_CTX.md`, `doc/REWIND_BRANCH.md`, and CTAM-0005/CTAM-0008 in the CTAM
 tree). The CTAM server is authoritative; this page exists so a BNG developer does not have to
-re-derive it. **§6 was inverted by 0.7.0** — the trunk now carries a real identity — so read it
-rather than relying on remembered text.
+re-derive it. **§6 was inverted by 0.7.0** — the trunk now carries a real identity — and amended by
+0.7.1, which split the *network* identity out of it. Read it rather than relying on remembered text.
+**§7 changed in 0.7.2**: the bottom of the journal is `S0`, and it is a rewind target like any
+other.
 
 ## 1. CXOR: what one calculation actually does
 
@@ -132,7 +134,14 @@ checkpoint's seed and commit propagates it unchanged.
 carries provenance that survives clone and persistence and is revalidated against the live
 journal immediately before commit. When it is still untouched and the commit has no checkpoint
 metadata, CTAM pops the K journal entries and restores the target checkpoint, logical size, seed,
-and trunk key.
+and trunk identity.
+
+**The target may be `S0`** (0.7.2). Rewinding the whole retained journal lands on the reset state
+that precedes the first committed block, and popping there restores its recorded `trunk_hash`,
+bits and seed and sets `bng_height`/`bng_block_hash` back to null. `S0` is a state, not a block,
+so it is addressed by **null** `back_to_height` *and* `back_to_block_hash` — the absence is the
+address, one without the other is `422`, and a fabricated height-0 checkpoint is `409`. This is
+not a reset: a reset discards the journal, a pop consumes it.
 
 **A dirty rewind branch is a replacement reorg.** If hashing or CXOR mutates the branch, the
 commit must supply the replacement tip's `bng_height` and `bng_block_hash`. CTAM removes the old
@@ -161,17 +170,19 @@ checkpoint metadata, which moved trunk bits and so must move the identity. The i
 derived from configuration alone. Three things follow that were false before:
 
 - **`parent_trunk_hash == trunk_hash` is a sound generation check**, not merely an orphan heuristic
-  that happens to work. It survives a restart, which the old `trunk_revision` counter papered over
-  and could not.
-- **`trunk_hash == S0` is an exact "no commits since the last reset" test**, and BNG can evaluate
-  it without asking, by computing S0 from `context_size`, `resize_seed_blob_sha256` and
-  `seed_empty_trunk` — all three on `/status`. See
-  [`api/08-data-models.md`](api/08-data-models.md#trunk-identity-the-cross-repo-encoding).
-- **A rewind to height *N* restores the hash observed at *N* before.** Cross-*node* agreement is
+  that happens to work. It survives a restart.
+- **`trunk_hash == network_s0_hash` is an exact "the trunk is at `S0`" test**, and it
+  needs nothing computed: both values are on the same `/status` response. BNG resets at context
+  size 27, so a freshly reset BNG server reports the two as equal — and so does one that has been
+  rewound all the way back to `S0`, which is the same state by every observable.
+  See [`api/08-data-models.md`](api/08-data-models.md#trunk-identity-the-cross-repo-encoding).
+- **A rewind to height *N* restores the hash observed at *N* before**, and `S0` is included: the
+  full-journal pop restores the reset origin value. Cross-*node* agreement is
   weaker than it first appears and is stated carefully below. Seed divergence — two nodes with
   different `resize_seed_blob`, or the same blob and opposite `always_preseed_random_state` — used
-  to look identical from outside and silently derive different block ids. Comparing S0 catches it
-  at startup, at any context size.
+  to look identical from outside and silently derive different block ids. **`network_s0_hash`
+  catches it at startup**, before anything else touches the server, and keeps catching it
+  afterwards: it does not move when the trunk resizes or commits.
 
 **What is still true, and is the more important half.** Lineage in the rewind path is *still*
 checked by `(height, block_hash)` — both the live-tip check and the journal chain check — and that
@@ -183,7 +194,8 @@ for a rewind. The two identities answer different questions and neither replaces
 | Question | Answer |
 |---|---|
 | Is the CTAM server in the state I last saw? | compare `trunk_hash` |
-| Has it committed anything since reset? | compare `trunk_hash` against locally computed S0 |
+| Has it committed anything since reset? | `trunk_hash == network_s0_hash`, both off one response |
+| Is this the right *network's* server? | compare `network_s0_hash` against the value derived from `chainparams` |
 | Is this branch still valid against the live trunk? | compare `parent_trunk_hash` to `trunk_hash` |
 | Which block does the trunk hold, and where may I rewind to? | `(height, block_hash)` — unchanged |
 | Do two *nodes* hold the same chain? | `(height, block_hash)` — **never `trunk_hash`**, see below |
@@ -242,11 +254,17 @@ Core's `MIN_BLOCKS_TO_KEEP`, two days at a 10-minute target; 16 before that), an
   alone is not a promise that every entry is traversable.
 - one commit consumes one slot regardless of how many blocks it represents; a fast-forward run
   that commits once can only be rewound to *before* the run.
+- **the floor of a full journal is `S0`, and it is reachable** (0.7.2). The oldest operand's parent
+  is the reset state, so unwinding everything lands there rather than stopping one operand short.
+  It is counted in `rewind_usable_depth`, named by a null `back_to_height`/`back_to_block_hash`
+  pair, and advertised by `rewind_can_reach_s0`. Once `rewind_history_depth` evicts that operand
+  the flag goes `false` and asking for `S0` answers `409`.
 
 Past the usable runway, the only recovery is `POST /admin/reset` plus ordered replay
 ([OUC-003](orchestration/OUC-003-restart-reconciliation/README.md)). Read `rewind_depth` from
 `GET /admin/state` for the persisted count, but plan a live jump with
-`GET /status.rewind_usable_depth` and its oldest checkpoint fields.
+`GET /status.rewind_usable_depth` and its oldest checkpoint fields — plus `rewind_can_reach_s0`,
+because `rewind_oldest_height` is null both for an empty runway and for an `S0` floor.
 
 ## 8. A rewound branch cannot outlive its trunk generation
 

@@ -43,6 +43,14 @@ struct CTAMDifficultyTriple {
     uint8_t minor_ctam_difficulty_rounds{CONSENSUS_MINOR_ROUNDS};
 };
 
+//! The floor reached from the difficulty side and the floor that goes into S0
+//! are the same number. They are declared apart because they are different
+//! concepts -- one bounds a retarget, the other pins a preimage -- so bind them
+//! here rather than leaving a silent coincidence: a drift must be a compile
+//! error, not a handshake that fails against every correctly configured server.
+static_assert(CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE == CTAM_S0_FLOOR_CONTEXT_SIZE,
+              "the S0 preimage must be pinned at the protocol floor context size");
+
 class CtamRestError : public std::runtime_error
 {
 public:
@@ -109,10 +117,17 @@ public:
         uint32_t context_size;
         uint32_t backing_context_size;
         uint32_t required_backing_context_size;
-        //! Identity of the trunk state (CTAM-0008). Compare against
-        //! ComputeCtamS0(...) to test for the initial state; cache and compare
-        //! across calls to detect a trunk that moved. Never derive one.
+        //! Where the trunk is: a reset origin, then one chained link per commit.
+        //! Compare against `network_s0_hash` to test for the initial state;
+        //! cache and compare across calls to detect a trunk that moved. Never
+        //! derive one, and never use it to identify the network.
         CtamTrunkHash trunk_hash;
+        //! Which network this server is configured for: S0, a per-network
+        //! constant that no chain activity moves. Required, not optional -- a
+        //! server that omits it is a pre-handshake server, which is an answer,
+        //! and the wrong one. Compare against ComputeCtamS0() from chain
+        //! parameters; never adopt it.
+        CtamTrunkHash network_s0_hash;
         std::optional<uint64_t> bng_height;
         std::optional<std::string> bng_block_hash;
         uint64_t branch_count;
@@ -127,9 +142,9 @@ public:
         std::string resize_seed_blob_sha256;
         //! Whether a fresh trunk is filled from the seed blob rather than
         //! zeroed (`always_preseed_random_state` on the server). An S0 input,
-        //! so it is required rather than optional: without it S0 cannot be
-        //! computed, and two nodes differing only in this flag would otherwise
-        //! look identical while deriving different block ids.
+        //! so two nodes differing only in this flag hold materially different
+        //! trunks. Reported for diagnostics: it tells an operator *which* of the
+        //! four inputs a `network_s0_hash` mismatch is about.
         bool seed_empty_trunk;
         uint64_t resize_seed_blob_size_bytes;
         std::optional<uint64_t> persisted_height;
@@ -187,7 +202,7 @@ public:
         std::optional<std::string> name;
         //! The trunk identity this branch was forked from. Equal to the live
         //! `trunk_hash` iff the branch is still valid against it -- which is
-        //! what `orphan` reports, and since CTAM-0008 a sound check on its own.
+        //! what `orphan` reports, and a sound check on its own.
         CtamTrunkHash parent_trunk_hash;
         uint32_t context_size;
         bool orphan;
@@ -270,9 +285,9 @@ public:
         std::function<void(const CtamReplayStep&, const std::array<unsigned char, OUTPUT_SIZE>&)>;
 
     //! One retained fast-forward operand spans at most this many BNG blocks,
-    //! while the final segment-sized tail stays per-block. Since CTAM 0.6.0 the
-    //! daemon's journal defaults to 288 operands, so a bulk prefix at this
-    //! segment size reaches far past any window a caller plans against. Never
+    //! while the final segment-sized tail stays per-block. The CTAM server's
+    //! journal defaults to 288 operands, so a bulk prefix at this segment size
+    //! reaches far past any window a caller plans against. Never
     //! infer the reachable depth from this constant and the configured journal
     //! depth: plan against rewind_usable_depth from /status, which
     //! max_backing_drift_bits can hold below the configured value.
@@ -385,31 +400,27 @@ private:
 };
 
 /**
- * True iff the CTAM server reports a trunk at **its own** S0 -- the initial
- * state, with nothing committed since the last reset.
+ * True iff the CTAM server reports a trunk that has committed nothing since its
+ * last reset.
  *
- * This compares the recorded `trunk_hash` against S0 recomputed from the same
- * response's `context_size`, `resize_seed_blob_sha256` and `seed_empty_trunk`.
- * That is not circular: `trunk_hash` is *recorded state* that chains on every
- * commit, while S0 is a pure function of configuration, so the two agree only
- * when no commit has happened.
+ * `trunk_hash == network_s0_hash`, read straight off one response with nothing
+ * recomputed. It is not circular: `trunk_hash` is
+ * *recorded state* that chains on every commit, while `network_s0_hash` is a
+ * constant the server derives from its configuration, so the two agree only
+ * where a reset left the trunk. (A reset explicitly requested at a size other
+ * than the floor lands on a different origin and reads as "moved"; that mode is
+ * a testing affordance, not something production drives.)
  *
  * It deliberately says nothing about **height** -- S0 has none -- and nothing
- * about **history**: a reset at the same `context_size` reproduces the same S0,
- * so this answers "nothing committed since the last reset", never "nothing ever
- * committed".
+ * about **history**: a reset reproduces the value, so this answers "nothing
+ * committed since the last reset", never "nothing ever committed".
  *
  * It also says nothing about whether the server is configured for *this
- * network*: it takes the blob digest from the server's own answer. Callers that
- * have chain parameters must use node::IsCtamInitialState(), which adds that
- * check. This overload exists for the layers below chainparams.
- *
- * `s0_tag` defaults to the tag CTAM 0.7.0 uses. Callers holding chain
- * parameters should pass `Consensus::Params::ctam_trunk_s0_tag` instead, so a
- * future encoding bump (`/1` -> `/2`) reaches every site.
+ * network*: both sides of the comparison come from the server's own answer, so
+ * a server on a foreign network is entirely self-consistent here. That question
+ * is node::CheckCtamNetworkIdentity(), answered once at startup.
  */
-bool CtamStatusIsAtInitialState(const CtamRestClient::StatusResult& status,
-                                std::string_view s0_tag = CTAM_TRUNK_S0_TAG_V1);
+bool CtamStatusIsAtInitialState(const CtamRestClient::StatusResult& status);
 
 //! Rebuild a chain's identity from block bytes: derive each block's id by
 //! advancing one CTAM overlay branch, oldest-first, and commit that branch onto

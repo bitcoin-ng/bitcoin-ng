@@ -42,10 +42,11 @@ curl http://127.0.0.1:8080/status | jq .
 Output:
 ```json
 {
-  "ctam_version": "0.7.0",
+  "ctam_version": "0.7.2",
   "status": "running",
   "context_size": 27,
   "trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "network_s0_hash": "d0b3eb3254f24b7f2854fe9c63614f8bf08009f825f48ab7c5462f9f36034ac7",
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 0,
@@ -462,9 +463,10 @@ for H in 1:$HASH_1 2:$HASH_2; do
     -d "{\"bng_height\": $HEIGHT, \"bng_block_hash\": \"$HASH\"}" | jq -r .status
 done
 
-# How far back can the live machine go?
+# How far back can the live machine go? rewind_oldest_height is null both for an
+# empty runway and for a runway whose floor is S0; rewind_can_reach_s0 separates them.
 curl -s http://127.0.0.1:8080/status |
-  jq '{bng_height, rewind_depth, rewind_usable_depth, rewind_oldest_height}'
+  jq '{bng_height, rewind_depth, rewind_usable_depth, rewind_oldest_height, rewind_can_reach_s0}'
 
 # Materialise height 1 without touching the live trunk.
 REWIND_BRANCH=$(curl -s -X POST http://127.0.0.1:8080/branches | jq .new_branch_key)
@@ -482,6 +484,26 @@ curl -s -X POST http://127.0.0.1:8080/branches/$REWIND_BRANCH/rewind \
 
 # Move the live trunk to height 1 with an untouched rewind branch (pure pop).
 curl -s -X POST http://127.0.0.1:8080/branches/$REWIND_BRANCH/commit | jq .status
+
+# Undo the remaining commit too: null back_to_* names S0, the state before the
+# first committed block. num_of_commits, if sent, must equal the whole retained
+# depth. Committing this branch untouched leaves the machine where a reset at
+# this context size would -- same bits, same seed, same trunk_hash, bng_* null.
+S0_BRANCH=$(curl -s -X POST http://127.0.0.1:8080/branches | jq .new_branch_key)
+curl -s -X POST http://127.0.0.1:8080/branches/$S0_BRANCH/rewind \
+  -H "Content-Type: application/json" \
+  -d "{
+    \"tip_height\": 1,
+    \"tip_block_hash\": \"$HASH_1\",
+    \"tip_context_size\": $CTX,
+    \"back_to_height\": null,
+    \"back_to_block_hash\": null,
+    \"back_to_context_size\": $CTX,
+    \"num_of_commits\": 1
+  }" | jq '{status, back_to_height, overlay_entries, rewind_depth}'
+curl -s -X POST http://127.0.0.1:8080/branches/$S0_BRANCH/commit | jq .status
+curl -s http://127.0.0.1:8080/status |
+  jq '{bng_height, rewind_depth, rewind_can_reach_s0, s0: (.trunk_hash == .network_s0_hash)}'
 ```
 
 ### 3. Choose Rewind vs. Reset Before Paying for Either
