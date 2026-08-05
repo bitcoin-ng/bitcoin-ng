@@ -23,7 +23,7 @@ GET /branches
     {
       "key": 1,
       "name": "experiment-1",
-      "parent_key": 0,
+      "parent_trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "context_size": 27,
       "orphan": false,
       "cxor_count": 5,
@@ -34,7 +34,7 @@ GET /branches
     {
       "key": 2,
       "name": null,
-      "parent_key": 0,
+      "parent_trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "context_size": 27,
       "orphan": false,
       "cxor_count": 0,
@@ -51,7 +51,7 @@ GET /branches
 - **branches** (array) — List of all branches
   - **key** (integer) — Unique branch identifier
   - **name** (string or null) — Optional human-readable name
-  - **parent_key** (integer) — Parent branch key; typically 0 (trunk)
+  - **parent_trunk_hash** (string) — Trunk identity this branch forked from, 64-char lowercase hex
   - **context_size** (integer) — Logical address width owned by this branch
   - **orphan** (boolean) — Explicit persisted orphan lifecycle state
   - **cxor_count** (integer) — Number of CXOR operations performed on this branch
@@ -114,7 +114,7 @@ trunk checkpoint, so a branch is never forked from a generation the caller did n
 
 ### Behavior
 
-- **Parent:** New branch's parent is the current trunk generation (`trunk_key`)
+- **Parent:** New branch's parent is the current trunk identity (`trunk_hash`)
 - **Orphan status:** Initially `false` (parent is trunk)
 - **Name:** Always `null`; the optional body carries only tip preconditions. Use
   `POST /branches/{key}/clone` or the crypto endpoints' `branch_name` to get a named branch
@@ -164,7 +164,7 @@ GET /branches/{key}
 {
   "key": 1,
   "name": "experiment-1",
-  "parent_key": 0,
+  "parent_trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "orphan": false,
   "cxor_count": 5,
   "overlay_entries": 4211,
@@ -458,7 +458,7 @@ parent checkpoint and consumes the selected journal suffix.
 | 422 | Missing/invalid height, hash, context-size field, or `num_of_commits` |
 
 The target branch must be live and empty (`states` empty and `cxor_count == 0`). The retained
-segment is checked by `(height, block_hash)`, not `trunk_key`, before the overlay is allocated.
+segment is checked by `(height, block_hash)`, not `trunk_hash`, before the overlay is allocated.
 No mining interlock is needed because this call does not mutate the trunk.
 
 ### Committing a rewound branch
@@ -540,7 +540,7 @@ curl -s http://127.0.0.1:8080/branches | jq '.branches | sort_by(.key)'
   (a commit consumes every branch, not just the committed one). Branch rewind itself leaves all
   branches in place
 - Orphaned branches remain queryable but cannot be committed to the trunk
-- The trunk is not listed in `/branches` responses; use `/status` for `trunk_key`
+- The trunk is not listed in `/branches` responses; use `/status` for `trunk_hash`
 - Branch keys are unique within the machine instance and are reused after the registry is
   cleared (allocation restarts from `1`)
 

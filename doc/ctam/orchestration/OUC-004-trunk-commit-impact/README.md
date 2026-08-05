@@ -26,7 +26,8 @@ not.
 Per [`../../README.md`](../../README.md):
 
 1. folds the committed branch's overlay into the trunk;
-2. promotes its context seed and sets `trunk_key` to the committed branch key;
+2. promotes its context seed and chains a new `trunk_hash` from the previous one and a digest of
+   the committed delta;
 3. records the supplied BNG height/hash as the trunk's checkpoint;
 4. adds one bounded rewind operand — **only** when checkpoint metadata was supplied;
 5. clears the entire branch registry;
@@ -36,8 +37,10 @@ Step 2 is the one with reach, and step 5 is its honest consequence.
 
 ## Why the invalidation is total
 
-Commit requires `parent_key == trunk_key`, so advancing `trunk_key` orphans every branch forked
-from the old generation at once. But the lineage rule is not the deep reason — the two-layer
+Commit requires `parent_trunk_hash == trunk_hash`, so advancing `trunk_hash` orphans every branch
+forked from the old generation at once. Since CTAM 0.7.0 that advance is unconditional — even a
+commit carrying no BNG checkpoint metadata moves the hash, because it moved trunk bits — so the
+orphaning is total in every commit form, not only the checkpointed one. But the lineage rule is not the deep reason — the two-layer
 lookup model is:
 
 > B's sparse entries describe differences relative to trunk T. After A changes the shared backing

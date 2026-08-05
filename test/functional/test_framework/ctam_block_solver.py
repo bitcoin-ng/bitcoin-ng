@@ -58,6 +58,19 @@ class CtamBlockSolver:
         self._branches = {}
         self._node_tips = {}
         self._trunk_states = {}
+        # {url: {height: trunk_hash}} -- every trunk state this solver has
+        # observed, keyed by the BNG height the CTAM server was checkpointed at.
+        #
+        # A BNG block id is a CTA-SHA256 digest taken *against a trunk state*, so
+        # a digest alone says nothing until the state behind it has a name. These
+        # pairs are what let a test ask the question the suite could not ask
+        # before CTAM 0.7.0: "is the trunk at height N in the same state it was
+        # in at height N last time?" -- across a rewind, a restart, or a reindex.
+        #
+        # Free: these statuses are already being read for the invalidation check
+        # in _observe_trunk().
+        self._trunk_history = {}
+        self._trunk_divergences = []
         self._solved = {}
         self._ids = {}
         self._thread_rpc = threading.local()
@@ -68,6 +81,8 @@ class CtamBlockSolver:
         self._branches.clear()
         self._node_tips.clear()
         self._trunk_states.clear()
+        self._trunk_history.clear()
+        self._trunk_divergences.clear()
         self._solved.clear()
         # A restarted node listens on the same URL behind a new process, so the
         # per-thread connections opened against the old one are dead. Dropping
@@ -161,8 +176,12 @@ class CtamBlockSolver:
         }
 
     def _observe_trunk(self, url, status):
+        # trunk_hash alone identifies the generation since CTAM-0008: it chains
+        # on every commit -- checkpointed or not -- and never repeats. The other
+        # three stay in the tuple because a divergence in any of them is worth
+        # invalidating on even though the hash should already have moved.
         trunk_state = (
-            status.get("trunk_key"),
+            status.get("trunk_hash"),
             status.get("bng_height"),
             status.get("bng_block_hash"),
             status.get("context_size"),
@@ -171,6 +190,35 @@ class CtamBlockSolver:
         if previous_state is not None and previous_state != trunk_state:
             self._forget_url_branches(url)
         self._trunk_states[url] = trunk_state
+
+        height = status.get("bng_height")
+        trunk_hash = status.get("trunk_hash")
+        if height is not None and trunk_hash is not None:
+            seen = self._trunk_history.setdefault(url, {})
+            previous = seen.get(height)
+            if previous is not None and previous != trunk_hash:
+                # One height, two states. Not necessarily a bug -- a reorg
+                # legitimately re-derives height N on a different branch -- but
+                # it is precisely the observation that was impossible before
+                # CTAM 0.7.0, so record it rather than silently overwriting.
+                self._trunk_divergences.append((url, height, previous, trunk_hash))
+            seen[height] = trunk_hash
+
+    def trunk_history(self, node_index):
+        """{height: trunk_hash} observed for this node's CTAM server.
+
+        The T6 primitive. A rewind or a reindex that lands on a *different* state
+        for the same height shows up as a changed value here -- which is a
+        stronger claim than "the ids it produced were accepted", and the one that
+        currently has no coverage anywhere.
+
+        See doc/bng/gip/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md
+        """
+        return dict(self._trunk_history.get(self._urls[node_index], {}))
+
+    def trunk_divergences(self):
+        """Every (url, height, before, after) where one height took two states."""
+        return list(self._trunk_divergences)
 
     def _remember_branch(self, url, block_hash, branch_key):
         branch = self._request(url, "GET", f"branches/{branch_key}")
@@ -602,6 +650,16 @@ _solver = CtamBlockSolver()
 
 def configure_ctam_block_solver(nodes, urls):
     _solver.configure(nodes, urls)
+
+
+def ctam_trunk_history(node_index):
+    """{height: trunk_hash} the solver has observed for this node's CTAM server."""
+    return _solver.trunk_history(node_index)
+
+
+def ctam_trunk_divergences():
+    """Every (url, height, before, after) where one height took two trunk states."""
+    return _solver.trunk_divergences()
 
 
 def solve_ctam_block(block):

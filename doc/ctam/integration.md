@@ -1,6 +1,6 @@
 # BNG/Core integration status
 
-This page is a non-normative snapshot of the BNG integration with CTAM 0.6.0. The target
+This page is a non-normative snapshot of the BNG integration with CTAM 0.7.0. The target
 state model and expected behavior live in [`README.md`](README.md). When current code and that
 contract differ, the README describes the intended result and this page records the gap.
 
@@ -54,10 +54,12 @@ routes:
 Two mechanisms hold it together:
 
 - **The retained-lineage cache.** `g_verification_branches` is keyed by `(endpoint, parent hash)`
-  and stores the branch key plus the full observed checkpoint (`trunk_key`, height, hash). A
-  hit is only trusted when all three still match, because branch keys restart after every
-  registry clear and `trunk_key` is a per-generation token, not a chain identity
-  ([`state-algebra.md` §6](state-algebra.md)). A stale entry is dropped, not used.
+  and stores the branch key plus the full observed checkpoint. Branch keys restart after every
+  registry clear, so a key alone never identified a generation; the cache compensated by requiring
+  the height and hash to match too. **Since CTAM 0.7.0 the trunk carries a non-repeating
+  `trunk_hash`** ([`state-algebra.md` §6](state-algebra.md)), so a single
+  `parent_trunk_hash == trunk_hash` comparison is a sound generation check on its own and the
+  three-term match collapses. A stale entry is dropped, not used.
 - **Paired tip preconditions on every call.** Each hash is posted with the observed
   `expect_height` + `expect_block_hash`, so a commit landing mid-sequence returns a typed
   tip-mismatch instead of a wrong answer. `VerifyHeader()` treats that as `TRUNK_MOVED`,

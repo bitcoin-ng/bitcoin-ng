@@ -280,7 +280,7 @@ Semantics:
 
 A branch marked `orphan: true` is a diff against a trunk generation that no longer exists; CXOR
 through it would read today's trunk under yesterday's overlay. The state is explicit and
-persisted rather than inferred solely from numeric `parent_key` equality:
+persisted rather than recomputed from `parent_trunk_hash` equality at every guard:
 
 ```json
 {

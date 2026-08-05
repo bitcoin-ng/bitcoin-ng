@@ -1,10 +1,16 @@
 # CTAM REST API Documentation
 
-**Version: CTAM 0.6.0.** This directory is a client-reference snapshot copied from the CTAM
-0.6.0 source tree. Start with the BNG integration and state-transition model in
+**Version: CTAM 0.7.0.** This directory is a client-reference snapshot copied from the CTAM
+0.7.0 source tree. Start with the BNG integration and state-transition model in
 [`../README.md`](../README.md), then use these pages for route and DTO details. See
 [`SYNC.md`](SYNC.md) for the upstream path, local cross-reference adaptations, and refresh
 procedure.
+
+> **0.7.0 is a coupled release.** `trunk_key: u64` became a chained 32-byte `trunk_hash`
+> (CTAM-0008); both the wire contract and the on-disk format changed. A 0.7.0 server does not
+> interoperate with a node built against 0.6.0, and a 0.6.0 state directory will not load — there
+> is no migration, by design. The initial trunk state **S0** is now independently computable by
+> BNG; see [Trunk identity](08-data-models.md#trunk-identity-the-cross-repo-encoding).
 
 This directory contains comprehensive documentation for the CTAM REST API.
 

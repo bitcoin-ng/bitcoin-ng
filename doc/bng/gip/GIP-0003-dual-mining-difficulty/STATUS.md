@@ -137,6 +137,59 @@ surface is still unnamed; use `expected_trunk_height` / `expected_trunk_block_ha
 wire names to serialization. CTAM side needs an upstream proposal. Cosmetic but load-bearing: this
 is a fail-closed consensus precondition and the name invites sending it wrong or omitting it.
 
+### X-07 Adopt CTAM 0.7.0's `trunk_hash`
+CTAM-0008 replaced the inferred `trunk_key: u64` with a chained 32-byte `trunk_hash`, and made the
+initial state **S0** computable by BNG from `context_size`, `resize_seed_blob_sha256` and
+`seed_empty_trunk`. The plan is [`spec/09-trunk-hash-adoption.md`](spec/09-trunk-hash-adoption.md):
+wire type, `ComputeCtamS0`, one `IsCtamInitialState()` behind a header, the collapsed cache match,
+and the fixtures. Coupled upgrade — a 0.7.0 server does not interoperate with a node built against
+0.6.0, and pre-v6 state directories are refused.
+*Done when:* the node builds and its suite is green against a 0.7.0 CTAM server, with the two
+cross-repo S0 fixed vectors asserted in the C++ suite.
+
+### X-08 The resize seed blob is not pinned to the network
+`resize_seed_blob_sha256` is parsed off `/status` (`src/crypto/ctam_client.cpp:382`) and compared
+against nothing. Two nodes with different blobs derive different block ids from the same headers
+and nothing says so. X-07 makes the check free — the digest is an S0 input — but the constant still
+has to be chosen, and `always_preseed_random_state` (which defaults `false` in code and `true` in
+the shipped `config.toml`) has to be established per network **by observation, not by reading the
+config file**.
+*Done when:* `Consensus::Params` carries both values for every network, sourced from a running
+0.7.0 server against the real blob, and a mismatch is a startup error.
+
+### X-08b Nothing verifies that a reindex reproduces the same trunk *state*
+`-reindex` re-derives every block id through `CtamChainRebuild`, and the category-G tests assert
+the node accepts the result. That the rebuilt trunk holds the same *state* the original sync left
+behind is a stronger claim and is unverified. The obvious check — compare per-height `trunk_hash` —
+was written, run, and **refuted its own premise**: a rebuild batches its commits (30 blocks in 8,
+per the node's log) while sync commits once per block, and `trunk_hash` chains per commit over that
+commit's delta, so the identity differs by design.
+[`test/functional/ctam_reindex_state_identity.py`](../../../../test/functional/ctam_reindex_state_identity.py)
+now pins what *is* true: every block id survives, and the cadence difference is deliberate.
+Closing the gap needs a digest of the trunk bits, which CTAM declines to expose on cost grounds
+(2^context_size bits).
+*Done when:* either a cheap trunk-bits digest exists upstream and the comparison is made, or the
+gap is accepted in writing in [`rationale/decisions.md`](rationale/decisions.md) on the grounds
+that matching block ids is the consensus-relevant property.
+
+### X-08c `trunk_hash` is not a cross-node identity — upstream claim needs qualifying
+CTAM-0008 lists *"cross-node agreement: two CTAM instances that replayed the same chain must report
+the same `trunk_hash`"*. Measured false in a case BNG hits routinely: a reindexed node and a
+normally-synced node hold the same chain, the same block ids and byte-identical trunk bits, and
+report different identities, because their commit cadences differ. The BNG-side docs now say so
+([`doc/ctam/state-algebra.md`](../../../ctam/state-algebra.md) §6,
+[`tests/trunk-hash-test-reaudit.md`](tests/trunk-hash-test-reaudit.md) §2.1).
+*Done when:* the qualification is carried upstream into CTAM-0008, so the next reader of that
+proposal does not build on the unqualified claim.
+
+### X-09 `g_ctam_tip_generation` may be redundant
+CTAM-0008 §8 retires the upstream `trunk_revision` counter because `branch.parent == trunk_hash` is
+now a sound generation check that survives a restart. `g_ctam_tip_generation`
+(`src/node/ctam_miner.cpp`) serves the same purpose on the BNG side. Deliberately **not** folded
+into X-07 — it rewrites the orphan path and wants its own tests.
+*Done when:* it is either removed with coverage, or a comment records what it still catches that
+the hash comparison does not.
+
 ## O — Orchestration
 
 ### O-01 The trunk-position fast path in `VerifyHeader`
@@ -227,6 +280,26 @@ to reindex, which is what put it in this state.
 
 Blocks `wallet_basic.py`. Suspected wherever a test reindexes and then restarts; several category-I
 entries in the functional tracker restart nodes and are worth re-reading against this.
+
+**A candidate mechanism, and the probe that failed to confirm it (2026-08-05).** Two facts fit
+together suspiciously well. First, `CtamChainRebuild::CommitSegment` commits once per *segment*, at
+the segment's last height (`src/crypto/ctam_client.cpp`) — hence "218 block id(s) … in 55 trunk
+commit(s)" — so after a reindex the rewind journal holds entries at **sparse** heights, roughly
+every fourth. Second, CTAM computes `steps = tip_height - back_to_height`
+(`ctam/src/state/machine.rs:1400`, still so in 0.7.0) and pops that many entries, which assumes
+**one commit == +1 height**. [`spec/08-genesis-and-height-zero.md`](spec/08-genesis-and-height-zero.md)
+§1 already states the requirement — *"BNG must commit dense, consecutive heights"* — and notes that
+nothing enforces it. A rebuild appears to violate exactly that, and the symptom CTAM produces when
+it is violated is `HistoryMismatch`, which is precisely the `409 rewind-history-mismatch` observed
+here.
+
+**It does not reproduce minimally.** A probe that mines 218 blocks, reindexes, and then restarts
+three times ordinarily **passes** — at 30 blocks and at 218. So reindex-then-restart alone is not
+sufficient, and the hypothesis is unconfirmed rather than established. Either it is wrong, or
+`wallet_basic` supplies a further condition the probe does not (wallet activity, its specific
+restart arguments, or the particular heights `RecheckRecentBlockProofs` selects). Recorded because
+the two underlying facts are verified and the coincidence is worth someone's next hour — not
+because the conclusion is earned.
 Related: **O-06**, **O-07** (the rebuild itself), **X-01** (replay tail vs rewind depth).
 *Done when:* a reindexed node restarts cleanly, and a rewind that cannot reach the requested parent
 state reports cannot-tell rather than deriving a digest from whatever state it landed on.
@@ -419,6 +492,26 @@ resize at the daemon's minimum context doubles a ≥128 MiB allocation and the c
 than hard.
 *Done when:* a rebuild crossing a context-size change is pinned in the C++ suite, or the cost of
 doing so is measured and the case is deliberately left to the functional suite.
+
+### T-11 Re-audit the functional suite against `trunk_hash`
+Every verdict in [`tests/functional-suite-tracker.md`](tests/functional-suite-tracker.md) involving
+a restart, reindex, rewind or regenerated fixture was reached with no way to observe *which trunk
+state* a digest was computed against, so "stale fixture" and "the node drove CTAM into the wrong
+state" were indistinguishable and the cheaper story was always available. Method, priority order
+and the falsification criteria are in
+[`tests/trunk-hash-test-reaudit.md`](tests/trunk-hash-test-reaudit.md). Highest-value single
+experiment: compare per-height `trunk_hash` across a reindex — if it diverges, `CtamChainRebuild`
+is self-consistent but wrong, and the category-G tests that now pass are defending it.
+*Done when:* the framework carries `compute_ctam_s0()`, `TestNode.ctam_trunk_hash()` and the
+fixture-regeneration guard, and §3 of that document has been walked once with findings folded back
+into the tracker.
+
+### T-12 A known-failing test that starts passing produces no signal
+`test_runner.py` has no exclusion list; the tracker's "open" rows are markdown, not machinery. So a
+fix elsewhere that repairs one of the 13 category-I tests is invisible, and a known-failing test
+can be "fixed" by regenerating its fixture with nothing to object.
+*Done when:* the runner consults a test→category map and reports `EXPECTED FAIL` and, crucially,
+`UNEXPECTED PASS`.
 
 ## D — Documentation
 

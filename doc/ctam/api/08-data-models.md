@@ -28,16 +28,17 @@ Comprehensive machine status.
 
 ```json
 {
-  "ctam_version": "0.6.0",
+  "ctam_version": "0.7.0",
   "status": "running",
   "context_size": 27,
-  "trunk_key": 0,
+  "trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 5,
   "min_context_size": 27,
   "resize_mode": "synchronous-blocking",
   "resize_seed_blob_sha256": "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1",
+  "seed_empty_trunk": true,
   "resize_seed_blob_size_bytes": 16777216,
   "persisted_height": null,
   "persisted_block_hash": null,
@@ -47,15 +48,16 @@ Comprehensive machine status.
 
 | Field                      | Type    | Description                                      |
 | -------------------------- | ------- | ------------------------------------------------ |
-| ctam_version               | string  | CTAM version (e.g., "0.6.0")                     |
+| ctam_version               | string  | CTAM version (e.g., "0.7.0")                     |
 | status                     | string  | Machine status; always "running"                 |
 | context_size               | integer | Current context size exponent                    |
-| trunk_key                  | integer | Unique identifier for the trunk                  |
+| trunk_hash                 | string  | 32-byte trunk identity, 64-char lowercase hex    |
 | bng_height                 | integer|null | BNG block height represented by the current trunk checkpoint |
 | bng_block_hash             | string|null | BNG block hash represented by the current trunk checkpoint |
 | branch_count               | integer | Number of active branches                        |
 | min_context_size           | integer | Protocol floor for accepted resize requests      |
 | resize_mode                | string  | Current resize mode (`synchronous-blocking`)     |
+| seed_empty_trunk           | boolean | Whether a fresh trunk is blob-seeded; an S0 input |
 | resize_seed_blob_sha256    | string  | SHA256 digest of the configured resize seed blob |
 | resize_seed_blob_size_bytes| integer | Size of the configured resize seed blob in bytes |
 | persisted_height           | integer|null | Checkpoint height a restart would come back at |
@@ -90,7 +92,7 @@ Request body for `POST /admin/reset`. Required — the endpoint has no default b
 {
   "status": "reset",
   "context_size": 27,
-  "trunk_key": 0,
+  "trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 0
@@ -101,7 +103,7 @@ Request body for `POST /admin/reset`. Required — the endpoint has no default b
 | -------------- | ------------ | ---------------------------------------------------- |
 | status         | string       | Always `"reset"` on success                          |
 | context_size   | integer      | Live context size after the reset                    |
-| trunk_key      | integer      | Always `0` — reset restarts the trunk generation     |
+| trunk_hash     | string       | S0 for the reset `context_size` — see below          |
 | bng_height     | integer\|null | Always `null` after a reset                          |
 | bng_block_hash | string\|null  | Always `null` after a reset                          |
 | branch_count   | integer      | Always `0` — reset clears the branch registry        |
@@ -188,10 +190,10 @@ bitspace body is never decoded.
 {
   "present": true,
   "state_path": "/var/lib/ctam/state.bin",
-  "format_version": 5,
+  "format_version": 6,
   "generation": 12,
   "context_size": 27,
-  "trunk_key": 8123456789,
+  "trunk_hash": "7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2",
   "checkpoint_height": 812345,
   "checkpoint_block_hash": "00000000000000000002...",
   "branch_count": 0,
@@ -207,10 +209,10 @@ bitspace body is never decoded.
 | --------------------- | ------------ | ------------------------------------------------------- |
 | present               | boolean      | `false` on first boot; detail fields are then `null`     |
 | state_path            | string       | Configured `--state-path`                                |
-| format_version        | integer|null | On-disk format; 5 current, 0–4 legacy (still load)       |
+| format_version        | integer|null | On-disk format; 6 current and **only** loadable — pre-v6 refused, no migration |
 | generation            | integer|null | Monotonic counter shared by all three state files        |
 | context_size          | integer|null | Persisted context size exponent                          |
-| trunk_key             | integer|null | Persisted trunk generation key                           |
+| trunk_hash            | string|null  | Persisted trunk identity, 64-char lowercase hex          |
 | checkpoint_height     | integer|null | Persisted BNG checkpoint height                          |
 | checkpoint_block_hash | string|null  | Persisted BNG checkpoint hash                            |
 | branch_count          | integer|null | Branches in the persisted state                          |
@@ -237,7 +239,7 @@ bitspace body is never decoded.
   "status": "saved",
   "generation": 13,
   "context_size": 27,
-  "trunk_key": 8123456789,
+  "trunk_hash": "7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2",
   "checkpoint_height": 812345,
   "checkpoint_block_hash": "00000000000000000002...",
   "bytes_written": 16781312,
@@ -276,7 +278,7 @@ bitspace body is never decoded.
   "new_height": 812345,
   "old_block_hash": "...",
   "new_block_hash": "...",
-  "trunk_key": 8123456789,
+  "trunk_hash": "7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2",
   "branch_count": 0,
   "rewind_depth": 16,
   "generation": 14
@@ -352,7 +354,7 @@ Information about a single branch.
 {
   "key": 1,
   "name": "experiment-1",
-  "parent_key": 0,
+  "parent_trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "orphan": false,
   "cxor_count": 5,
   "overlay_entries": 4211,
@@ -365,7 +367,7 @@ Information about a single branch.
 | --------------- | ------------ | ------------------------------------------------------- |
 | key             | integer      | Unique branch identifier                                |
 | name            | string       | Optional human-readable name (null if not set)          |
-| parent_key      | integer      | Parent trunk generation key                             |
+| parent_trunk_hash | string     | Trunk identity this branch forked from                  |
 | orphan          | boolean      | Explicit persisted orphan lifecycle state               |
 | cxor_count      | integer      | Number of CXOR operations performed on this branch      |
 | overlay_entries | integer      | Number of sparse trunk-diff entries                     |
@@ -384,14 +386,14 @@ Response containing a list of branches.
     {
       "key": 1,
       "name": "experiment-1",
-      "parent_key": 0,
+      "parent_trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "orphan": false,
       "cxor_count": 5
     },
     {
       "key": 2,
       "name": null,
-      "parent_key": 0,
+      "parent_trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "orphan": false,
       "cxor_count": 0
     }
@@ -800,13 +802,124 @@ RFC 7807 problem details error response.
 
 ---
 
+## Trunk identity: the cross-repo encoding
+
+> **BNG-local page.** Upstream `doc/api/` documents `trunk_hash` as an opaque hex string. BNG does
+> not treat it as opaque — it **recomputes S0 in C++ and compares** — so the preimage layout is
+> reproduced here from the normative source, `ctam/src/state/identity.rs` (CTAM-0008 §2–§3).
+> If the two ever disagree, the Rust file wins and this page is stale.
+
+Every value is a **BIP-340 tagged hash**:
+
+```
+TaggedHash(tag, msg) = SHA256( SHA256(tag) ‖ SHA256(tag) ‖ msg )
+```
+
+The doubled tag prefix is exactly one SHA-256 block, so the midstate can be precomputed.
+
+### S0 — the initial state
+
+```
+tag = "BNG/CTAM/TrunkS0/1"
+msg = context_size:u64le ‖ resize_seed_blob_sha256:[32] ‖ seed_empty_trunk:u8
+```
+
+All three inputs are reported by `GET /status`, which is why that route gained `seed_empty_trunk`
+in 0.7.0. `seed_empty_trunk` is **not optional padding**: it selects whether a fresh trunk is
+zeroed or filled from the seed blob, so two nodes with the same blob and opposite settings of
+`always_preseed_random_state` hold materially different initial trunks. Without it they would
+compute an identical S0 and the divergence would stay silent.
+
+`trunk_hash == S0` is therefore an **exact** "no commits since the last reset" test — under the
+chain rule below it is unreachable any other way. This is why there is no `is_initial_state` flag
+on `/status`, and why none should be added: a second way to ask one question only invites the two
+answers to disagree.
+
+S0 is **derived live, not frozen at reset**. It is a function of `context_size`, and BNG's mining
+bootstrap is `POST /admin/reset` followed by a resize; a value captured at reset time would go
+stale on exactly that sequence. A machine that has committed keeps its chained identity across a
+resize.
+
+### S1+ — one link per commit
+
+```
+tag = "BNG/CTAM/TrunkId/1"
+msg = prev_trunk_hash:[32]
+    ‖ branch_digest:[32]
+    ‖ checkpoint_tag:u8 ‖ bng_height:u64le ‖ len(bng_block_hash):u64le ‖ bng_block_hash:ascii
+    ‖ context_size:u64le
+
+tag = "BNG/CTAM/BranchDigest/1"
+msg = len(states):u64le ‖ { index:u64le ‖ value:u8 } ascending by index
+    ‖ branch.context_size:u64le
+    ‖ seed_tag:u8 ‖ branch.last_ctx_seed:u64le
+    ‖ len(resize_transitions):u64le ‖ { from_context_size:u64le ‖ to_context_size:u64le
+      ‖ from_ctx_seed:u64le ‖ overwritten_start:u64le ‖ overwritten_len:u64le
+      ‖ len(overwritten_bytes):u64le ‖ overwritten_bytes } …
+```
+
+S1+ is **not** independently computable by BNG — the chain covers the branch overlay, which only a
+CTAM instance that replayed the same blocks has. What it buys is cross-node agreement (two servers
+that replayed the same chain report the same hash), round-trip agreement (rewinding to height *N*
+restores the hash observed at *N*), and non-repetition.
+
+Rules that are easy to get wrong:
+
+- **Fixed-width little-endian everywhere. No native `usize`** — 8 bytes on a 64-bit build, 4 on a
+  32-bit one.
+- **`branch.states` is a `HashMap`; sort ascending by index before hashing.** Overlay keys are
+  `Vec<usize>` but CTA addresses the trunk with `context[0]` alone, so that single index is what
+  is hashed, as a `u64`.
+- **Optional fields carry an explicit presence tag** (`0x00` absent / `0x01` present) followed by
+  a zeroed fixed-width value — never `unwrap_or(0)`, never omitted. Field boundaries in the
+  concatenated preimage stay fixed. For `last_ctx_seed`, `None` means *inherit the parent's seed*
+  and `Some(0)` means *set it to zero*: two different next-block address distributions.
+- **An uncheckpointed commit chains too**, with `checkpoint_tag = 0x00`, `bng_height = 0` and an
+  empty (length-0) block hash. It moved trunk bits, so it must move the identity — otherwise
+  `parent_trunk_hash == trunk_hash` stops detecting the generation change and a worker's branch
+  can return live against a trunk it no longer matches.
+- **Block hashes are lowercased before hashing**, so the same block reached through
+  differently-cased hex cannot yield two identities.
+- **The digest covers the delta, not the resulting trunk.** Commit is a GF(2) flip; XOR is
+  self-inverse and commutative, so two different histories can leave byte-identical trunks. A
+  state hash cannot tell them apart. (It would also cost `2^context_size` bits to compute — 16 MiB
+  at `context_size 27`, doubling per bit.)
+- `key`, `parent`, `name`, `orphaned`, `cxor_count` and `rewind` are **excluded** from the branch
+  digest. They are bookkeeping, and a restarting `key` would make the digest non-reproducible.
+
+Bump the tag version (`/1` → `/2`) if any of this changes.
+
+### Fixed vectors
+
+Pinned in `ctam/src/state/identity.rs::fixed_vectors`. A BNG-side implementation of S0 must
+reproduce the first two; the rest are recorded so a future divergence is attributable.
+
+| Value | Inputs | Expected |
+|---|---|---|
+| S0 | `context_size 27`, blob digest all-zero, `seed_empty_trunk = false` | `6b0b2e812900329e7d5b3dc7f6549e23df9562584044e46b6210763662f3145c` |
+| S0 | `context_size 27`, blob digest all-zero, `seed_empty_trunk = true` | `4454e501b10b6e7e0d9b342ea6deea4da13bdf708267c8b6e25e672411fe4e7f` |
+| branch_digest | states `{0:true, 5:false, 300:true}`, `context_size 27`, `last_ctx_seed Some(0x1234)`, one resize transition | `287395868b84df163d40e436ff84e7510931cc21fb88ea84b8693c95c5b94517` |
+| chain link | that digest over S0(27, zeros, true), checkpoint `(42, "ab"×32)`, `context_size 28` | `06946de8124f62acc4a53f29061f3ff1e60b4a5a4573bdd1c0787ffa676cc681` |
+
+**Note the flag's effect.** The two S0 rows differ in one byte of preimage and share no structure
+in the output — which is the whole point.
+
+---
+
 ## Type Specifications
 
 ### Integer Types
 
-- **Key fields** (branch_key, trunk_key, etc.): Unsigned 64-bit (u64)
+- **Key fields** (branch_key, etc.): Unsigned 64-bit (u64)
   - Range: 0 to 2^64 - 1
   - JSON representation: decimal number
+  - Branch keys **restart**: `create_branch` allocates `max + 1` from a registry that every commit
+    clears, so a key is unique only within one trunk generation
+
+- **Identity fields** (trunk_hash, parent_trunk_hash): 64-character lowercase hex string
+  - JSON representation: string, never a number
+  - A `trunk_hash` **never repeats**, which is what makes `parent_trunk_hash == trunk_hash` a
+    sound generation check — see [Trunk identity](#trunk-identity-the-cross-repo-encoding) below
 
 - **Count fields** (branch_count, cxor_count): Unsigned 64-bit (u64)
   - Range: 0 to 2^64 - 1
@@ -829,7 +942,7 @@ RFC 7807 problem details error response.
   - Can be any UTF-8 string
   - Null if not set
 
-- **Version**: Semantic version (e.g., "0.6.0")
+- **Version**: Semantic version (e.g., "0.7.0")
 
 ### Boolean Types
 
@@ -867,7 +980,7 @@ Optional fields may be null in responses:
 {
   "key": 1,
   "name": null,
-  "parent_key": 0
+  "parent_trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 }
 ```
 

@@ -32,7 +32,7 @@ built synthetic block indexes solely because the difficulty functions expect `CB
 | Byte-order caution ("needs a test vector before the shared helper replaces the local comparison") | Acted on. [`../spec/02-work-requirements.md`](../spec/02-work-requirements.md) §4–§5 |
 | Anti-DoS semantics; the three preconditions for headers-first sync | [`../spec/07-p2p-headers.md`](../spec/07-p2p-headers.md), [`../analysis/presync.md`](../analysis/presync.md) |
 | Multi-header state progression (header 2 needs header 1's state) | Solved by retained lineages: [`../architecture/10-trunk-and-branches.md`](../architecture/10-trunk-and-branches.md) §3 |
-| Test migration impact | [`../tests/header-change-playbook.md`](../tests/header-change-playbook.md) |
+| Test migration impact | [`../tests/header-change-playbook-aka-broken-tests.md`](../tests/header-change-playbook-aka-broken-tests.md) |
 
 ## The one thing it asked for that was never delivered
 

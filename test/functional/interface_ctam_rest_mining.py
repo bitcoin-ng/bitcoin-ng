@@ -25,6 +25,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin
 from urllib.request import Request, urlopen
 
+from test_framework.ctam_trunk_identity import (
+    compute_ctam_s0,
+    status_is_initial_state,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
@@ -227,7 +231,12 @@ class InterfaceCtamRestMiningTest(BitcoinTestFramework):
             context_size = health["context_size"]
             status = ctam.status()
             assert_equal(status["status"], "running")
-            assert_equal(status["trunk_key"], 0)
+            # A freshly started CTAM server is at S0, and S0 is computable here
+            # rather than taken on faith -- which also proves this server holds
+            # this network's seed blob, since the blob digest and the
+            # blob-vs-zeros fill are both S0 inputs.
+            assert_equal(status["trunk_hash"], compute_ctam_s0(status["context_size"]))
+            assert status_is_initial_state(status)
             assert_equal(status["branch_count"], 0)
 
             self.log.info("Smoke-test the mock external CTA-SHA256 endpoint")
@@ -283,7 +292,13 @@ class InterfaceCtamRestMiningTest(BitcoinTestFramework):
             commit_result = ctam.commit_branch(winning_branch)
             assert_equal(commit_result["status"], "committed")
             committed_status = ctam.status()
-            assert_equal(committed_status["trunk_key"], winning_branch)
+            # The identity is no longer the committed branch's key: since
+            # CTAM-0008 it chains from the previous identity and a digest of the
+            # committed delta. What a commit must do is move it, and move it off
+            # S0 -- which is also what makes a returning branch's
+            # parent_trunk_hash detect the generation change.
+            assert committed_status["trunk_hash"] != status["trunk_hash"]
+            assert not status_is_initial_state(committed_status)
             assert_equal(committed_status["branch_count"], 0)
             assert_equal(ctam.list_branches()["branches"], [])
 

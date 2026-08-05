@@ -8,6 +8,14 @@ from its first post-change run.
 Companion to [`header-change-playbook-aka-broken-tests.md`](header-change-playbook-aka-broken-tests.md),
 which holds the durable *patterns*. This file holds the *per-test state* and the fix log.
 
+> **Read [`trunk-hash-test-reaudit.md`](trunk-hash-test-reaudit.md) before acting on any row in
+> this file that involves a restart, a reindex, a rewind, or a regenerated fixture.** Every verdict
+> below was reached without any way to observe *which trunk state* a digest was computed against —
+> CTAM had no state identity until 0.7.0 — so "stale fixture" and "the node drove CTAM into the
+> wrong state" produced identical symptoms, and the cheaper story was always available. Category
+> **S** is the proof that at least one of those is a real node bug. The companion document says
+> which verdicts are suspect, what to assert instead, and in what order.
+
 ---
 
 ## How to run it
@@ -126,6 +134,43 @@ When that is the open question, the failing test is the record of it and is left
 | 9 | 2026-08-04 | fixes 13–14 | 1 | `p2p_compactblocks` 16s, `p2p_invalid_messages` 9s — **both pass** |
 | 10 | 2026-08-04 | does fix 12 reach the sync-timeout cluster? | 1 | **No.** All 7 still fail. Hypothesis refuted; see category I |
 | 11–12 | 2026-08-04 | `tool_utils` fixture regeneration | 1 | 17 fixtures regenerated; down to one case, `txcreatesignv1` |
+| 13–23 | 2026-08-04 | targeted, not tabulated | 1 | cited inline where they matter (e.g. the category-I blast-radius measurement is run 23) |
+| **24** | **2026-08-05** | **full suite, first run against CTAM 0.7.0** | **1** | **218 passed, 44 failed, 7165s (2h)**. See below |
+| 25 | 2026-08-05 | the three run-24 failures not in an open category | 1 | `p2p_sendheaders`, `p2p_node_network_limited` ×2, `p2p_leak_tx` ×2 — **all pass** in isolation |
+
+### Run 24 — the CTAM 0.7.0 / `trunk_hash` adoption
+
+**218 passed, 44 failed** of 281, sequential, 7165s. The comparison that matters is against the
+*categories* below rather than against a previous total, because run 24 is the first full
+sequential run since several fixes landed.
+
+**Every one of the 44 falls in an open category already recorded here.** Counted by cause: 13 in
+**I** (fork/rewind at genesis), 5 in **N**, 4 in **O**, 4 in the no-CTAM-server startup cluster,
+4 in **C′** (cost), 3 time-boxed at 600s, 2 in **H**, 1 each in **Q**, **R**, **S**, plus the
+category-G stragglers (`rpc_getblockstats`, `rpc_scanblocks`,
+`feature_remove_pruned_files_on_startup`).
+
+**No regression from the `trunk_hash` adoption.** Three run-24 failures were *not* in an open
+category — `p2p_sendheaders` (P, fixed), `p2p_node_network_limited --v1transport` (J, fixed), and
+`p2p_leak_tx` (which turned out not to have failed at all; it only left a datadir). All three pass
+in isolation (run 25), and all three passed in an earlier partial run on **identical binaries**.
+Recorded as flakes, with the evidence, rather than as "probably fine":
+
+- `p2p_sendheaders` fails with `HTTP 404` on `GET /branches/{key}` immediately after `solve()` —
+  the CTAM server saying the branch is gone. That is server-side, and no client-side cache key can
+  cause it.
+- `p2p_node_network_limited` fails as a `sync_all()` timeout, and only on `--v1transport`;
+  `--v2transport` passed in the same run.
+- The only solver change in this cycle is which value keys the trunk-invalidation tuple
+  (`trunk_key` → `trunk_hash`). `trunk_hash` moves **strictly more often** — it also moves on
+  uncheckpointed commits, where height and hash do not — so invalidation became *more* eager, not
+  less.
+
+**What run 24 does not show, and should not be read as showing.** A green-for-its-category result
+is not evidence that the tests in category **G** are asserting the right thing; they pass because
+the rebuild produces ids the node accepts, which is a weaker claim than the rebuild producing the
+same *state*. That distinction, and what to do about it, is
+[`trunk-hash-test-reaudit.md`](trunk-hash-test-reaudit.md) §3.1.
 
 **Suite total after runs 3+5: 205 passed, 19 skipped, 56 failed, of 280.**
 

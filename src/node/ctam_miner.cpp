@@ -4,6 +4,9 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <node/ctam_miner.h>
+#include <chainparams.h>
+#include <consensus/params.h>
+#include <crypto/ctam_trunk_identity.h>
 
 #include <arith_uint256.h>
 #include <chain.h>
@@ -31,6 +34,17 @@
 namespace node {
 namespace {
 
+//! This network's consensus parameters.
+//!
+//! Used only on the paths that do not already carry a `Consensus::Params&`.
+//! What is read from it is the CTAM identity pin -- the seed blob digest and
+//! the blob-vs-zeros fill -- which selects *which network's* initial trunk
+//! state S0 is, so it is as much a chain parameter as the genesis hash.
+const Consensus::Params& ConsensusParams()
+{
+    return ::Params().GetConsensus();
+}
+
 constexpr int DEFAULT_CTAM_TIMEOUT_MS{5000};
 //! First poll delay after starting a mining job. Easy-difficulty jobs (tests)
 //! finish in a few milliseconds, so start polling almost immediately and back
@@ -39,12 +53,7 @@ constexpr auto CTAM_MINING_INITIAL_POLL_INTERVAL{std::chrono::milliseconds{1}};
 constexpr auto CTAM_MINING_POLL_INTERVAL{std::chrono::milliseconds{50}};
 constexpr auto CTAM_MINING_CANCELLATION_TIMEOUT{std::chrono::seconds{30}};
 
-bool IsCtamZeroBlockState(const CtamRestClient::StatusResult& status)
-{
-    return status.trunk_key == 0 && !status.bng_height && !status.bng_block_hash;
-}
-
-void RequireCtamTrunkState(const CtamRestClient::StatusResult& status, int expected_height, const uint256& expected_hash, uint32_t expected_context_size)
+void RequireCtamTrunkState(const CtamRestClient::StatusResult& status, int expected_height, const uint256& expected_hash, uint32_t expected_context_size, const Consensus::Params& params)
 {
     if (status.status != "running") {
         throw std::runtime_error("CTAM status is not running");
@@ -55,7 +64,10 @@ void RequireCtamTrunkState(const CtamRestClient::StatusResult& status, int expec
     if (expected_height < 0) {
         throw std::runtime_error("CTAM trunk state requires a non-negative BNG height");
     }
-    if (expected_height == 0 && IsCtamZeroBlockState(status)) {
+    // The `expected_height == 0` half encodes the genesis-is-uncommitted
+    // convention and is spec/08-genesis-and-height-zero.md §7's to remove, not
+    // this change's. IsCtamInitialState() replaces only the identity half.
+    if (expected_height == 0 && IsCtamInitialState(status, params)) {
         return;
     }
     if (!status.bng_height) {
@@ -74,9 +86,11 @@ void RequireCtamTrunkState(const CtamRestClient::StatusResult& status, int expec
 
 struct RetainedVerificationBranch {
     uint64_t branch_key;
-    uint64_t trunk_key;
-    std::optional<uint64_t> trunk_height;
-    std::optional<std::string> trunk_block_hash;
+    //! The trunk identity this lineage was built against. Since CTAM-0008 this
+    //! is a complete generation check on its own: it chains on every commit and
+    //! never repeats. It replaced a three-term match on (trunk_key, height,
+    //! hash) that existed only because no single term was an identity.
+    CtamTrunkHash trunk_hash;
     uint32_t context_size;
 };
 
@@ -248,8 +262,10 @@ uint256 CtamMiningBackend::GetGenesisPowHash(const CBlockHeader& genesis) const
     }
 
     const CTAMDifficultyTriple difficulty{BuildCtamDifficulty(genesis)};
+    // The context size is an S0 input, so IsCtamInitialState() subsumes the
+    // separate size check this used to carry alongside it.
     const bool canonical_zero{
-        IsCtamZeroBlockState(original) &&
+        IsCtamInitialState(original, ConsensusParams()) &&
         original.context_size == difficulty.major_ctam_difficulty_context_size};
     std::optional<CtamRestClient::SaveStateResult> saved;
 
@@ -284,7 +300,30 @@ uint256 CtamMiningBackend::GetGenesisPowHash(const CBlockHeader& genesis) const
         }
         const auto reset{client.AdminReset(
             difficulty.major_ctam_difficulty_context_size, /*persist=*/false)};
-        if (reset.status != "reset" || reset.trunk_key != 0 ||
+        // A reset that does not land on S0 is now detectable rather than
+        // assumed: trunk_hash is recorded state, so this compares the CTAM
+        // server's own answer against the value this network expects.
+        const auto& consensus{ConsensusParams()};
+        const auto pinned_blob{CtamTrunkHashFromHex(consensus.ctam_resize_seed_blob_sha256)};
+        if (!pinned_blob) {
+            try {
+                restore();
+            } catch (const std::exception& restore_error) {
+                throw std::runtime_error(strprintf(
+                    "chainparams carries no valid CTAM resize seed blob digest, and the saved "
+                    "trunk could not be restored: %s",
+                    restore_error.what()));
+            }
+            throw std::runtime_error(
+                "chainparams carries no valid CTAM resize seed blob digest, so this network's "
+                "initial trunk state cannot be computed");
+        }
+        const CtamTrunkHash expected_s0{
+            ComputeCtamS0(consensus.ctam_trunk_s0_tag,
+                          difficulty.major_ctam_difficulty_context_size,
+                          *pinned_blob,
+                          consensus.ctam_seed_empty_trunk)};
+        if (reset.status != "reset" || reset.trunk_hash != expected_s0 ||
             reset.context_size != difficulty.major_ctam_difficulty_context_size ||
             reset.bng_height || reset.bng_block_hash) {
             try {
@@ -345,7 +384,7 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
         // entering the mining call. Mining itself never resizes implicitly.
         LOCK(GetCtamTrunkMutex());
         const auto status = client.Status();
-        RequireCtamTrunkState(status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size);
+        RequireCtamTrunkState(status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size, ConsensusParams());
     }
     if (g_ctam_tip_generation.load(std::memory_order_acquire) != tip_generation) return false;
     const CtamHeaderMiningWork work = BuildHeaderWork(header);
@@ -434,7 +473,7 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
     LOCK(GetCtamTrunkMutex());
     if (g_ctam_tip_generation.load(std::memory_order_acquire) != tip_generation) return false;
     const auto final_status = client.Status();
-    RequireCtamTrunkState(final_status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size);
+    RequireCtamTrunkState(final_status, expected_trunk_height, expected_trunk_hash, difficulty.major_ctam_difficulty_context_size, ConsensusParams());
 
     CBlockHeader solved_header{header};
     solved_header.nNonce = *job.winning_nonce;
@@ -558,14 +597,13 @@ CtamPowHashResult CtamMiningBackend::GetPowHashOnce(
             std::lock_guard lock{g_verification_branches_mutex};
             const auto it{g_verification_branches.find({m_endpoint, expected_parent_hash.ToString()})};
             if (it != g_verification_branches.end()) {
-                // Branch keys restart after every registry clear, and
-                // trunk_key is therefore not a chain identity. Match the
-                // complete observed checkpoint before trusting a retained
-                // lineage; this also keeps the active-tip/CTAM-lag window
-                // available to the next header in one ordered batch.
-                if (it->second.trunk_key == status.trunk_key &&
-                    it->second.trunk_height == status.bng_height &&
-                    it->second.trunk_block_hash == status.bng_block_hash) {
+                // One term, since CTAM-0008: trunk_hash chains on every commit
+                // -- checkpointed or not -- and never repeats, so equality is a
+                // complete generation check. This was a three-term match on
+                // (trunk_key, height, hash) only because no single term was an
+                // identity: branch keys restart after every registry clear, so
+                // the height and hash were carried to compensate.
+                if (it->second.trunk_hash == status.trunk_hash) {
                     parent_branch = it->second;
                 } else {
                     g_verification_branches.erase(it);
@@ -600,8 +638,15 @@ CtamPowHashResult CtamMiningBackend::GetPowHashOnce(
             }
             clone_from = parent_branch->branch_key;
         } else {
+            // Still the genesis-is-uncommitted convention: the name says "the
+            // parent is genesis, so the trunk holds the parent's state", but
+            // the trunk holds S0 and genesis's state is S1, which does not
+            // exist because the transition is computed and discarded. Only
+            // spec/08-genesis-and-height-zero.md §7 dissolves this; what
+            // CTAM-0008 fixes here is that the S0 half is now a real check --
+            // context size and seed blob included -- rather than a shape test.
             const bool parent_is_zero_state{
-                expected_parent_height == 0 && IsCtamZeroBlockState(status)
+                expected_parent_height == 0 && IsCtamInitialState(status, params)
             };
             if ((!status.bng_height || !status.bng_block_hash) && !parent_is_zero_state) {
                 throw VerificationStateError("CTAM trunk has no BNG checkpoint for branch-based verification");
@@ -649,6 +694,24 @@ CtamPowHashResult CtamMiningBackend::GetPowHashOnce(
             disposable_base = parent_is_zero_state
                 ? client.CreateBranch()
                 : client.CreateBranch(*status.bng_height, *status.bng_block_hash);
+            if (parent_is_zero_state) {
+                // Every other path pairs the fork with the trunk's checkpoint,
+                // which is what makes a concurrent tip movement a typed,
+                // fail-closed tip-mismatch. S0 has no (height, hash) pair, so
+                // this path had nothing to pair against and was the one path
+                // that failed *open* on a trunk that moved under it.
+                //
+                // POST /branches still accepts only a height/hash precondition,
+                // so the check cannot be made before the fork -- but since
+                // CTAM-0008 the branch reports which trunk generation it
+                // actually landed on, so it can be made after. One extra round
+                // trip on a path taken once per genesis-parented header.
+                const auto forked{client.GetBranch(disposable_base)};
+                if (forked.parent_trunk_hash != status.trunk_hash) {
+                    throw VerificationStateError(
+                        "CTAM trunk moved while forking from the initial trunk state");
+                }
+            }
             clone_from = disposable_base;
 
             uint32_t branch_context_size{status.context_size};
@@ -783,9 +846,7 @@ CtamPowHashResult CtamMiningBackend::GetPowHashOnce(
             std::lock_guard lock{g_verification_branches_mutex};
             g_verification_branches[{m_endpoint, uint256{result.digest}.ToString()}] = {
                 .branch_key = result.branch_key,
-                .trunk_key = status.trunk_key,
-                .trunk_height = status.bng_height,
-                .trunk_block_hash = status.bng_block_hash,
+                .trunk_hash = status.trunk_hash,
                 .context_size = difficulty.major_ctam_difficulty_context_size,
             };
         }

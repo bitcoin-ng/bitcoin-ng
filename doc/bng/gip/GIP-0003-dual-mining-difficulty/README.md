@@ -111,7 +111,7 @@ every cached functional datadir and persisted CTAM state directory, and re-deriv
 hash and serialized-size constant in both suites. The recurring failure pattern is written down
 once, deliberately, so it is not re-diagnosed from scratch on the third occasion.
 
-→ [`tests/header-change-playbook.md`](tests/header-change-playbook.md)
+→ [`tests/header-change-playbook-aka-broken-tests.md`](tests/header-change-playbook-aka-broken-tests.md)
 
 ---
 
@@ -131,6 +131,7 @@ list.
 | 06 | [`spec/06-header-validation.md`](spec/06-header-validation.md) | `ContextualCheckBlockHeader` ownership, order, typed outcomes, cannot-tell |
 | 07 | [`spec/07-p2p-headers.md`](spec/07-p2p-headers.md) | The header prefilter: what it proves, what it may never punish |
 | 08 | [`spec/08-genesis-and-height-zero.md`](spec/08-genesis-and-height-zero.md) | Genesis is height 0 and is mined like any block; the trunk's initial state has *no* height. Every site that conflates the two, and the fix |
+| 09 | [`spec/09-trunk-hash-adoption.md`](spec/09-trunk-hash-adoption.md) | Adopting CTAM 0.7.0's `trunk_hash`: computing S0 in C++, `IsCtamInitialState()`, and the edits in dependency order |
 
 ## Architecture
 

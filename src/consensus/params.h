@@ -12,6 +12,7 @@
 #include <chrono>
 #include <limits>
 #include <map>
+#include <string>
 #include <vector>
 
 namespace Consensus {
@@ -121,6 +122,42 @@ struct Params {
     /** GIP-0003 epoch and duration used to alternate energy and memory retarget weeks. */
     int64_t dual_pow_epoch;
     int64_t dual_pow_week_seconds;
+    /**
+     * SHA-256 of the CTAM resize seed blob this network's block identities are
+     * derived from, and whether a fresh trunk is filled from it rather than
+     * zeroed (`always_preseed_random_state` on the CTAM server).
+     *
+     * These are consensus parameters, not operator preferences. Both are inputs
+     * to CTAM's initial trunk state S0 (CTAM-0008), and every block id on the
+     * chain is a CTA-SHA256 digest taken against a trunk descended from it. Two
+     * nodes differing in either value derive different ids from the same
+     * headers, with nothing to say so -- which is exactly what pinning them
+     * here turns into a startup error.
+     *
+     * Empty `ctam_resize_seed_blob_sha256` disables the check, for the networks
+     * that have no CTAM identity of their own to pin.
+     *
+     * Stored as **lowercase hex**, not uint256, and deliberately so: uint256's
+     * string constructor and ToString() both reverse, because Bitcoin displays
+     * hashes big-endian. CTAM's hex is plain first-byte-first, and this value
+     * is compared against the string `GET /status` returns. A uint256 here
+     * would reverse it, the comparison would fail, and nothing in the error
+     * would say why.
+     */
+    std::string ctam_resize_seed_blob_sha256;
+    bool ctam_seed_empty_trunk{false};
+    /**
+     * Domain-separation tag for the S0 tagged hash.
+     *
+     * Here rather than hardcoded because it carries a **version** -- CTAM bumps
+     * `/1` to `/2` if the preimage encoding ever changes -- and an encoding
+     * change is precisely the event that must not be able to make two nodes
+     * silently agree. Keeping it beside the seed digest makes S0 wholly a
+     * function of chain parameters and the live context size, so a future
+     * encoding migration is a chainparams edit with a per-network answer,
+     * not a code change that moves every network at once.
+     */
+    std::string ctam_trunk_s0_tag{"BNG/CTAM/TrunkS0/1"};
     std::chrono::seconds PowTargetSpacing() const
     {
         return std::chrono::seconds{nPowTargetSpacing};

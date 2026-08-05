@@ -26,6 +26,14 @@ bool IsCtamZeroBlockState(const CtamRestClient::StatusResult& status)
 number. This document says what the three states actually are, inventories every site that
 conflates two of them, and records the fix.
 
+> **CTAM 0.7.0 supplies the missing half.** The predicate above tries to recognise S0 by its
+> *shape* because S0 had no *identity* to compare against. CTAM-0008 gives it one:
+> `trunk_key` became a chained 32-byte `trunk_hash`, and S0's value is derivable by BNG from
+> public configuration. The predicate becomes `IsCtamInitialState()` — a computed comparison that
+> never *infers* the answer from height. See [§1.1](#11-ctam-070-gives-s0-an-identity), which is where the
+> consequences for the rest of this document are worked through. It does **not** remove the need
+> to commit genesis (§7); it removes the reason the substitution was tempting.
+
 ---
 
 ## 1. Three states, three names
@@ -33,15 +41,118 @@ conflates two of them, and records the fix.
 Most of the confusion in this area comes from two names doing three jobs. The three states are
 distinct and none of them is optional:
 
-| # | State | Height | What it is |
-|---|---|---|---|
-| **S0** | **Initial trunk state** | **none** — `None` / `nullopt` | A fresh trunk of some context size, seeded from the resize seed blob. No block has been hashed into it. |
-| **S1** | **Genesis's state** | 0 | S0 with genesis's CTA-SHA256 writes applied. |
-| **S2** | **Block 1's state** | 1 | S1 with block 1's writes applied. |
+| # | State | Height | Identity (CTAM ≥ 0.7.0) | What it is |
+|---|---|---|---|---|
+| **S0** | **Initial trunk state** | **none** — `None` / `nullopt` | `trunk_hash == S0`, **computable by BNG** | A fresh trunk of some context size, seeded from the resize seed blob. No block has been hashed into it. |
+| **S1** | **Genesis's state** | 0 | a chained `trunk_hash`, observable but not derivable | S0 with genesis's CTA-SHA256 writes applied. |
+| **S2** | **Block 1's state** | 1 | likewise | S1 with block 1's writes applied. |
 
 S0 is not "height 0" and it is not "height −1" either. **It has no height, because height counts
 blocks and no block is in it yet.** Asking for its height is a category error, which is exactly
 why the field is an `Option`.
+
+Note what the identity column does and does not do. It gives every row a name that is not a
+height — so "which state is the trunk in?" and "which block does it hold?" stop being the same
+question, which is the conflation this document is about. It does not make S1 exist; only
+committing genesis does that (§7).
+
+### 1.1 CTAM 0.7.0 gives S0 an identity
+
+Everything in §1 was written against a CTAM whose trunk carried no identity. CTAM-0008 (shipped in
+0.7.0, spec at `ctam/doc/proposals/CTAM-0008-trunk-hash-identity/`) changes that, and it changes
+exactly one thing in this document's model: **S0 stops being a shape you guess at and becomes a
+value you compute.**
+
+```
+S0 = TaggedHash("BNG/CTAM/TrunkS0/1",
+                context_size ‖ resize_seed_blob_sha256 ‖ seed_empty_trunk)
+```
+
+**The tag and the seed blob digest belong in `chainparams`; only `context_size` is read live.**
+CTAM-0008 §4 says as much, and the reason for the tag specifically is that it carries a *version*:
+CTAM bumps `/1` → `/2` if the preimage encoding ever changes, and an encoding change is exactly the
+event that must not be able to make two nodes silently agree. Keeping it beside the seed digest
+makes S0 wholly a function of chain parameters plus the live context size, so a future migration is
+a chainparams edit with a per-network answer rather than a code change that moves every network at
+once. `context_size` cannot be pinned: the trunk is resizable, and S0 is defined for whatever size
+the trunk currently holds.
+
+All three preimage inputs are also on `GET /status` — `seed_empty_trunk` was added to the route for
+precisely this purpose — but the two that come from `chainparams` are *compared against* the
+reported values rather than taken from them. Taking them from the response would make the check
+tautological; that is the difference between asking "is this server at its own S0?" and "is this
+server at **this network's** S0?". The full encoding, and the fixed vectors a C++ implementation must reproduce, are
+vendored at [`doc/ctam/api/08-data-models.md`](../../../../ctam/api/08-data-models.md#trunk-identity-the-cross-repo-encoding).
+
+**What this settles.**
+
+- **The shape test becomes a comparison.** `IsCtamZeroBlockState` asked
+  `trunk_key == 0 && !bng_height && !bng_block_hash`; `IsCtamInitialState()` asks
+  `status.trunk_hash == ComputeCtamS0(params, status)`. The new form never *infers* the answer from
+  height, so the absent-vs-zero substitution has nowhere left to hide in it. That is the whole of
+  §6.4, fixed at the root rather than guarded around.
+
+  It does still assert the checkpoint metadata is **absent**, and the distinction is the point: the
+  identity is established first, by the hash, and absent metadata is then an invariant *given* S0
+  rather than evidence *for* it. A trunk at S0 has had no block hashed into it, a reset clears the
+  metadata, and every commit moves the identity off S0 — so a response carrying both is
+  self-contradictory, and refusing it is fail-closed. Inferring S0 from missing height is the bug;
+  requiring missing height given S0 is not.
+- **The two dropped qualifiers are now inside the hash.** §6.4's complaint was that "S0" silently
+  ignored the context size and the seed blob. Both are S0 inputs. A trunk at the initial state with
+  the *wrong* context size, or seeded from a different blob, no longer compares equal — which
+  retires §6.1 defect 3 and makes `canonical_zero`'s hand-rolled extra size check redundant rather
+  than exemplary.
+- **"Could not determine" is gone.** `trunk_key == 0` meant *unknown* in three separate load arms,
+  and a pre-v3 state file loaded that way regardless of how much history it had. `trunk_hash` is
+  recorded, not inferred, and `STATE_FORMAT_VERSION` 6 refuses every earlier format outright. The
+  specific way this predicate could be wrong — a machine with real history presenting as fresh —
+  is now unreachable.
+- **A fail-closed fork at S0 becomes possible.** §6.1 defect 2 is that the height-0 path creates
+  its branch with `CreateBranch()` and no tip precondition, because S0 has no `(height, hash)` pair
+  to pair against, making it the one path that fails *open* on a trunk that moved under it.
+  `POST /branches` still takes only `expect_height`/`expect_block_hash`, so the precondition itself
+  is still inexpressible — but `GET /branches/{key}` now returns `parent_trunk_hash`, so the caller
+  can fork and then assert the fork's parent was S0. One extra round trip converts an open failure
+  into a closed one. That is a genuine repair the old API could not offer.
+
+**What this does not settle — read this part before assuming the problem is gone.**
+
+- **S1 still does not exist.** `trunk_hash` names states; it does not create them. Genesis's
+  transition is still performed and discarded at
+  [`ctam_miner.cpp:302-304`](../../../../../src/node/ctam_miner.cpp), block 1's work still runs
+  from S0, and §6.2's cliff at the first commit is untouched. §7 remains the fix.
+- **`trunk_hash == S0` means "no commits since the last reset", not "no commits ever."**
+  CTAM-0008 §8 records this honestly and so must this document: a reset at the same
+  `context_size` reproduces the same S0, so a node that reset away real history is
+  indistinguishable from a fresh one. That is harmless — `reset_state` rebuilds byte-identical
+  content, so the states really are equal — but it means the predicate answers a question about
+  *state*, never about *history*. Any caller that wants "this node has never mined" needs a
+  different source.
+- **S1+ is not computable by BNG.** The chain covers the branch overlay, which only a CTAM server
+  that replayed the same blocks has. BNG caches and compares those; it cannot derive one, and must
+  not start naming rewind targets by hash. Rewind lineage stays `(height, block_hash)`.
+- **Block ids do not change.** Worth stating because "coupled release, discard the state directory"
+  reads like it might. `trunk_hash` is metadata *about* trunk mutations; it is not an input to
+  CTA-SHA256. Replaying the same blocks produces the same trunk states and the same digests. The
+  rebuild in §7.1 is caused by committing genesis, and by nothing in CTAM-0008.
+
+  *Checked, not reasoned:* `trunk_hash` appears in `ctam/src/state/` and `ctam/src/server/rest/`
+  and **nowhere in `ctam/src/crypto/`**; `BranchState::cxor` takes `(&TrunkState, input_bytes)`,
+  reading the trunk's *bits* and not its identity. There is no path by which the identity could
+  reach a digest.
+
+**The observability argument, which is the reason this matters beyond one predicate.**
+`trunk_hash` moves on every commit — checkpointed or not — and on nothing else. The sequence of
+values a CTAM server reports therefore *is* the sequence of trunk mutations it performed, in order,
+readable from outside. Until now "which trunk state was this CTA-SHA256 digest computed against?"
+had no answer expressible in a log line or a test assertion: a digest alone is meaningless without
+the state it was taken against, and BNG could only assert the pairing from metadata it had itself
+supplied. `(trunk_hash, digest)` is a complete statement. The consequences for the functional suite
+are large enough to have their own document —
+[`../tests/trunk-hash-test-reaudit.md`](../tests/trunk-hash-test-reaudit.md).
+
+---
 
 S0 → S1 is a state transition produced by hashing a block, identical in kind to S1 → S2. Genesis
 is the block that makes it. The current code performs that transition and then **discards the
@@ -139,8 +250,11 @@ Two consequences worth recording:
 
 Write **"the initial trunk state"** or **S0**. Do not write "the zero state" — it reads as "the
 state at height zero," which is the error this document exists to correct. The identifiers
-`IsCtamZeroBlockState`, `parent_is_zero_state` and `AdminReset` keep their names in code; quote
-them exactly, and say what they mean in prose.
+`parent_is_zero_state` and `AdminReset` keep their names in code; quote them exactly, and say what
+they mean in prose. `IsCtamZeroBlockState` is the exception — it is **renamed** to
+`IsCtamInitialState()` under §1.1, because the rename is not cosmetic: the new function computes S0
+and compares, where the old one pattern-matched a shape. Quote the old name only when describing
+what the code did before.
 
 ---
 
@@ -245,22 +359,24 @@ height**. The current numbering is bought by refusing to commit one block, and p
 
 ## 5. Every site that encodes the substitution
 
-Change the convention and these are the edit sites.
+Change the convention and these are the edit sites. The **0.7.0** column records which of them
+§1.1 already resolves, so the two changes are not confused: a site marked *dissolved* needs no
+genesis-convention work because the identity comparison removed the conflation outright.
 
-| # | Site | What it encodes |
-|---|---|---|
-| 1 | [`ctam_sync.cpp:80`](../../../../../src/node/ctam_sync.cpp) | `IsCtamZeroBlockState` — shape test for S0 |
-| 2 | [`ctam_miner.cpp:42`](../../../../../src/node/ctam_miner.cpp) | **a second, independent copy of the same function** |
-| 3 | [`ctam_miner.cpp:58`](../../../../../src/node/ctam_miner.cpp) | `RequireCtamTrunkState`: `expected_height == 0 && IsCtamZeroBlockState(status)` ⟹ aligned |
-| 4 | [`ctam_miner.cpp:603-605`](../../../../../src/node/ctam_miner.cpp) | `parent_is_zero_state` — see §6.1 |
-| 5 | [`ctam_sync.cpp:94`](../../../../../src/node/ctam_sync.cpp) | `EnsureCtamAlignedTo`'s `matches_target` |
-| 6 | [`ctam_sync.cpp:222-225`](../../../../../src/node/ctam_sync.cpp) | import base selection |
-| 7 | [`ctam_sync.cpp:324-332`](../../../../../src/node/ctam_sync.cpp) | the height-0 commit skip |
-| 8 | [`ctam_sync.cpp:119-121`](../../../../../src/node/ctam_sync.cpp) | "genesis-boundary 409 by contract"; rewind only to `nHeight > 0` |
-| 9 | [`ctam_miner.cpp:721`](../../../../../src/node/ctam_miner.cpp) | `rewind_height <= 0` refusal |
-| 10 | [`ctam_miner.cpp:706`](../../../../../src/node/ctam_miner.cpp) | `direct_historical_parent` requires `expected_parent_height > 0` |
-| 11 | [`ctam_miner.cpp:251-253`](../../../../../src/node/ctam_miner.cpp) | `canonical_zero` — the *one* site that also checks context size |
-| 12 | [`ctam_block_solver.py:255-259`](../../../../../test/functional/test_framework/ctam_block_solver.py) | `common["height"] == 0` raises |
+| # | Site | What it encodes | 0.7.0 |
+|---|---|---|---|
+| 1 | [`ctam_sync.cpp:80`](../../../../../src/node/ctam_sync.cpp) | `IsCtamZeroBlockState` — shape test for S0 | **dissolved** → `IsCtamInitialState()`, one shared definition |
+| 2 | [`ctam_miner.cpp:42`](../../../../../src/node/ctam_miner.cpp) | **a second, independent copy of the same function** | **dissolved** — the duplicate goes with the rename |
+| 3 | [`ctam_miner.cpp:58`](../../../../../src/node/ctam_miner.cpp) | `RequireCtamTrunkState`: `expected_height == 0 && IsCtamZeroBlockState(status)` ⟹ aligned | still encodes it — the `expected_height == 0` half survives the rename |
+| 4 | [`ctam_miner.cpp:603-605`](../../../../../src/node/ctam_miner.cpp) | `parent_is_zero_state` — see §6.1 | defects 2 and 3 repairable now; the site itself only goes with §7 |
+| 5 | [`ctam_sync.cpp:94`](../../../../../src/node/ctam_sync.cpp) | `EnsureCtamAlignedTo`'s `matches_target` | still encodes it |
+| 6 | [`ctam_sync.cpp:222-225`](../../../../../src/node/ctam_sync.cpp) | import base selection | `trunk_is_usable` becomes an S0 comparison; the height-0 reading stays |
+| 7 | [`ctam_sync.cpp:324-332`](../../../../../src/node/ctam_sync.cpp) | the height-0 commit skip | untouched — this is the one §7 exists to delete |
+| 8 | [`ctam_sync.cpp:119-121`](../../../../../src/node/ctam_sync.cpp) | "genesis-boundary 409 by contract"; rewind only to `nHeight > 0` | untouched; the prose misattribution is still wrong |
+| 9 | [`ctam_miner.cpp:721`](../../../../../src/node/ctam_miner.cpp) | `rewind_height <= 0` refusal | untouched |
+| 10 | [`ctam_miner.cpp:706`](../../../../../src/node/ctam_miner.cpp) | `direct_historical_parent` requires `expected_parent_height > 0` | untouched |
+| 11 | [`ctam_miner.cpp:251-253`](../../../../../src/node/ctam_miner.cpp) | `canonical_zero` — the *one* site that also checks context size | **dissolved** — context size is an S0 input, so the extra check is subsumed |
+| 12 | [`ctam_block_solver.py:255-259`](../../../../../test/functional/test_framework/ctam_block_solver.py) | `common["height"] == 0` raises | untouched |
 
 **CTAM itself is not on this list, and that is the point** — see §1, *The CTAM server's view*, for
 why it cannot be. Grepping `ctam/src` for genesis, height 0, or zero-state returns exactly one
@@ -300,6 +416,9 @@ asserts an equality the code manufactures rather than one it observes. Four defe
    [`:526-527`](../../../../../src/node/ctam_miner.cpp) says that pairing is what makes a
    concurrent tip movement "a typed, fail-closed tip-mismatch." This is the one path with nothing
    to pair against, so it is the one path that fails **open** on a trunk that moved under it.
+   *Repairable since CTAM 0.7.0* — `POST /branches` still accepts only a height/hash precondition,
+   but `GET /branches/{key}.parent_trunk_hash` reports which trunk generation the fork actually
+   landed on, so the path can assert it forked from S0 after the fact. See §1.1.
 3. **No context-size check.** The retained-branch path checks it
    ([`:598-599`](../../../../../src/node/ctam_miner.cpp)); `GetGenesisPowHash` checks it via
    `canonical_zero` ([`:251-253`](../../../../../src/node/ctam_miner.cpp)). This path assigns
@@ -308,7 +427,9 @@ asserts an equality the code manufactures rather than one it observes. Four defe
    `replay_known_lineage` and the rewind ([`:687`](../../../../../src/node/ctam_miner.cpp),
    [`:697`](../../../../../src/node/ctam_miner.cpp)) and lands directly on the post at
    [`:752-753`](../../../../../src/node/ctam_miner.cpp). A trunk at S0 with the **wrong** context
-   size is accepted as genesis's state.
+   size is accepted as genesis's state. **Fixed by CTAM 0.7.0** — `context_size` is an input to
+   S0, so a differently-sized initial trunk simply does not compare equal, and every site that
+   asks "is this S0?" gets the size check for free rather than remembering to write one.
 4. **It is the only handling height 0 gets.** With `direct_historical_parent` requiring
    `expected_parent_height > 0` and the rewind guard requiring `rewind_height > 0`, height-0
    parents have exactly one path and it works only while the trunk has not moved.
@@ -335,8 +456,11 @@ has moved past it*:
 - `submitheader` for a block whose parent is genesis (`rpc_blockchain`).
 
 **This is a missing name, not a missing state.** The physical undo is unconditional —
-`prev_context_size`, `prev_ctx_seed`, `prev_trunk_key` and the overlay are plain values, not
-`Option`. Only the BNG identity of the landing state is absent. See
+`prev_context_size`, `prev_ctx_seed`, `prev_trunk_hash` and the overlay are plain values, not
+`Option`. Only the BNG identity of the landing state is absent. CTAM 0.7.0 sharpens this: the
+journal entry now carries the *CTAM* identity of the landing state, and a pure pop restores it
+exactly — so the state has a name, and it is still not a name BNG can act on, because BNG names
+rewind targets by `(height, block_hash)` and height 0 is what it cannot name. See
 [`ctam-overlay-reachability.md`](../analysis/ctam-overlay-reachability.md) for the general rule
 that CTAM state is always reachable.
 
@@ -359,17 +483,36 @@ is *evicted*, so the unnamed-landing-state hole disappears and is replaced by or
 exhaustion. The real condition is **"the first labelled commit onto an unlabelled trunk,"** which
 recurs.
 
-### 6.4 "The initial state" is a shape, not an identity
+### 6.4 "The initial state" was a shape, not an identity — fixed in CTAM 0.7.0
 
-`IsCtamZeroBlockState` tests `trunk_key == 0 && !bng_height && !bng_block_hash`. An `AdminReset`
+**This was the defect; §1.1 is the fix. Recorded in full because the reasoning still governs what
+the replacement must check, and because the wrong claim is quoted in several places that have not
+been updated yet.**
+
+`IsCtamZeroBlockState` tested `trunk_key == 0 && !bng_height && !bng_block_hash`. An `AdminReset`
 reproduces that shape exactly ([`ctam_miner.cpp:287-289`](../../../../../src/node/ctam_miner.cpp)).
 So "S0 **is** genesis's state" — asserted at
 [`ctam_sync.cpp:325`](../../../../../src/node/ctam_sync.cpp) and in
-[`functional-suite-tracker.md:642`](../tests/functional-suite-tracker.md) — silently drops two
+[`functional-suite-tracker.md:642`](../tests/functional-suite-tracker.md) — silently dropped two
 qualifiers: the **context size** must match, and the **resize seed blob** must match. Two nodes
-with different seed blobs both "have the zero state" and derive different genesis ids. That is
+with different seed blobs both "had the zero state" and derived different genesis ids. That is
 precisely what the startup self-check at [`init.cpp:2048-2069`](../../../../../src/init.cpp)
-exists to catch, and it is why `canonical_zero` checks the size while §6.1 defect 3 does not.
+exists to catch, and it is why `canonical_zero` checked the size while §6.1 defect 3 did not.
+
+**Both dropped qualifiers are inputs to S0.** `TaggedHash("BNG/CTAM/TrunkS0/1", context_size ‖
+resize_seed_blob_sha256 ‖ seed_empty_trunk)` covers the size, the blob, *and* a third input the old
+analysis missed — `always_preseed_random_state`, which selects whether a fresh trunk is blob-filled
+or zeroed. Two nodes with the *same* blob and opposite settings of that flag hold materially
+different initial trunks, and every shape test in the old code called them equal. The comparison
+now catches it at startup, at any context size, for any state.
+
+So the equation "S0 is genesis's state" is now **checkable**, and it is still **false** — S0 is
+genesis's *base*, and genesis's state is S1, which does not exist until §7. The identity makes the
+first half honest; only committing genesis makes the second half go away.
+
+**One qualifier remains, and it is about history rather than state.** `trunk_hash == S0` means "no
+commits since the last reset", not "no commits ever": a reset at the same `context_size` reproduces
+the same S0. Nothing depends on the stronger reading today, and it must stay that way.
 
 ### 6.5 One condition, five vocabularies
 
@@ -433,7 +576,10 @@ No further rationale exists in this GIP.
 - `IsCtamZeroBlockState` exists twice, independently
   ([`ctam_sync.cpp:80`](../../../../../src/node/ctam_sync.cpp),
   [`ctam_miner.cpp:42`](../../../../../src/node/ctam_miner.cpp)), with no shared header. The
-  convention has two edit sites and nothing binds them.
+  convention has two edit sites and nothing binds them. The `IsCtamInitialState()` rename (§1.1)
+  must produce **one** definition behind a header, not two more; a computed comparison duplicated
+  is worse than a shape test duplicated, because the two copies can now disagree about the
+  encoding rather than merely about the shape.
 
 ---
 
@@ -461,6 +607,12 @@ What follows immediately:
   `prev_height: None`, now correctly so. If the startup self-check keeps re-deriving, it keeps the
   dance. The cheaper option it unlocks is to compare the *committed* genesis id against
   `hashGenesisBlock` instead of re-deriving at all. This document does not settle which.
+
+  **CTAM 0.7.0 makes the dance skippable in the common case, which is a third option.** On a fresh
+  datadir the trunk is already at S0, and `IsCtamInitialState()` now says so exactly — so the
+  save → reset → derive → load sequence can be replaced by derive-in-place whenever it holds, with
+  the full dance kept only for the case where the trunk has moved. That is strictly better than
+  either option above for the startup path, and it is available before §7 lands.
 
 ### 7.1 The cost is a rebuild, and that is all
 
@@ -505,10 +657,23 @@ inferred from the bitcoind client: the `steps` subtraction and its `num_of_commi
 computed, the `Option<u64>` versus `u64::MAX` encodings, the absence of any height validation on
 the REST commit path, and the stack-clearing behaviour of an unlabelled commit.
 
+**Checked against CTAM 0.7.0** (`ctam` at `844f748`, `Cargo.toml` `version = "0.7.0"`): the S0 and
+chain formulas and their preimage encodings against `ctam/src/state/identity.rs`; that `/status`
+reports `seed_empty_trunk`; that `POST /branches` still takes only a height/hash precondition while
+`GET /branches/{key}` reports `parent_trunk_hash`; that `STATE_FORMAT_VERSION` is 6 with the v1–v5
+read paths deleted; and that the reset-reproduces-S0 gap is acknowledged upstream (CTAM-0008 §8)
+rather than inferred here.
+
 **Not checked:** whether committing genesis has side effects in the import/rebuild path
 ([`ctam_sync.cpp:181-260`](../../../../../src/node/ctam_sync.cpp)) beyond removing the height-0
-skip, and whether any persisted state format needs a version bump. Both must be established before
-implementation. Neither affects the diagnosis.
+skip. Must be established before implementation; does not affect the diagnosis.
+
+**Answered since:** *"whether any persisted state format needs a version bump."* On the CTAM side,
+yes and it already happened — `STATE_FORMAT_VERSION` 5 → 6, pre-v6 refused outright, no migration
+(CTAM-0008 §5). That bump is CTAM-0008's, not §7's: committing genesis needs no format change,
+because CTAM will commit whatever heights it is handed (§1). What §7 needs is a **replay**, not a
+migration, and 0.7.0 already forces one — so the two rebuilds can be paid for once if §7 lands in
+the same cycle.
 
 **Belongs to CTAM, not to this GIP:** the height-density requirement (§1) is currently an unstated
 assumption on CTAM's side and should be documented there, or enforced on the commit path.

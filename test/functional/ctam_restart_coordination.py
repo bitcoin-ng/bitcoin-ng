@@ -46,6 +46,9 @@ import shutil
 import sys
 from pathlib import Path
 
+from test_framework.ctam_trunk_identity import (
+    status_is_initial_state,
+)
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
 from test_framework.util import (
@@ -212,6 +215,7 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
         self.log.info("CTAM server restarts cleanly under a live node: it returns at the node's tip")
         tip = self.node.getbestblockhash()
         height = self.node.getblockcount()
+        trunk_hash_before = self.ctam_trunk_hash(0)
 
         self.restart_ctam_server(0)
 
@@ -220,6 +224,16 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
         # property that keeps its restarts O(1) instead of O(chain).
         assert_equal(self.trunk(), (height, tip))
         assert_equal(ctam_status(self.url)["state_in_sync"], True)
+
+        # T5: the same *state*, not merely the same checkpoint label.
+        #
+        # The two assertions above compare (height, hash) -- metadata this node
+        # supplied at commit time and the CTAM server echoed back, so they
+        # cannot distinguish "came back to the state it was in" from "came back
+        # somewhere else and relabelled it". trunk_hash is the server's own
+        # record of which state it holds, and until CTAM 0.7.0 there was
+        # nothing here to compare. See tests/trunk-hash-test-reaudit.md T5.
+        assert_equal(self.ctam_trunk_hash(0), trunk_hash_before)
 
         # ...and the node, which was never told any of this happened, can
         # still build on it.
@@ -260,7 +274,7 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
         # No checkpoint, no rewind history: EnsureCtamAlignedTo has nothing to
         # rewind to and must take the reset-and-replay-from-genesis path.
         assert_equal(self.trunk(), (None, None))
-        assert_equal(ctam_status(self.url)["trunk_key"], 0)
+        assert status_is_initial_state(ctam_status(self.url))
         assert_equal(self.rewind_depth(), 0)
 
         self.generate(self.node, 1)
@@ -277,6 +291,7 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
         self.log.info("Node restarts against an already-aligned CTAM server: the chain comes back")
         height = self.node.getblockcount()
         tip = self.node.getbestblockhash()
+        trunk_hash_before = self.ctam_trunk_hash(0)
 
         self.restart_node_checked()
 
@@ -285,6 +300,12 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
         assert_equal(self.node.getblockcount(), height)
         assert_equal(self.node.getbestblockhash(), tip)
         self.assert_trunk_at_tip()
+
+        # T5 again, and here it is the stronger claim of the two: the node
+        # restarted, so alignment ran. Coming back to the same *label* only
+        # says alignment agreed with itself; coming back to the same trunk_hash
+        # says it put the CTAM server in the state it was actually in.
+        assert_equal(self.ctam_trunk_hash(0), trunk_hash_before)
 
         self.generate(self.node, 1)
         self.wait_trunk_at_tip()

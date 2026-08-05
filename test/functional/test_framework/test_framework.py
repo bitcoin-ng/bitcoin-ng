@@ -46,7 +46,16 @@ from .util import (
 )
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "ctam"))
-from ctam_server_bootstrap import CtamUnavailable, port_in_use, start_ctam_server  # noqa: E402
+from ctam_server_bootstrap import (  # noqa: E402
+    CtamUnavailable,
+    ctam_status,
+    port_in_use,
+    start_ctam_server,
+)
+from test_framework.ctam_trunk_identity import (  # noqa: E402
+    compute_ctam_s0,
+    status_is_initial_state,
+)
 
 
 class TestStatus(Enum):
@@ -538,6 +547,57 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         other endpoint would be proving work over the wrong chain.
         """
         return self._ctam_urls[node_index]
+
+    def ctam_status(self, node_index: int) -> dict:
+        """GET /status from the CTAM server node_index mines against."""
+        return ctam_status(self.ctam_url(node_index))
+
+    def ctam_trunk_hash(self, node_index: int) -> str:
+        """The identity of the trunk state node_index's CTAM server is in.
+
+        This is the observation the suite did not have before CTAM 0.7.0, and
+        the reason several verdicts in the functional tracker were reached by
+        elimination rather than by looking. A BNG block id is a CTA-SHA256
+        digest taken *against a trunk state*, so a digest alone says nothing
+        until you can name the state it was taken against.
+
+        It moves on every commit -- checkpointed or not -- and on nothing else,
+        and it never repeats. So:
+
+        - equal across a restart means the node came back to the same state;
+        - equal across an operation means the trunk did not move;
+        - equal at height N before and after a rewind means the rewind landed
+          where it did last time;
+        - a count of distinct values is a count of trunk mutations, derived
+          from the engine rather than from a counter the node keeps itself.
+
+        BNG can *compute* exactly one value of it -- S0, via
+        assert_ctam_initial_state() -- and must never try to derive another.
+
+        See doc/bng/gip/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md
+        """
+        return self.ctam_status(node_index)["trunk_hash"]
+
+    def assert_ctam_initial_state(self, node_index: int):
+        """Assert node_index's CTAM server holds the initial trunk state S0.
+
+        Also proves the server is configured for *this network*: the seed blob
+        digest and the blob-vs-zeros fill are both S0 inputs, so a server with a
+        different seed blob does not compare equal. Two such nodes used to both
+        look like they "had the zero state" while deriving different block ids.
+
+        Note the limit: this says "nothing committed since the last reset", not
+        "nothing ever committed" -- a reset at the same context size reproduces
+        the same S0. It is a statement about state, never about history.
+        """
+        status = self.ctam_status(node_index)
+        assert status_is_initial_state(status), (
+            f"node{node_index}'s CTAM server is not at the initial trunk state: "
+            f"trunk_hash={status.get('trunk_hash')} "
+            f"expected={compute_ctam_s0(status['context_size'], status['resize_seed_blob_sha256'], status['seed_empty_trunk'])} "
+            f"bng_height={status.get('bng_height')} "
+            f"bng_block_hash={status.get('bng_block_hash')}"
+        )
 
     def _provision_ctam_server(self, node_index: int, *, state_dir=None) -> str:
         """Return the -ctamresturl value for node_index, spawning a per-node

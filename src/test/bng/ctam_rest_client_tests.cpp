@@ -100,11 +100,16 @@ BOOST_AUTO_TEST_CASE(status_and_kept_branch_commit_smoke)
     BOOST_CHECK(replay.branch_kept);
     BOOST_CHECK_EQUAL(replay.injection_rounds_difficulty, difficulty.minor_ctam_difficulty_rounds);
 
+    const auto before_commit = client.Status();
     const auto commit = client.CommitBranch(replay.branch_key);
     BOOST_CHECK_EQUAL(commit.status, "committed");
 
     const auto committed_status = client.Status();
-    BOOST_CHECK_EQUAL(committed_status.trunk_key, replay.branch_key);
+    // The trunk identity is no longer the committed branch's key: since
+    // CTAM-0008 it chains from the previous identity and a digest of the
+    // committed delta. What a commit must do is *move* it, and move it off S0.
+    BOOST_CHECK(committed_status.trunk_hash != before_commit.trunk_hash);
+    BOOST_CHECK(!CtamStatusIsAtInitialState(committed_status));
     BOOST_CHECK_EQUAL(committed_status.branch_count, 0U);
 }
 
@@ -127,19 +132,34 @@ BOOST_AUTO_TEST_CASE(admin_context_resize_smoke)
     BOOST_CHECK_EQUAL(grow.old_context_size, before.context_size);
     BOOST_CHECK_EQUAL(grow.new_context_size, grown);
 
-    // Resize must be non-destructive: trunk key and BNG checkpoint survive.
+    // Resize must be non-destructive: the BNG checkpoint survives.
     const auto grown_status = client.Status();
     BOOST_CHECK_EQUAL(grown_status.context_size, grown);
-    BOOST_CHECK_EQUAL(grown_status.trunk_key, before.trunk_key);
     BOOST_CHECK(grown_status.bng_height == before.bng_height);
     BOOST_CHECK(grown_status.bng_block_hash == before.bng_block_hash);
+
+    // The trunk identity behaves differently either side of the first commit,
+    // and the difference is the point rather than an inconsistency. S0 is a
+    // function of context_size, so an uncommitted machine's identity is
+    // *re-derived* by a resize; a machine with history keeps its chained
+    // identity, which names the last committed trunk and not the live size.
+    // (CTAM-0008 §2. BNG's mining bootstrap is reset-then-resize, so the first
+    // branch is the one that actually runs.)
+    if (CtamStatusIsAtInitialState(before)) {
+        BOOST_CHECK(CtamStatusIsAtInitialState(grown_status));
+        BOOST_CHECK(grown_status.trunk_hash != before.trunk_hash);
+    } else {
+        BOOST_CHECK(grown_status.trunk_hash == before.trunk_hash);
+    }
 
     // EnsureContextSize: no-op at the live size, shrink back on mismatch.
     const auto ensured_noop = client.EnsureContextSize(grown);
     BOOST_CHECK_EQUAL(ensured_noop.context_size, grown);
     const auto ensured_back = client.EnsureContextSize(before.context_size);
     BOOST_CHECK_EQUAL(ensured_back.context_size, before.context_size);
-    BOOST_CHECK_EQUAL(ensured_back.trunk_key, before.trunk_key);
+    // Back at the original size, the identity is back to what it was -- by
+    // re-derivation at S0, or by never having moved once committed.
+    BOOST_CHECK(client.Status().trunk_hash == before.trunk_hash);
 }
 
 BOOST_AUTO_TEST_CASE(csha256_mining_smoke)

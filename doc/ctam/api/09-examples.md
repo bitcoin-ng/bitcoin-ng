@@ -42,16 +42,17 @@ curl http://127.0.0.1:8080/status | jq .
 Output:
 ```json
 {
-  "ctam_version": "0.6.0",
+  "ctam_version": "0.7.0",
   "status": "running",
   "context_size": 27,
-  "trunk_key": 0,
+  "trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 0,
   "min_context_size": 27,
   "resize_mode": "synchronous-blocking",
   "resize_seed_blob_sha256": "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1",
+  "seed_empty_trunk": true,
   "resize_seed_blob_size_bytes": 16777216,
   "persisted_height": null,
   "persisted_block_hash": null,
@@ -107,7 +108,7 @@ Output:
 {
   "key": 1,
   "name": null,
-  "parent_key": 0,
+  "parent_trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "orphan": false,
   "cxor_count": 0
 }
@@ -706,7 +707,7 @@ curl -s -X POST http://127.0.0.1:8080/branches/$BRANCH/cxor \
 # Store status once
 STATUS=$(curl -s http://127.0.0.1:8080/status)
 CONTEXT_SIZE=$(echo $STATUS | jq .context_size)
-TRUNK_KEY=$(echo $STATUS | jq .trunk_key)
+TRUNK_HASH=$(echo $STATUS | jq -r .trunk_hash)
 
 # Reuse values instead of querying again
 curl -s -X POST http://127.0.0.1:8080/branches/1/cxor \

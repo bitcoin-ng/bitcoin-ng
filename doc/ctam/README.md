@@ -4,14 +4,35 @@ This is the client-facing entry point for the CTAM server used by BNG. It descri
 contract and the state transitions a caller builds from REST calls. It describes the state model
 where that model affects callers, without documenting the Rust service implementation itself.
 
-**Documented server version: CTAM 0.6.0.** The route paths are currently unversioned. The
-detailed API reference in [`api/`](api/README.md) is copied from the CTAM 0.6.0 source
+**Documented server version: CTAM 0.7.0.** The route paths are currently unversioned. The
+detailed API reference in [`api/`](api/README.md) is copied from the CTAM 0.7.0 source
 tree; see [`api/SYNC.md`](api/SYNC.md) for how that snapshot is refreshed.
 
 Statements below that name an older release (0.4.0, 0.5.0) are dating the change, not the
-current daemon — they say when a capability arrived and still hold. Since 0.5.0 two things
+current CTAM server — they say when a capability arrived and still hold. Since 0.5.0 three things
 moved: proof-of-work digests are compared little-endian (`0.5.1`, coupled with the BNG verifier
-fix), and `rewind_history_depth` defaults to 288 rather than 16 (`0.6.0`).
+fix), `rewind_history_depth` defaults to 288 rather than 16 (`0.6.0`), and the trunk gained a real
+identity (`0.7.0`).
+
+> **0.7.0 — `trunk_key` became `trunk_hash` (CTAM-0008).** The old `u64` was inferred on load, meant
+> "could not determine" when zero, and reused values because branch keys restart. It is replaced by
+> a chained 32-byte hash, rendered on the wire as 64-char lowercase hex, that moves on **every**
+> commit — checkpointed or not — and never repeats. `GET /status` also gained `seed_empty_trunk`.
+>
+> Two consequences worth carrying into any BNG-side reading of this page:
+>
+> - **The initial state S0 is computable by BNG**, from `context_size`,
+>   `resize_seed_blob_sha256` and `seed_empty_trunk`. `trunk_hash == S0` is an exact
+>   "nothing committed since reset" test, so no `is_initial_state` flag exists or should be added.
+>   The encoding is a cross-repo contract: [`api/08-data-models.md`](api/08-data-models.md#trunk-identity-the-cross-repo-encoding).
+> - **The sequence of `trunk_hash` values a CTAM server reports is the sequence of trunk mutations
+>   it performed.** That is what makes "which trunk state was this CTA-SHA256 digest computed
+>   against?" an answerable question, and it is why it is worth the release. See
+>   [`state-algebra.md` §6](state-algebra.md).
+>
+> This was a **coupled** release on both the wire and on disk: `STATE_FORMAT_VERSION` 5 → 6 with
+> pre-v6 refused outright and no migration. Upgrading means stop the CTAM server, discard the state
+> directory, replay.
 
 ## Read this page first
 
@@ -216,7 +237,7 @@ is therefore both a sparse lookup overlay and an ordered cursor through successi
 The fields that define these branch semantics are:
 
 - `key`: the branch identity returned to the caller;
-- `parent_key`: the trunk generation from which it was derived;
+- `parent_trunk_hash`: the trunk generation from which it was derived, as a 64-char hex `trunk_hash`;
 - `states`: the sparse first-level table of overrides relative to the shared trunk (behavioral,
   not exposed by the REST branch-info DTO);
 - `cxor_count`: the number of ordered transformations accumulated in that branch state;
@@ -249,7 +270,7 @@ trunk generation T
 trunk generation A
 ```
 
-Commit requires the candidate's `parent_key` to equal the current `trunk_key`. Once A commits,
+Commit requires the candidate's `parent_trunk_hash` to equal the current `trunk_hash`. Once A commits,
 B was derived from the wrong generation and cannot be adopted. At most one sibling candidate is
 committable for a generation. CTAM 0.5.0 clears the entire branch registry on commit, so sibling
 work is normally dropped immediately; the lineage rule remains the invariant a caller must use.
@@ -294,7 +315,8 @@ transition:
 
 1. Verify that the branch exists and was derived from the current trunk generation.
 2. Fold its accumulated overlay into the trunk.
-3. Promote its carried context seed and set `trunk_key` to the committed branch key.
+3. Promote its carried context seed and chain a new `trunk_hash` from the previous one and a
+   digest of the committed delta.
 4. Record the supplied BNG height/hash as the checkpoint represented by the new trunk.
 5. Add one bounded rewind operand when checkpoint metadata is supplied.
 6. Clear all retained CTAM branches, including siblings and unrelated work in progress.
@@ -408,8 +430,11 @@ are separate phases: evaluation is branch-only; adoption is rewind followed by o
 - Never reconstruct historical state by cloning a journaled branch. Its stored values are
   post-commit values, so the clone is an inert view of the *live* trunk — wrong, and plausibly so.
   Use `POST /branches/{key}/rewind`.
-- Treat `trunk_key` as a per-generation token, never as a chain identity: it is not unique over
-  time. Lineage is `(height, block_hash)`.
+- `trunk_hash` **is** a state identity since CTAM 0.7.0: it never repeats, so caching and
+  comparing it across blocks is sound, and `parent_trunk_hash == trunk_hash` is a complete
+  generation check. It is still not a *chain* identity — BNG cannot derive the hash for a height
+  it has not replayed — so rewind targets are named by `(height, block_hash)` as before. The
+  one hash BNG can compute independently is S0.
 - CTAM checkpoint data never overrides BNG chain selection. If CTAM is behind, ahead, or aligned
   to the wrong side chain, derive the repair from BNG's canonical block index.
 - Use one CTAM daemon per BNG node. Sharing one trunk across nodes with different active chains

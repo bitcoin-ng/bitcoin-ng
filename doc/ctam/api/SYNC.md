@@ -7,8 +7,8 @@ the code-verified clarifications listed below.
 | | |
 |---|---|
 | Upstream tree | `ctam/doc/api/` in the CTAM repository |
-| Snapshot version | **CTAM 0.6.0** (`Cargo.toml` `version`, also reported as `ctam_version` by `GET /status`) |
-| Last refreshed | 2026-08-02 |
+| Snapshot version | **CTAM 0.7.0** (`Cargo.toml` `version`, also reported as `ctam_version` by `GET /status`) |
+| Last refreshed | 2026-08-05 |
 
 ## What is adapted locally
 
@@ -40,6 +40,23 @@ pages also correct the stale "format 4 current" prose to match `STATE_FORMAT_VER
 still cannot set a name, and its index includes the 0.5.0 release endpoints.
 The selected-branch difficulty and tip-precondition explanations consistently distinguish
 branch logical size from live trunk generation.
+
+Three adaptations were added in the 0.7.0 refresh:
+
+- **`08-data-models.md` gains a "Trunk identity: the cross-repo encoding" section.** Upstream
+  documents `trunk_hash` as an opaque hex string; BNG does not treat it as opaque, because
+  `IsCtamInitialState()` **recomputes S0 in C++ and compares**. The tagged-hash construction, the
+  exact preimage layout for S0/S1+/`branch_digest`, and the fixed vectors are reproduced from
+  `ctam/src/state/identity.rs`, which stays the normative source. This is the one local section
+  that is a hard correctness dependency rather than a clarification — if it drifts, two honest
+  nodes disagree.
+- **`format_version` corrected to 6, and to "only loadable version".** Upstream prose still says
+  "4 is current, 0–3 are legacy and still load" against a code constant of 6; and 0.7.0 *deleted*
+  the v1–v5 read paths, so "legacy still load" is now false in both halves.
+- **The `trunk_hash` type spec is a string, not a number.** Upstream renamed the field in the
+  "Integer Types" list but left `Range: 0 to 2^64 - 1` / `JSON representation: decimal number`
+  under it. The local copy splits key fields (still `u64`, and still restarting) from identity
+  fields (hex string, never repeating).
 
 ## Refreshing
 
@@ -79,10 +96,34 @@ Neither change alters the client call surface, so `../integration.md` and the or
 needed no route work — but callers must still plan against `rewind_usable_depth` from
 `GET /status`, never against the configured depth, which the raised default does not change.
 
+The 0.6.0 → 0.7.0 refresh added no routes either, but it is the first **coupled** refresh since
+`0.5.1`, and it is coupled on both the wire *and* on disk (CTAM-0008):
+
+- `trunk_key: u64` → `trunk_hash`, a chained 32-byte value rendered as 64-char lowercase hex, on
+  `GET /status`, `POST /admin/reset`, `GET`/`POST /admin/state`, `POST /admin/state/load`,
+  `POST /branches` and `GET /branches/{key}`. The branch DTO field `parent_key` is now
+  `parent_trunk_hash`.
+- **`GET /status` gains `seed_empty_trunk`** (boolean, `always_preseed_random_state` in the
+  server's `config.toml`). It exists so BNG can recompute S0; it is not decorative.
+- `STATE_FORMAT_VERSION` 5 → 6, pre-v6 **refused outright** with the v1–v5 read paths deleted.
+  Upgrading a deployment means stop the CTAM server, discard the state directory, replay.
+- No `is_initial_state` field was added, deliberately: `trunk_hash == S0` already answers that
+  question exactly, and a second answer could only ever disagree with the first.
+
+**BNG-side consequences, which do not land automatically:** the C++ client DTOs
+(`src/crypto/ctam_client.h`) must carry the hash rather than a `uint64_t`;
+`IsCtamZeroBlockState` — which exists twice — becomes `IsCtamInitialState()`, a *computed*
+comparison against S0 rather than a shape test; and the three-term cache match in
+`ctam_miner.cpp` loses its `trunk_key` term. Tracked in
+[`../../bng/gip/GIP-0003-dual-mining-difficulty/spec/09-trunk-hash-adoption.md`](../../bng/gip/GIP-0003-dual-mining-difficulty/spec/09-trunk-hash-adoption.md).
+
 ## Checking a live daemon against this snapshot
 
 ```bash
-curl -s http://127.0.0.1:8080/status | jq .ctam_version    # must read "0.6.0"
+curl -s http://127.0.0.1:8080/status | jq .ctam_version    # must read "0.7.0"
+curl -s http://127.0.0.1:8080/status | jq '.trunk_hash, .seed_empty_trunk'
+# trunk_hash: 64-char lowercase hex, never a number. seed_empty_trunk must be present —
+# its absence means a pre-0.7.0 server, against which S0 cannot be computed.
 ```
 
 The daemon also serves its own hand-written OpenAPI spec at `/api/v1/openapi.json` when

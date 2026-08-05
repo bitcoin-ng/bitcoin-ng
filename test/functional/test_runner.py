@@ -170,6 +170,7 @@ BASE_SCRIPTS = [
     'ctam_mining_flows.py',
     'ctam_node_isolation.py',
     'ctam_restart_coordination.py',
+    'ctam_reindex_state_identity.py',
     'feature_fee_estimation.py',
     'feature_taproot.py',
     'feature_block.py',

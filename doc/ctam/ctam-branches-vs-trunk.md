@@ -1,7 +1,7 @@
 # CTAM branch and trunk architecture
 
 This page expands the state model introduced in [`README.md`](README.md). It describes the
-expected CTAM branch/trunk architecture and its caller-visible consequences for CTAM 0.6.0.
+expected CTAM branch/trunk architecture and its caller-visible consequences for CTAM 0.7.0.
 Current BNG/Core wiring, implementation gaps, and status belong in
 [`integration.md`](integration.md).
 
@@ -80,7 +80,7 @@ The logical CTAM trunk includes:
 | Dense context bit table | Shared L2 fallback for every branch lookup. |
 | `context_size` | Selects the table size and context-index mask. |
 | `prev_ctx_seed` | Shared seed used when a branch has not yet established its own continuation. |
-| `trunk_key` | Generation identity used to bind branches to the backing state they overlay. |
+| `trunk_hash` | Chained 32-byte generation identity used to bind branches to the backing state they overlay. Non-repeating since CTAM 0.7.0, so equality with a branch's `parent_trunk_hash` is a sound check on its own. |
 | BNG height/hash checkpoint | Identifies the BNG active-chain prefix represented by committed state. |
 
 Each CTAM branch includes:
@@ -89,7 +89,7 @@ Each CTAM branch includes:
 |---|---|
 | `key` | Identity returned to callers and used for clone, CXOR, and commit operations. |
 | `name` | Optional caller label. |
-| `parent` / `parent_key` | Trunk generation against which the sparse differences are defined. |
+| `parent` / `parent_trunk_hash` | Trunk generation against which the sparse differences are defined; the `trunk_hash` that was live when the branch was created. |
 | `states` | Sparse L1 overrides relative to that trunk generation. |
 | `cxor_count` | Number of ordered CXOR calls accumulated on this branch cursor. |
 | `last_ctx_seed` | Branch-local continuation seed after its latest CXOR call. |
@@ -173,7 +173,7 @@ forking an in-progress calculation into isolated candidate continuations.
 
 | Operation | Branch effect | Trunk effect |
 |---|---|---|
-| `POST /branches` | Create an empty L1 overlay with `parent = trunk_key` and the live logical size. | None. |
+| `POST /branches` | Create an empty L1 overlay with `parent = trunk_hash` and the live logical size. | None. |
 | `POST /branches/{key}/clone` | Copy one branch's overlay, cursor, and rewind provenance into an independent sibling. | None. |
 | `POST /branches/{key}/cxor` | Mutate that branch's overlay, seed, and CXOR count. | None. |
 | `POST /branches/{key}/rewind` | Fill an **empty** branch's overlay with a historical diff and set its seed to the target checkpoint's. Other branches untouched; journal not consumed. | None. |
@@ -207,14 +207,14 @@ operations.
 Before commit, CTAM requires:
 
 ```text
-branch.parent == current trunk_key
+branch.parent == current trunk_hash
 ```
 
 On successful checkpointed commit, the externally relevant transition is:
 
 1. Apply the sparse branch differences to the dense trunk table.
 2. Promote `branch.last_ctx_seed` to `trunk.prev_ctx_seed` when present.
-3. Set the new `trunk_key` to the committed branch key.
+3. Chain a new `trunk_hash` from the previous one and a digest of the committed delta.
 4. Store the supplied BNG height/hash checkpoint.
 5. Retain one bounded rewind operand for the committed block.
 6. Clear all retained CTAM branches, including siblings.
@@ -247,7 +247,7 @@ combine two incompatible generations and would not reconstruct the state B origi
 
 Therefore:
 
-- a branch whose `parent_key` differs from `trunk_key` is orphaned;
+- a branch whose `parent_trunk_hash` differs from `trunk_hash` is orphaned;
 - an orphan cannot commit;
 - callers must treat an orphan as dead rather than continue calculating on it; and
 - relevant work must be re-forked and replayed from a valid base.
@@ -332,7 +332,7 @@ Evaluation is branch work. Trunk movement happens only when BNG adopts state.
 | Visibility | Shared by every valid branch | Visible only through that branch |
 | Seed | Shared `prev_ctx_seed` | Local `last_ctx_seed`, then trunk fallback |
 | Mutation during CXOR | None | Overlay, seed, and count change |
-| Generation relationship | Identified by `trunk_key` | Bound to `parent_key` |
+| Generation relationship | Identified by `trunk_hash` | Bound to `parent_trunk_hash` |
 | Multiplicity | Exactly one | Many can coexist |
 | Clone behavior | Not cloneable | Copies overlay and cursor into an independent sibling |
 | Normal promotion | Receives one committed branch | Explicit commit only |

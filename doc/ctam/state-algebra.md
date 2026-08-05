@@ -5,10 +5,11 @@ Why the operations BNG orchestrates are sound, and what they cost. This page is 
 reconciliation, disconnect, or reorg handling — every one of those leans on a property stated
 here, and each is easy to get backwards from the endpoint names alone.
 
-Everything below is a property of the CTAM 0.6.0 daemon, condensed from its code and design notes
-(`doc/CXOR.md`, `doc/SLIDING_CTX.md`, `doc/REWIND_BRANCH.md`, and CTAM-0005 in the CTAM tree).
-The daemon is
-authoritative; this page exists so a BNG developer does not have to re-derive it.
+Everything below is a property of the CTAM 0.7.0 server, condensed from its code and design notes
+(`doc/CXOR.md`, `doc/SLIDING_CTX.md`, `doc/REWIND_BRANCH.md`, and CTAM-0005/CTAM-0008 in the CTAM
+tree). The CTAM server is authoritative; this page exists so a BNG developer does not have to
+re-derive it. **§6 was inverted by 0.7.0** — the trunk now carries a real identity — so read it
+rather than relying on remembered text.
 
 ## 1. CXOR: what one calculation actually does
 
@@ -145,17 +146,84 @@ ran. Branch rewind needs no interlock; the **rewind-aware commit** carries it in
 `409` while a job is running. Orchestrations that used to check for a running job before rewinding
 must now check before committing.
 
-## 6. Lineage is checked by `(height, block_hash)`, not `trunk_key`
+## 6. Lineage is checked by `(height, block_hash)`; `trunk_hash` names the state
 
-`trunk_key` is **not unique over time.** Branch keys restart at `1` after every commit (commit
-clears the registry, and allocation is `max(live keys) + 1`), and commit adopts the committed
-branch's key as the new generation id. A chain that commits the first branch it creates after
-each block therefore has `trunk_key == 1` at *every* height.
+**Changed in CTAM 0.7.0.** Before it, this section said flatly that the trunk carried no identity,
+and it was right: `trunk_key: u64` was *inferred* on load, fell back to `0` in three arms meaning
+"could not determine", and reused values because branch keys restart at `1` after every commit.
+A chain that committed the first branch it created after each block had `trunk_key == 1` at *every*
+height. CTAM-0008 replaced it with a chained 32-byte `trunk_hash`, and the two halves of the old
+claim now have different answers.
 
-So `trunk_key` is a per-generation token, adequate for spotting an orphan, useless as a chain
-identity. Every lineage check in the rewind path — the live-tip check and the journal chain check —
-is stated in `(height, block_hash)`, the identity BNG itself uses. Any BNG-side code that
-persists or compares `trunk_key` across blocks is relying on something that is not an identity.
+**What is now true.** `trunk_hash` **never repeats.** Every commit chains a new value from the
+previous hash and a digest of the delta it applied — including a commit that carries no BNG
+checkpoint metadata, which moved trunk bits and so must move the identity. The initial state S0 is
+derived from configuration alone. Three things follow that were false before:
+
+- **`parent_trunk_hash == trunk_hash` is a sound generation check**, not merely an orphan heuristic
+  that happens to work. It survives a restart, which the old `trunk_revision` counter papered over
+  and could not.
+- **`trunk_hash == S0` is an exact "no commits since the last reset" test**, and BNG can evaluate
+  it without asking, by computing S0 from `context_size`, `resize_seed_blob_sha256` and
+  `seed_empty_trunk` — all three on `/status`. See
+  [`api/08-data-models.md`](api/08-data-models.md#trunk-identity-the-cross-repo-encoding).
+- **A rewind to height *N* restores the hash observed at *N* before.** Cross-*node* agreement is
+  weaker than it first appears and is stated carefully below. Seed divergence — two nodes with
+  different `resize_seed_blob`, or the same blob and opposite `always_preseed_random_state` — used
+  to look identical from outside and silently derive different block ids. Comparing S0 catches it
+  at startup, at any context size.
+
+**What is still true, and is the more important half.** Lineage in the rewind path is *still*
+checked by `(height, block_hash)` — both the live-tip check and the journal chain check — and that
+is deliberate, not an oversight waiting on this change. `trunk_hash` says *which state CTAM is in*;
+it does not say *which block that is*, because S1+ is not independently computable by BNG. A node
+that has never seen the chain cannot derive the hash for height *N*, so it cannot use one to ask
+for a rewind. The two identities answer different questions and neither replaces the other:
+
+| Question | Answer |
+|---|---|
+| Is the CTAM server in the state I last saw? | compare `trunk_hash` |
+| Has it committed anything since reset? | compare `trunk_hash` against locally computed S0 |
+| Is this branch still valid against the live trunk? | compare `parent_trunk_hash` to `trunk_hash` |
+| Which block does the trunk hold, and where may I rewind to? | `(height, block_hash)` — unchanged |
+| Do two *nodes* hold the same chain? | `(height, block_hash)` — **never `trunk_hash`**, see below |
+
+**Cross-node agreement holds only for equal commit cadence.** CTAM-0008 states that two instances
+which replayed the same chain report the same `trunk_hash`. That is true when they committed the
+same way, and BNG has a routine case where they do not: a `-reindex` **batches** its commits (30
+blocks in 8 commits, measured) while ordinary sync commits once per block. `trunk_hash` chains one
+link per commit over a digest of that commit's delta, so two nodes holding the same chain, the same
+block ids and byte-identical trunk bits legitimately report different identities. That is the
+chained-delta design working as intended — it distinguishes histories, not states — but it means
+**`trunk_hash` is a within-node, within-cadence identity only**. Pinned by BNG's
+`ctam_reindex_state_identity.py`.
+
+BNG-side code may therefore now cache and compare `trunk_hash` across blocks. It may **not** derive
+one, and it must not start naming rewind targets by hash.
+
+### 6.1 The observability payoff
+
+The consistency properties above are the mechanism. The reason to care is what they make
+*visible*, and it is worth stating separately because it is the part that changes how the system
+is debugged and tested.
+
+Every mutation of the trunk now leaves a mark, and the marks are ordered. `trunk_hash` moves on
+every commit — checkpointed or not — and on nothing else, so the sequence of values a CTAM server
+reports **is** the sequence of trunk mutations it performed. That gives three things the previous
+counter could not:
+
+- **A total order over trunk state, readable from outside.** Before, "the trunk moved" was
+  inferred from height metadata BNG itself had supplied — an assertion echoed back, not a
+  derivation. Now the server states it, and states it in a value that cannot silently recur.
+- **Attribution of each CTA-SHA256 result to the state it was computed against.** A digest is
+  meaningful only relative to a trunk, and until now nothing in a log line or a test assertion
+  named that trunk. `(trunk_hash, digest)` is a complete statement; `digest` alone never was.
+- **Falsifiable expectations in tests.** A functional test can now assert *which* state a hash was
+  taken against, that a restart came back to the same state, that a rewind landed where it claimed,
+  and that a node which was supposed to touch nothing is still at S0. Each of those was previously
+  either unasserted or asserted through a proxy that could pass while wrong — which is the specific
+  failure mode catalogued in
+  [`../bng/gip/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md`](../bng/gip/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md).
 
 ## 7. Where the runway ends
 

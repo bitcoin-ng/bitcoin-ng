@@ -13,6 +13,7 @@
 #include <consensus/params.h>
 #include <consensus/validation.h>
 #include <crypto/ctam_client.h>
+#include <crypto/ctam_trunk_identity.h>
 #include <crypto/sha256.h>
 #include <init.h>
 #include <init/common.h>
@@ -108,9 +109,22 @@ void ResetCtamStateForTest()
 {
     const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
     const auto reset = CtamRestClient{options.client_options}.AdminReset(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
-    if (reset.status != "reset" || reset.context_size != BNG_MAJOR_WORK_CTX_SIZE_DEFAULT || reset.trunk_key != 0 ||
+    // A reset lands on S0 by construction, so this asserts it observably rather
+    // than assuming it -- and because the seed blob digest and fill flag are S0
+    // inputs, it also catches a CTAM server that is not this network's.
+    const auto& params{Params().GetConsensus()};
+    const auto blob_digest{CtamTrunkHashFromHex(params.ctam_resize_seed_blob_sha256)};
+    if (!blob_digest) {
+        throw std::runtime_error("chainparams carries no valid CTAM resize seed blob digest");
+    }
+    const CtamTrunkHash expected_s0{ComputeCtamS0(params.ctam_trunk_s0_tag,
+                                                  BNG_MAJOR_WORK_CTX_SIZE_DEFAULT,
+                                                  *blob_digest,
+                                                  params.ctam_seed_empty_trunk)};
+    if (reset.status != "reset" || reset.context_size != BNG_MAJOR_WORK_CTX_SIZE_DEFAULT ||
+        reset.trunk_hash != expected_s0 ||
         reset.bng_height || reset.bng_block_hash || reset.branch_count != 0) {
-        throw std::runtime_error("CTAM admin reset did not return the expected empty BNG state");
+        throw std::runtime_error("CTAM admin reset did not return the expected initial trunk state");
     }
 }
 

@@ -4,7 +4,7 @@ Bug record, 2026-07-20. Found while verifying
 [shared-ctam-daemon-provisioning.md](shared-ctam-daemon-provisioning.md) end to end
 via `./run-all-tests.sh cpp-unit-tests`; unrelated to daemon connectivity/lifecycle
 and **not fixed** as part of that work — tracked here and in the repo-root
-[broken_tests.md](../header-change-playbook.md) checklist so it isn't
+[broken_tests.md](../header-change-playbook-aka-broken-tests.md) checklist so it isn't
 re-discovered/re-diagnosed from scratch.
 
 ## Stale hardcoded chain-tip hash in `TestChain100Setup`
@@ -100,4 +100,4 @@ Not a stale-hash issue and not fully resolved. With both fixes above in place,
 the machine) stalling under sustained load rather than any test-logic error.
 Candidate fixes: raise the CTAM client timeout for the cpp test run (globally via
 `DEFAULT_CTAM_TIMEOUT_MS`, or just for tests), or treat it as an environmental flake.
-See the repo-root [broken_tests.md](../header-change-playbook.md).
+See the repo-root [broken_tests.md](../header-change-playbook-aka-broken-tests.md).

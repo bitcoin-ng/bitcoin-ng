@@ -6,6 +6,7 @@
 #ifndef BITCOIN_CRYPTO_CTAM_CLIENT_H
 #define BITCOIN_CRYPTO_CTAM_CLIENT_H
 
+#include <crypto/ctam_trunk_identity.h>
 #include <span.h>
 
 #include <array>
@@ -108,7 +109,10 @@ public:
         uint32_t context_size;
         uint32_t backing_context_size;
         uint32_t required_backing_context_size;
-        uint64_t trunk_key;
+        //! Identity of the trunk state (CTAM-0008). Compare against
+        //! ComputeCtamS0(...) to test for the initial state; cache and compare
+        //! across calls to detect a trunk that moved. Never derive one.
+        CtamTrunkHash trunk_hash;
         std::optional<uint64_t> bng_height;
         std::optional<std::string> bng_block_hash;
         uint64_t branch_count;
@@ -121,6 +125,12 @@ public:
         uint32_t min_context_size;
         std::string resize_mode;
         std::string resize_seed_blob_sha256;
+        //! Whether a fresh trunk is filled from the seed blob rather than
+        //! zeroed (`always_preseed_random_state` on the server). An S0 input,
+        //! so it is required rather than optional: without it S0 cannot be
+        //! computed, and two nodes differing only in this flag would otherwise
+        //! look identical while deriving different block ids.
+        bool seed_empty_trunk;
         uint64_t resize_seed_blob_size_bytes;
         std::optional<uint64_t> persisted_height;
         std::optional<std::string> persisted_block_hash;
@@ -142,7 +152,8 @@ public:
     struct ResetResult {
         std::string status;
         uint32_t context_size;
-        uint64_t trunk_key;
+        //! Always S0 for `context_size` -- a reset is what produces it.
+        CtamTrunkHash trunk_hash;
         std::optional<uint64_t> bng_height;
         std::optional<std::string> bng_block_hash;
         uint64_t branch_count;
@@ -174,7 +185,10 @@ public:
     struct BranchInfo {
         uint64_t key;
         std::optional<std::string> name;
-        uint64_t parent_key;
+        //! The trunk identity this branch was forked from. Equal to the live
+        //! `trunk_hash` iff the branch is still valid against it -- which is
+        //! what `orphan` reports, and since CTAM-0008 a sound check on its own.
+        CtamTrunkHash parent_trunk_hash;
         uint32_t context_size;
         bool orphan;
         uint64_t cxor_count;
@@ -197,7 +211,7 @@ public:
         std::string status;
         uint64_t generation;
         uint32_t context_size;
-        uint64_t trunk_key;
+        CtamTrunkHash trunk_hash;
         std::optional<uint64_t> checkpoint_height;
         std::optional<std::string> checkpoint_block_hash;
         uint64_t bytes_written;
@@ -210,7 +224,7 @@ public:
         std::optional<uint64_t> format_version;
         std::optional<uint64_t> generation;
         std::optional<uint32_t> context_size;
-        std::optional<uint64_t> trunk_key;
+        std::optional<CtamTrunkHash> trunk_hash;
         std::optional<uint64_t> checkpoint_height;
         std::optional<std::string> checkpoint_block_hash;
         std::optional<uint64_t> branch_count;
@@ -231,7 +245,7 @@ public:
         std::optional<uint64_t> new_height;
         std::optional<std::string> old_block_hash;
         std::optional<std::string> new_block_hash;
-        uint64_t trunk_key;
+        CtamTrunkHash trunk_hash;
         uint64_t branch_count;
         uint64_t rewind_depth;
         uint64_t generation;
@@ -369,6 +383,33 @@ private:
     mutable std::mutex m_transport_mutex;
     mutable std::unique_ptr<Transport> m_transport;
 };
+
+/**
+ * True iff the CTAM server reports a trunk at **its own** S0 -- the initial
+ * state, with nothing committed since the last reset.
+ *
+ * This compares the recorded `trunk_hash` against S0 recomputed from the same
+ * response's `context_size`, `resize_seed_blob_sha256` and `seed_empty_trunk`.
+ * That is not circular: `trunk_hash` is *recorded state* that chains on every
+ * commit, while S0 is a pure function of configuration, so the two agree only
+ * when no commit has happened.
+ *
+ * It deliberately says nothing about **height** -- S0 has none -- and nothing
+ * about **history**: a reset at the same `context_size` reproduces the same S0,
+ * so this answers "nothing committed since the last reset", never "nothing ever
+ * committed".
+ *
+ * It also says nothing about whether the server is configured for *this
+ * network*: it takes the blob digest from the server's own answer. Callers that
+ * have chain parameters must use node::IsCtamInitialState(), which adds that
+ * check. This overload exists for the layers below chainparams.
+ *
+ * `s0_tag` defaults to the tag CTAM 0.7.0 uses. Callers holding chain
+ * parameters should pass `Consensus::Params::ctam_trunk_s0_tag` instead, so a
+ * future encoding bump (`/1` -> `/2`) reaches every site.
+ */
+bool CtamStatusIsAtInitialState(const CtamRestClient::StatusResult& status,
+                                std::string_view s0_tag = CTAM_TRUNK_S0_TAG_V1);
 
 //! Rebuild a chain's identity from block bytes: derive each block's id by
 //! advancing one CTAM overlay branch, oldest-first, and commit that branch onto

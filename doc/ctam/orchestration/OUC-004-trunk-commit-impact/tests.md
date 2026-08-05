@@ -9,8 +9,9 @@ of a commit is currently asserted by documentation only.
       `branch_count` reflects it. This pins the clearing behaviour as intended rather than
       incidental, which is the whole premise of [`README.md`](README.md).
 - [ ] A commit invalidates a branch forked from the old generation even if the registry somehow
-      retained it — the lineage rule (`parent_key == trunk_key`) enforced independently of
-      clearing.
+      retained it — the lineage rule (`parent_trunk_hash == trunk_hash`) enforced independently of
+      clearing. Since CTAM 0.7.0 this is a single hash comparison; assert it also holds after an
+      *uncheckpointed* commit, which likewise advances `trunk_hash`.
 - [ ] Rewind-operand accounting: N commits *with* checkpoint metadata leave N operands (capped at
       `rewind_history_depth`); one commit *without* it clears the stack. The second half is the
       restart-recovery cliff described in the OUC-003 row.

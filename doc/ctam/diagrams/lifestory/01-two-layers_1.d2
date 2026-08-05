@@ -69,7 +69,7 @@ ctam: "CTAM layer — context bits, in memory. Not consensus state; nothing here
   }
 
   trunk -> workd.v: { class: fork }
-  trunk -> workd.w: "fork:\nparent_key = trunk_key" { class: fork }
+  trunk -> workd.w: "fork:\nparent_trunk_hash = trunk_hash" { class: fork }
   trunk -> works.r: "fork, then rewind" { class: fork }
 }
 

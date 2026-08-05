@@ -305,7 +305,44 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
             f"Last log lines:\n" + "\n".join(log_tail)
         )
 
+    _require_supported_ctam(url)
+
     return CtamServer(process, url, log_path, log_file, state_dir, remove_state_on_stop)
+
+
+#: The CTAM release that replaced `trunk_key` with a chained `trunk_hash`
+#: (CTAM-0008). Both the wire contract and the on-disk format changed and there
+#: is no negotiation path, so an older server is simply the wrong server.
+CTAM_MIN_VERSION = (0, 7, 0)
+
+
+def _require_supported_ctam(url: str) -> None:
+    """Fail loudly, and in these words, if the server is too old.
+
+    Without this the first symptom is a KeyError on 'trunk_hash' somewhere deep
+    inside a test, which reads as a framework bug rather than as "you are
+    running a stale CTAM binary". `cargo build` reuses whatever is in
+    target/release, so a stale binary is the easy mistake here.
+    """
+    status = ctam_status(url)
+    raw = str(status.get("ctam_version", ""))
+    try:
+        parsed = tuple(int(part) for part in raw.split(".")[:3])
+    except ValueError:
+        parsed = ()
+    if len(parsed) < 3 or parsed < CTAM_MIN_VERSION:
+        wanted = ".".join(str(part) for part in CTAM_MIN_VERSION)
+        raise CtamUnavailable(
+            f"CTAM server at {url} reports version {raw or '<unparseable>'}, but this tree "
+            f"requires >= {wanted} (CTAM-0008 renamed trunk_key to a chained trunk_hash and "
+            f"bumped the on-disk format). Rebuild the ctam repo, and delete any state "
+            f"directory written by an older server -- format 6 refuses to load earlier ones."
+        )
+    if "trunk_hash" not in status or "seed_empty_trunk" not in status:
+        raise CtamUnavailable(
+            f"CTAM server at {url} reports version {raw} but /status is missing "
+            f"trunk_hash and/or seed_empty_trunk; the node cannot compute S0 without them."
+        )
 
 
 def _main() -> int:

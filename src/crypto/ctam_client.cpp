@@ -247,6 +247,36 @@ std::string RequireJSONString(const UniValue& response, std::string_view field, 
     return response[field_name].get_str();
 }
 
+//! Parse a CTAM trunk identity: 64 hex characters, either case on the wire.
+//!
+//! The version hint in the error matters. Against a pre-0.7.0 server this field
+//! is a JSON number named `trunk_key`, so the failure is "you are talking to
+//! the wrong CTAM" -- which a bare missing-field message does not convey, and
+//! which is the first thing to check when a node will not start.
+CtamTrunkHash RequireJSONTrunkHash(const UniValue& response, std::string_view field, std::string_view endpoint)
+{
+    const std::string field_name{field};
+    if (!response.exists(field_name) || !response[field_name].isStr()) {
+        throw std::runtime_error("CTAM " + std::string(endpoint) + " did not return string " + field_name +
+                                 "; a CTAM server older than 0.7.0 cannot be used (CTAM-0008)");
+    }
+    const auto parsed{CtamTrunkHashFromHex(response[field_name].get_str())};
+    if (!parsed) {
+        throw std::runtime_error("CTAM " + std::string(endpoint) + " returned " + field_name +
+                                 " that is not 64 hex characters");
+    }
+    return *parsed;
+}
+
+std::optional<CtamTrunkHash> ParseOptionalTrunkHash(const UniValue& response, std::string_view field, std::string_view endpoint)
+{
+    const std::string field_name{field};
+    if (!response.exists(field_name) || response[field_name].isNull()) {
+        return std::nullopt;
+    }
+    return RequireJSONTrunkHash(response, field, endpoint);
+}
+
 std::optional<uint64_t> ParseOptionalUInt64(const UniValue& response, std::string_view field, std::string_view endpoint)
 {
     const std::string field_name{field};
@@ -367,7 +397,7 @@ CtamRestClient::StatusResult ParseStatus(const UniValue& response, std::string_v
         .context_size = RequireJSONUInt32(response, "context_size", endpoint),
         .backing_context_size = RequireJSONUInt32(response, "backing_context_size", endpoint),
         .required_backing_context_size = RequireJSONUInt32(response, "required_backing_context_size", endpoint),
-        .trunk_key = RequireJSONUInt64(response, "trunk_key", endpoint),
+        .trunk_hash = RequireJSONTrunkHash(response, "trunk_hash", endpoint),
         .bng_height = ParseOptionalUInt64(response, "bng_height", endpoint),
         .bng_block_hash = ParseOptionalString(response, "bng_block_hash", endpoint),
         .branch_count = RequireJSONUInt64(response, "branch_count", endpoint),
@@ -380,6 +410,7 @@ CtamRestClient::StatusResult ParseStatus(const UniValue& response, std::string_v
         .min_context_size = RequireJSONUInt32(response, "min_context_size", endpoint),
         .resize_mode = RequireJSONString(response, "resize_mode", endpoint),
         .resize_seed_blob_sha256 = RequireJSONString(response, "resize_seed_blob_sha256", endpoint),
+        .seed_empty_trunk = RequireJSONBool(response, "seed_empty_trunk", endpoint),
         .resize_seed_blob_size_bytes = RequireJSONUInt64(response, "resize_seed_blob_size_bytes", endpoint),
         .persisted_height = ParseOptionalUInt64(response, "persisted_height", endpoint),
         .persisted_block_hash = ParseOptionalString(response, "persisted_block_hash", endpoint),
@@ -395,7 +426,7 @@ CtamRestClient::BranchInfo ParseBranchInfo(const UniValue& response, std::string
     return {
         .key = RequireJSONUInt64(response, "key", endpoint),
         .name = ParseOptionalString(response, "name", endpoint),
-        .parent_key = RequireJSONUInt64(response, "parent_key", endpoint),
+        .parent_trunk_hash = RequireJSONTrunkHash(response, "parent_trunk_hash", endpoint),
         .context_size = RequireJSONUInt32(response, "context_size", endpoint),
         .orphan = RequireJSONBool(response, "orphan", endpoint),
         .cxor_count = RequireJSONUInt64(response, "cxor_count", endpoint),
@@ -822,7 +853,7 @@ CtamRestClient::ResetResult CtamRestClient::AdminReset(uint32_t context_size, bo
     return {
         .status = RequireJSONString(response, "status", "/admin/reset"),
         .context_size = RequireJSONUInt32(response, "context_size", "/admin/reset"),
-        .trunk_key = RequireJSONUInt64(response, "trunk_key", "/admin/reset"),
+        .trunk_hash = RequireJSONTrunkHash(response, "trunk_hash", "/admin/reset"),
         .bng_height = ParseOptionalUInt64(response, "bng_height", "/admin/reset"),
         .bng_block_hash = ParseOptionalString(response, "bng_block_hash", "/admin/reset"),
         .branch_count = RequireJSONUInt64(response, "branch_count", "/admin/reset"),
@@ -911,7 +942,7 @@ CtamRestClient::SaveStateResult CtamRestClient::AdminSaveState(bool fsync) const
         .status = RequireJSONString(response, "status", "/admin/state/save"),
         .generation = RequireJSONUInt64(response, "generation", "/admin/state/save"),
         .context_size = RequireJSONUInt32(response, "context_size", "/admin/state/save"),
-        .trunk_key = RequireJSONUInt64(response, "trunk_key", "/admin/state/save"),
+        .trunk_hash = RequireJSONTrunkHash(response, "trunk_hash", "/admin/state/save"),
         .checkpoint_height = ParseOptionalUInt64(response, "checkpoint_height", "/admin/state/save"),
         .checkpoint_block_hash = ParseOptionalString(response, "checkpoint_block_hash", "/admin/state/save"),
         .bytes_written = RequireJSONUInt64(response, "bytes_written", "/admin/state/save"),
@@ -928,7 +959,7 @@ CtamRestClient::StateInfoResult CtamRestClient::AdminState() const
         .format_version = ParseOptionalUInt64(response, "format_version", "/admin/state"),
         .generation = ParseOptionalUInt64(response, "generation", "/admin/state"),
         .context_size = ParseOptionalUInt32(response, "context_size", "/admin/state"),
-        .trunk_key = ParseOptionalUInt64(response, "trunk_key", "/admin/state"),
+        .trunk_hash = ParseOptionalTrunkHash(response, "trunk_hash", "/admin/state"),
         .checkpoint_height = ParseOptionalUInt64(response, "checkpoint_height", "/admin/state"),
         .checkpoint_block_hash = ParseOptionalString(response, "checkpoint_block_hash", "/admin/state"),
         .branch_count = ParseOptionalUInt64(response, "branch_count", "/admin/state"),
@@ -971,7 +1002,7 @@ CtamRestClient::LoadStateResult CtamRestClient::AdminLoadState(
         .new_height = ParseOptionalUInt64(response, "new_height", "/admin/state/load"),
         .old_block_hash = ParseOptionalString(response, "old_block_hash", "/admin/state/load"),
         .new_block_hash = ParseOptionalString(response, "new_block_hash", "/admin/state/load"),
-        .trunk_key = RequireJSONUInt64(response, "trunk_key", "/admin/state/load"),
+        .trunk_hash = RequireJSONTrunkHash(response, "trunk_hash", "/admin/state/load"),
         .branch_count = RequireJSONUInt64(response, "branch_count", "/admin/state/load"),
         .rewind_depth = RequireJSONUInt64(response, "rewind_depth", "/admin/state/load"),
         .generation = RequireJSONUInt64(response, "generation", "/admin/state/load"),
@@ -1062,6 +1093,14 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
     return status;
 }
 
+bool CtamStatusIsAtInitialState(const CtamRestClient::StatusResult& status, std::string_view s0_tag)
+{
+    const auto blob_digest{CtamTrunkHashFromHex(status.resize_seed_blob_sha256)};
+    if (!blob_digest) return false;
+    return status.trunk_hash ==
+           ComputeCtamS0(s0_tag, status.context_size, *blob_digest, status.seed_empty_trunk);
+}
+
 CtamChainRebuild::CtamChainRebuild(const CtamRestClient& client, uint64_t base_height, std::string base_hash)
     : m_client{client}, m_tip_height{base_height}, m_tip_hash{std::move(base_hash)}
 {
@@ -1070,11 +1109,13 @@ CtamChainRebuild::CtamChainRebuild(const CtamRestClient& client, uint64_t base_h
         throw std::runtime_error("CTAM chain rebuild requires a running daemon");
     }
     if (base_height == 0) {
-        // The zero state is BNG height 0's canonical trunk and carries no
-        // metadata, so there is nothing to compare m_tip_hash against here.
-        if (status.trunk_key != 0 || status.bng_height || status.bng_block_hash) {
+        // Genesis is uncommitted, so BNG height 0's trunk state is S0, and S0
+        // carries no BNG metadata -- there is nothing to compare m_tip_hash
+        // against here. (That genesis *should* be committed, making this an
+        // ordinary height, is spec/08-genesis-and-height-zero.md §7.)
+        if (!CtamStatusIsAtInitialState(status) || status.bng_height || status.bng_block_hash) {
             throw std::runtime_error(
-                "CTAM chain rebuild from BNG height 0 requires the daemon's zero state");
+                "CTAM chain rebuild from BNG height 0 requires the CTAM server's initial trunk state");
         }
     } else if (!status.bng_height || *status.bng_height != base_height ||
                !status.bng_block_hash || *status.bng_block_hash != m_tip_hash) {

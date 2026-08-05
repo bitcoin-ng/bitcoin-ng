@@ -160,7 +160,7 @@ Ran directly (not just compiled) against `build_all_test`:
   no longer in the Skipped or FAILED list at all — it now passes as part of the
   normal ctest pass). The remaining 18 are a single, different, pre-existing root
   cause unrelated to daemon connectivity — see [cpp-unit-tests.md](cpp-unit-tests.md)
-  and the repo-root [broken_tests.md](../header-change-playbook.md) checklist.
+  and the repo-root [broken_tests.md](../header-change-playbook-aka-broken-tests.md) checklist.
 - `--background` mode manually: confirmed the daemon survives the CLI process exiting
   (state dir intact, process reachable and killable by the printed PID), and that
   `curl`ing its `/health` endpoint works while it runs detached.

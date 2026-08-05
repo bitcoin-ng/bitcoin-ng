@@ -41,6 +41,9 @@ import os
 import sys
 from pathlib import Path
 
+from test_framework.ctam_trunk_identity import (
+    status_is_initial_state,
+)
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal, ctam_port
 
@@ -73,7 +76,7 @@ DIVERGENCE_BLOCKS = 20
 
 # The fields of /status that describe where the trunk sits. A read-only replay
 # must not change any of them.
-TRUNK_FIELDS = ("trunk_key", "bng_height", "bng_block_hash", "branch_count")
+TRUNK_FIELDS = ("trunk_hash", "bng_height", "bng_block_hash", "branch_count")
 
 
 class CtamNodeIsolationTest(BitcoinTestFramework):
@@ -148,7 +151,10 @@ class CtamNodeIsolationTest(BitcoinTestFramework):
         for url in urls:
             status = ctam_status(url)
             assert_equal(status["status"], "running")
-            assert_equal(status["trunk_key"], 0)
+            # S0 is computed here, not taken on faith -- so this also proves
+            # every daemon holds this network's seed blob, since the blob
+            # digest and the blob-vs-zeros fill are both S0 inputs.
+            assert status_is_initial_state(status)
             assert_equal(status["bng_height"], None)
             assert_equal(status["bng_block_hash"], None)
 
@@ -161,7 +167,7 @@ class CtamNodeIsolationTest(BitcoinTestFramework):
             assert_equal(self.nodes[i].getblockcount(), 0)
             # Unchanged from the zero state asserted above -- node0's commit
             # was not visible here, so these daemons are not node0's daemon.
-            assert_equal(ctam_status(urls[i])["trunk_key"], 0)
+            assert status_is_initial_state(ctam_status(urls[i]))
             assert_equal(ctam_status(urls[i])["bng_height"], None)
 
         self.log.info("A keep_branch=false replay reads each daemon's trunk without moving it")
@@ -199,7 +205,7 @@ class CtamNodeIsolationTest(BitcoinTestFramework):
         assert_equal(kept["digest_hex"], digests[0])
         # An uncommitted branch is not the trunk: node0's chain prefix is
         # exactly where it was.
-        assert_equal(ctam_status(urls[0])["trunk_key"], trunk_before["trunk_key"])
+        assert_equal(ctam_status(urls[0])["trunk_hash"], trunk_before["trunk_hash"])
         assert_equal(ctam_status(urls[0])["bng_height"], trunk_before["bng_height"])
         assert_equal(ctam_status(urls[0])["bng_block_hash"], trunk_before["bng_block_hash"])
         assert_equal(ctam_status(urls[0])["branch_count"], 1)

@@ -197,7 +197,7 @@ serialized field (it already persists that height); both header-reconstruction p
 from it. `CompressedHeader` carries it too.
 
 The recurring failure pattern this produces in the test suites is written up once, in
-[`../tests/header-change-playbook.md`](../tests/header-change-playbook.md).
+[`../tests/header-change-playbook-aka-broken-tests.md`](../tests/header-change-playbook-aka-broken-tests.md).
 
 ## 8. Not in scope
 

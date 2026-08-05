@@ -17,7 +17,51 @@
 class CBlockIndex;
 class ChainstateManager;
 
+namespace Consensus {
+struct Params;
+}
+
 namespace node {
+
+/**
+ * True iff CTAM's trunk is at **S0** -- the initial trunk state, with nothing
+ * committed since its last reset -- *and* the CTAM server is configured for
+ * this network.
+ *
+ * Both halves come from one comparison, because both are inputs to S0
+ * (CTAM-0008): `trunk_hash == TaggedHash("BNG/CTAM/TrunkS0/1", context_size ||
+ * resize_seed_blob_sha256 || seed_empty_trunk)`. A server holding a different
+ * seed blob, or filling a fresh trunk when this network zeroes it, does not
+ * compare equal -- which is the seed-divergence class of bug that used to be
+ * invisible, since two such nodes both "had the zero state" and derived
+ * different block ids from the same headers.
+ *
+ * It never **infers** the answer from height. S0 has none: height counts blocks
+ * and no block is in it yet. The predicate this replaced tested
+ * `trunk_key == 0 && !bng_height && !bng_block_hash`, which read *absent* and
+ * let every caller treat it as *0* -- the substitution
+ * doc/bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md
+ * exists to correct.
+ *
+ * It does still *assert* that the checkpoint metadata is absent, and the
+ * difference matters. The identity is established first, by the hash. The
+ * absent metadata is then a consistency check on top of it: a trunk at S0 has
+ * had no block hashed into it, a reset clears the metadata, and every commit
+ * moves the identity off S0 -- so no CTAM server can report both, and one that
+ * does is self-contradictory. Refusing it is fail-closed. Inferring S0 *from*
+ * it would be the old bug; requiring it *given* S0 is an invariant.
+ *
+ * It says nothing about **history** either: a reset at the same `context_size`
+ * reproduces the same S0, so this answers "nothing committed since the last
+ * reset", never "nothing ever committed". Nothing may depend on the stronger
+ * reading.
+ *
+ * **One definition, on purpose.** The predicate this replaced existed twice,
+ * independently, with no shared header. Two copies of a shape test was already
+ * a hazard; two copies of an encoding comparison is worse, because they can
+ * disagree about the *preimage* rather than merely about the shape.
+ */
+bool IsCtamInitialState(const CtamRestClient::StatusResult& status, const Consensus::Params& params);
 
 //! Reconcile CTAM's trunk to exactly match `target`'s BNG chain prefix.
 //! `target` may be any block-tree index, not just the active tip (a branch

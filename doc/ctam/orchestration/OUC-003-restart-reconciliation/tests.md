@@ -38,7 +38,7 @@ The mechanism is implemented, so unlike the other use cases these are mostly abo
 - [ ] `assumeutxo` snapshot load with existing near-*H* CTAM state — the cheap path.
 - [ ] `assumeutxo` bootstrap with no prior CTAM state — the reset+replay path. Currently
       `feature_assumeutxo` fails with a trunk-height mismatch
-      ([`broken_tests.md`](../../../bng/gip/GIP-0003-dual-mining-difficulty/tests/header-change-playbook.md)), so this may already be broken rather
+      ([`broken_tests.md`](../../../bng/gip/GIP-0003-dual-mining-difficulty/tests/header-change-playbook-aka-broken-tests.md)), so this may already be broken rather
       than merely untested.
 
 ## Mixed-size history

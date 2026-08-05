@@ -69,12 +69,12 @@ GET /status
 
 ```json
 {
-  "ctam_version": "0.6.0",
+  "ctam_version": "0.7.0",
   "status": "running",
   "context_size": 27,
   "backing_context_size": 28,
   "required_backing_context_size": 28,
-  "trunk_key": 0,
+  "trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 5,
@@ -87,6 +87,7 @@ GET /status
   "min_context_size": 27,
   "resize_mode": "synchronous-blocking",
   "resize_seed_blob_sha256": "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1",
+  "seed_empty_trunk": true,
   "resize_seed_blob_size_bytes": 16777216,
   "persisted_height": null,
   "persisted_block_hash": null,
@@ -96,13 +97,13 @@ GET /status
 
 ### Response Fields
 
-- **ctam_version** (string) — CTAM version, from `CARGO_PKG_VERSION` (e.g., "0.6.0")
+- **ctam_version** (string) — CTAM version, from `CARGO_PKG_VERSION` (e.g., "0.7.0")
 - **status** (string) — Machine status; always `"running"` if responsive
 - **context_size** (integer) — Current context size (exponent); context bitspace = 2^context_size
 - **backing_context_size** (integer) — Physical trunk allocation exponent currently retained
 - **required_backing_context_size** (integer) — Reachability high-water mark from the live
   trunk, journal, and live branches; explains why backing has not yet shrunk
-- **trunk_key** (integer) — Unique identifier for the trunk (typically 0)
+- **trunk_hash** (string) — Trunk identity, 64-char lowercase hex. Equals S0 when no commit has happened since the last reset.
 - **bng_height** (integer|null) — BNG block height represented by the current trunk checkpoint
 - **bng_block_hash** (string|null) — BNG block hash represented by the current trunk checkpoint
 - **branch_count** (integer) — Number of active branches
@@ -120,6 +121,9 @@ GET /status
 - **pending_context_resizes** (integer) — persisted resizes awaiting a checkpointed commit
 - **min_context_size** (integer) — Protocol floor for accepted resize requests
 - **resize_mode** (string) — Resize execution mode; currently always `"synchronous-blocking"`
+- **seed_empty_trunk** (boolean) — whether a fresh trunk is seeded from the blob rather than
+  zeroed (`always_preseed_random_state` in `config.toml`). Reported because it is an input to
+  S0: two nodes with the same blob and opposite flags hold different initial trunks
 - **resize_seed_blob_sha256** (string) — SHA256 digest of the configured `minrndseed.blob`
 - **resize_seed_blob_size_bytes** (integer) — Size of the configured resize seed blob in bytes;
   the blob is pinned at exactly `2^27 / 8 = 16777216` bytes and its digest is verified on load
@@ -355,7 +359,7 @@ checkpoint, use [`POST /admin/state/load`](#post-adminstateload) instead.
 {
   "status": "reset",
   "context_size": 27,
-  "trunk_key": 0,
+  "trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 0,
@@ -370,9 +374,11 @@ checkpoint, use [`POST /admin/state/load`](#post-adminstateload) instead.
 
 ### Behavior
 
-Reset reinitializes the trunk at the requested size and clears branches, `trunk_key`
-(back to `0`), BNG checkpoint metadata, the retained rewind stack, and the mining job
-registry. It can both grow and shrink the live state relative to the current size.
+Reset reinitializes the trunk at the requested size and clears branches, BNG checkpoint
+metadata, the retained rewind stack, and the mining job registry. `trunk_hash` goes back to
+**S0** for the requested `context_size` — a value BNG can compute independently from
+`context_size`, `resize_seed_blob_sha256` and `seed_empty_trunk`, so `trunk_hash == S0` is an
+exact "no commits since reset" test with no extra flag on `/status`. It can both grow and shrink the live state relative to the current size.
 
 **Persistence is opt-in on purpose.** Overwriting the checkpoint on every reset would make a
 mistaken reset unrecoverable; leaving it means a restart or `POST /admin/state/load` still
@@ -432,10 +438,10 @@ GET /admin/state
 {
   "present": true,
   "state_path": "/var/lib/ctam/state.bin",
-  "format_version": 5,
+  "format_version": 6,
   "generation": 12,
   "context_size": 27,
-  "trunk_key": 8123456789,
+  "trunk_hash": "7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2",
   "checkpoint_height": 812345,
   "checkpoint_block_hash": "00000000000000000002...",
   "branch_count": 0,
@@ -450,7 +456,12 @@ GET /admin/state
 ### Response Fields
 
 - **present** (boolean) — `false` on first boot; every detail field is then `null`
-- **format_version** (integer|null) — on-disk format; 5 is current, 0–4 are legacy and still load
+- **format_version** (integer|null) — on-disk format; 6 is current, and it is the **only** version
+  that loads. CTAM 0.7.0 deleted the v1–v5 read paths, so a pre-v6 directory is refused outright
+  rather than migrated (CTAM-0008 §5): a `trunk_key: u64` sits where 32 bytes of `trunk_hash` now
+  go, and mapping the legacy `trunk_key == 0` onto "initial state" would have reproduced the exact
+  ambiguity the release removes. Upgrading means stop the CTAM server, discard the state
+  directory, replay.
 - **generation** (integer|null) — monotonic checkpoint counter shared by all three state files
 - **checkpoint_height / checkpoint_block_hash** — the persisted BNG checkpoint
 - **rewind_depth** (integer|null) — rewind operands retained **on disk**. Use it to diagnose
@@ -493,7 +504,7 @@ The body may be omitted entirely.
   "status": "saved",
   "generation": 13,
   "context_size": 27,
-  "trunk_key": 8123456789,
+  "trunk_hash": "7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2",
   "checkpoint_height": 812345,
   "checkpoint_block_hash": "00000000000000000002...",
   "bytes_written": 16781312,
@@ -548,7 +559,7 @@ every error below leaves the running machine exactly as it was.
   "new_height": 812345,
   "old_block_hash": "...",
   "new_block_hash": "...",
-  "trunk_key": 8123456789,
+  "trunk_hash": "7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2",
   "branch_count": 0,
   "rewind_depth": 16,
   "generation": 14
@@ -589,16 +600,17 @@ curl http://127.0.0.1:8080/status | jq .
 Output:
 ```json
 {
-  "ctam_version": "0.6.0",
+  "ctam_version": "0.7.0",
   "status": "running",
   "context_size": 27,
-  "trunk_key": 0,
+  "trunk_hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
   "bng_height": null,
   "bng_block_hash": null,
   "branch_count": 2,
   "min_context_size": 27,
   "resize_mode": "synchronous-blocking",
   "resize_seed_blob_sha256": "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1",
+  "seed_empty_trunk": true,
   "resize_seed_blob_size_bytes": 16777216,
   "persisted_height": null,
   "persisted_block_hash": null,

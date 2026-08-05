@@ -39,7 +39,7 @@ Content-Type: application/json
 
 An explicitly **orphaned** branch is refused with `409`, because its overlay is a diff against a
 trunk generation that no longer exists. Orphan state is persisted and is not inferred solely
-from numeric `parent`/`trunk_key` equality. The branch is left in place; release it with
+from `parent_trunk_hash`/`trunk_hash` equality at every guard. The branch is left in place; release it with
 `DELETE /branches/{key}`.
 
 ### Response
@@ -378,9 +378,9 @@ done
 
 ### After Commit
 
-- The branch overlay is folded into the trunk and `trunk_key` advances to the branch key
+- The branch overlay is folded into the trunk and `trunk_hash` chains a new value
 - The branch registry is emptied; the old trunk is *not* retained as a branch
-- New branches created afterwards take the new `trunk_key` as their parent
+- New branches created afterwards take the new `trunk_hash` as their parent
 
 ### Rollback
 

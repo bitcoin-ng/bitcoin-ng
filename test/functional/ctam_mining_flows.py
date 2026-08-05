@@ -17,6 +17,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
+from test_framework.ctam_trunk_identity import (
+    compute_ctam_s0,
+    status_is_initial_state,
+)
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal
 
@@ -273,7 +277,7 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
         assert_equal(status["context_size"], EXPECTED_CTAM_CONTEXT_SIZE)
         assert_equal(status["bng_height"], None)
         assert_equal(status["bng_block_hash"], None)
-        assert_equal(status["trunk_key"], 0)
+        assert status_is_initial_state(status)
         assert_equal(status["branch_count"], 0)
 
     def assert_ctam_matches_tip(self, ctam: CtamRestClient, node):
@@ -292,7 +296,8 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
         )
         assert_equal(result["status"], "reset")
         assert_equal(result["context_size"], EXPECTED_CTAM_CONTEXT_SIZE)
-        assert_equal(result["trunk_key"], 0)
+        # A reset lands on S0 by construction; assert it observably.
+        assert_equal(result["trunk_hash"], compute_ctam_s0(EXPECTED_CTAM_CONTEXT_SIZE))
         assert_equal(result["bng_height"], None)
         assert_equal(result["bng_block_hash"], None)
         assert_equal(result["branch_count"], 0)

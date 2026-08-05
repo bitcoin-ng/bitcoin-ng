@@ -89,6 +89,7 @@ endif()
 add_library(bitcoin_ctam STATIC EXCLUDE_FROM_ALL
   crypto/ctam_client.cpp
   crypto/ctam_mining.cpp
+  crypto/ctam_trunk_identity.cpp
 )
 target_link_libraries(bitcoin_ctam
   PRIVATE

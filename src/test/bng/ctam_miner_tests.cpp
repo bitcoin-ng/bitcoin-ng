@@ -9,6 +9,7 @@
 #include <compat/compat.h>
 #include <crypto/ctam_client.h>
 #include <node/context.h>
+#include <crypto/ctam_trunk_identity.h>
 #include <node/ctam_miner.h>
 #include <pow.h>
 #include <primitives/block.h>
@@ -201,10 +202,24 @@ private:
     bool m_unexpected{false};
 };
 
+//! A stand-in chained trunk identity for a fixture modelling a trunk that has
+//! **committed** something.
+//!
+//! Deliberately not S0: a machine with history never reports it, and a fixture
+//! that did would make IsCtamInitialState() answer true for a trunk sitting at
+//! a real height -- a state no CTAM server can be in. Derived from the height
+//! so consecutive checkpoints differ, which is what lets a test assert that the
+//! trunk moved.
+std::string CommittedTrunkHashJson(uint64_t bng_height)
+{
+    return strprintf("%064x", 0xC0FFEE0000ULL + bng_height);
+}
+
 std::string StatusJson(uint64_t bng_height = 0, std::string bng_block_hash = uint256::ONE.ToString(), uint32_t context_size = CTAM_CONTEXT_SIZE)
 {
-    return strprintf(R"({"ctam_version":"0.6.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
-                     context_size, context_size, context_size, bng_height, bng_block_hash, bng_height, bng_block_hash);
+    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"%s","bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
+                     context_size, context_size, context_size, CommittedTrunkHashJson(bng_height),
+                     bng_height, bng_block_hash, bng_height, bng_block_hash);
 }
 
 std::string StatusJsonWithRewind(uint64_t bng_height, const uint256& bng_block_hash,
@@ -212,8 +227,9 @@ std::string StatusJsonWithRewind(uint64_t bng_height, const uint256& bng_block_h
                                  uint64_t rewind_oldest_height, const uint256& rewind_oldest_hash,
                                  uint32_t rewind_oldest_context_size)
 {
-    return strprintf(R"({"ctam_version":"0.6.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":%u,"rewind_usable_depth":%u,"rewind_oldest_height":%u,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":%u,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
-                     context_size, context_size, context_size, bng_height, bng_block_hash.ToString(),
+    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"%s","bng_height":%u,"bng_block_hash":"%s","branch_count":0,"rewind_depth":%u,"rewind_usable_depth":%u,"rewind_oldest_height":%u,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":%u,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":%u,"persisted_block_hash":"%s","state_in_sync":true})",
+                     context_size, context_size, context_size, CommittedTrunkHashJson(bng_height),
+                     bng_height, bng_block_hash.ToString(),
                      rewind_usable_depth, rewind_usable_depth, rewind_oldest_height,
                      rewind_oldest_hash.ToString(), rewind_oldest_context_size,
                      bng_height, bng_block_hash.ToString());
@@ -221,7 +237,7 @@ std::string StatusJsonWithRewind(uint64_t bng_height, const uint256& bng_block_h
 
 std::string StatusJsonWithoutBngMetadata()
 {
-    return strprintf(R"({"ctam_version":"0.6.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":null,"bng_block_hash":null,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_height":null,"bng_block_hash":null,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
                      CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE);
 }
 
@@ -237,13 +253,13 @@ std::string StatusJsonOutOfSync()
 
 std::string StatusJsonWithoutHeight()
 {
-    return strprintf(R"({"ctam_version":"0.6.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_block_hash":"%s","branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":null,"persisted_block_hash":null,"state_in_sync":true})",
                      CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, uint256::ONE.ToString());
 }
 
 std::string StatusJsonWithoutBlockHash()
 {
-    return strprintf(R"({"ctam_version":"0.6.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_key":0,"bng_height":0,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":0,"persisted_block_hash":null,"state_in_sync":true})",
+    return strprintf(R"({"ctam_version":"0.7.0","status":"running","context_size":%u,"backing_context_size":%u,"required_backing_context_size":%u,"trunk_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_height":0,"branch_count":0,"rewind_depth":0,"rewind_usable_depth":0,"rewind_oldest_height":null,"rewind_oldest_block_hash":null,"rewind_oldest_context_size":null,"pending_context_resizes":0,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":0,"persisted_block_hash":null,"state_in_sync":true})",
                      CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE, CTAM_CONTEXT_SIZE);
 }
 
@@ -475,13 +491,13 @@ BOOST_AUTO_TEST_CASE(client_0_5_status_branch_and_problem_surfaces)
 {
     const std::string tip_hash{uint256::ONE.ToString()};
     const std::string status_json{strprintf(
-        R"({"ctam_version":"0.6.0","status":"running","context_size":28,"backing_context_size":29,"required_backing_context_size":29,"trunk_key":18446744073709551615,"bng_height":103,"bng_block_hash":"%s","branch_count":1,"rewind_depth":4,"rewind_usable_depth":3,"rewind_oldest_height":100,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":27,"pending_context_resizes":1,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","resize_seed_blob_size_bytes":16777216,"persisted_height":102,"persisted_block_hash":"%s","state_in_sync":false})",
+        R"({"ctam_version":"0.7.0","status":"running","context_size":28,"backing_context_size":29,"required_backing_context_size":29,"trunk_hash":"7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2","bng_height":103,"bng_block_hash":"%s","branch_count":1,"rewind_depth":4,"rewind_usable_depth":3,"rewind_oldest_height":100,"rewind_oldest_block_hash":"%s","rewind_oldest_context_size":27,"pending_context_resizes":1,"min_context_size":27,"resize_mode":"synchronous-blocking","resize_seed_blob_sha256":"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1","seed_empty_trunk":false,"resize_seed_blob_size_bytes":16777216,"persisted_height":102,"persisted_block_hash":"%s","state_in_sync":false})",
         tip_hash, tip_hash, tip_hash)};
     MockCtamServer server{{
         {EVHTTP_REQ_GET, "/status", status_json},
         {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":7})"},
-        {EVHTTP_REQ_GET, "/branches", R"({"branches":[{"key":7,"name":null,"parent_key":18446744073709551615,"context_size":28,"orphan":false,"cxor_count":0,"overlay_entries":0,"last_ctx_seed":null,"rewind":null}]})"},
-        {EVHTTP_REQ_GET, "/branches/7", R"({"key":7,"name":"rewound-tip","parent_key":18446744073709551615,"context_size":27,"orphan":false,"cxor_count":0,"overlay_entries":42,"last_ctx_seed":1670,"rewind":{"tip_height":103,"back_to_height":100,"num_of_commits":3}})"},
+        {EVHTTP_REQ_GET, "/branches", R"({"branches":[{"key":7,"name":null,"parent_trunk_hash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","context_size":28,"orphan":false,"cxor_count":0,"overlay_entries":0,"last_ctx_seed":null,"rewind":null}]})"},
+        {EVHTTP_REQ_GET, "/branches/7", R"({"key":7,"name":"rewound-tip","parent_trunk_hash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","context_size":27,"orphan":false,"cxor_count":0,"overlay_entries":42,"last_ctx_seed":1670,"rewind":{"tip_height":103,"back_to_height":100,"num_of_commits":3}})"},
         {EVHTTP_REQ_POST, "/branches/7/clone", R"({"new_branch_key":8})"},
         {EVHTTP_REQ_DELETE, "/branches/8", R"({"status":"deleted","branch_key":8})"},
         {EVHTTP_REQ_DELETE, "/branches", R"({"status":"deleted","deleted":1})"},
@@ -491,11 +507,11 @@ BOOST_AUTO_TEST_CASE(client_0_5_status_branch_and_problem_surfaces)
     CtamRestClient client{CTAMClientOptions{.base_url = server.Url(), .timeout_ms = 5000}};
 
     const auto status{client.Status()};
-    BOOST_CHECK_EQUAL(status.ctam_version, "0.6.0");
+    BOOST_CHECK_EQUAL(status.ctam_version, "0.7.0");
     BOOST_CHECK_EQUAL(status.context_size, 28U);
     BOOST_CHECK_EQUAL(status.backing_context_size, 29U);
     BOOST_CHECK_EQUAL(status.required_backing_context_size, 29U);
-    BOOST_CHECK_EQUAL(status.trunk_key, std::numeric_limits<uint64_t>::max());
+    BOOST_CHECK_EQUAL(CtamTrunkHashToHex(status.trunk_hash), "7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2");
     BOOST_REQUIRE(status.rewind_oldest_height);
     BOOST_CHECK_EQUAL(*status.rewind_oldest_height, 100U);
     BOOST_REQUIRE(status.rewind_oldest_context_size);
@@ -510,7 +526,7 @@ BOOST_AUTO_TEST_CASE(client_0_5_status_branch_and_problem_surfaces)
     BOOST_CHECK_EQUAL(client.CreateBranch(103, tip_hash), 7U);
     const auto branches{client.ListBranches()};
     BOOST_REQUIRE_EQUAL(branches.size(), 1U);
-    BOOST_CHECK_EQUAL(branches[0].parent_key, std::numeric_limits<uint64_t>::max());
+    BOOST_CHECK_EQUAL(CtamTrunkHashToHex(branches[0].parent_trunk_hash), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     BOOST_CHECK(!branches[0].rewound);
     const auto branch{client.GetBranch(7)};
     BOOST_CHECK_EQUAL(branch.context_size, 27U);
@@ -622,15 +638,15 @@ BOOST_AUTO_TEST_CASE(client_0_5_admin_persistence_reset_and_resize_surfaces)
     const std::string tip_hash{uint256::ONE.ToString()};
     MockCtamServer server{{
         {EVHTTP_REQ_GET, "/admin/state",
-         strprintf(R"({"present":true,"state_path":"/var/lib/ctam","format_version":5,"generation":12,"context_size":27,"trunk_key":18446744073709551615,"checkpoint_height":103,"checkpoint_block_hash":"%s","branch_count":0,"rewind_depth":16,"bytes_on_disk":16781312,"modified_unix":1753000000,"in_sync":false,"last_save_error":"disk full"})",
+         strprintf(R"({"present":true,"state_path":"/var/lib/ctam","format_version":6,"generation":12,"context_size":27,"trunk_hash":"7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2","checkpoint_height":103,"checkpoint_block_hash":"%s","branch_count":0,"rewind_depth":16,"bytes_on_disk":16781312,"modified_unix":1753000000,"in_sync":false,"last_save_error":"disk full"})",
                    tip_hash)},
         {EVHTTP_REQ_POST, "/admin/state/save",
-         strprintf(R"({"status":"saved","generation":13,"context_size":27,"trunk_key":18446744073709551615,"checkpoint_height":103,"checkpoint_block_hash":"%s","bytes_written":16781312,"fsync":true})",
+         strprintf(R"({"status":"saved","generation":13,"context_size":27,"trunk_hash":"7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2","checkpoint_height":103,"checkpoint_block_hash":"%s","bytes_written":16781312,"fsync":true})",
                    tip_hash)},
         {EVHTTP_REQ_POST, "/admin/state/load",
-         strprintf(R"({"status":"loaded","source_path":"/var/lib/ctam/baked","old_context_size":27,"new_context_size":28,"context_size_changed":true,"old_height":100,"new_height":103,"old_block_hash":"%s","new_block_hash":"%s","trunk_key":18446744073709551615,"branch_count":0,"rewind_depth":16,"generation":14})",
+         strprintf(R"({"status":"loaded","source_path":"/var/lib/ctam/baked","old_context_size":27,"new_context_size":28,"context_size_changed":true,"old_height":100,"new_height":103,"old_block_hash":"%s","new_block_hash":"%s","trunk_hash":"7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2","branch_count":0,"rewind_depth":16,"generation":14})",
                    tip_hash, tip_hash)},
-        {EVHTTP_REQ_POST, "/admin/reset", R"({"status":"reset","context_size":27,"trunk_key":0,"bng_height":null,"bng_block_hash":null,"branch_count":0,"persisted":true,"state_in_sync":true})"},
+        {EVHTTP_REQ_POST, "/admin/reset", R"({"status":"reset","context_size":27,"trunk_hash":"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9","bng_height":null,"bng_block_hash":null,"branch_count":0,"persisted":true,"state_in_sync":true})"},
         {EVHTTP_REQ_POST, "/admin/context-size", R"({"old":27,"new":28,"old_backing_context_size":29,"new_backing_context_size":29})"},
     }};
     CtamRestClient client{CTAMClientOptions{.base_url = server.Url(), .timeout_ms = 5000}};
@@ -639,8 +655,8 @@ BOOST_AUTO_TEST_CASE(client_0_5_admin_persistence_reset_and_resize_surfaces)
     BOOST_CHECK(state.present);
     BOOST_REQUIRE(state.generation);
     BOOST_CHECK_EQUAL(*state.generation, 12U);
-    BOOST_REQUIRE(state.trunk_key);
-    BOOST_CHECK_EQUAL(*state.trunk_key, std::numeric_limits<uint64_t>::max());
+    BOOST_REQUIRE(state.trunk_hash);
+    BOOST_CHECK_EQUAL(CtamTrunkHashToHex(*state.trunk_hash), "7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2");
     BOOST_REQUIRE(state.last_save_error);
     BOOST_CHECK_EQUAL(*state.last_save_error, "disk full");
     BOOST_CHECK(!state.in_sync);
@@ -648,13 +664,13 @@ BOOST_AUTO_TEST_CASE(client_0_5_admin_persistence_reset_and_resize_surfaces)
     const auto saved{client.AdminSaveState()};
     BOOST_CHECK_EQUAL(saved.status, "saved");
     BOOST_CHECK_EQUAL(saved.generation, 13U);
-    BOOST_CHECK_EQUAL(saved.trunk_key, std::numeric_limits<uint64_t>::max());
+    BOOST_CHECK_EQUAL(CtamTrunkHashToHex(saved.trunk_hash), "7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2");
 
     const auto loaded{client.AdminLoadState("/var/lib/ctam/baked", 103, tip_hash, /*force=*/true)};
     BOOST_CHECK_EQUAL(loaded.status, "loaded");
     BOOST_CHECK(loaded.context_size_changed);
     BOOST_CHECK_EQUAL(loaded.new_context_size, 28U);
-    BOOST_CHECK_EQUAL(loaded.trunk_key, std::numeric_limits<uint64_t>::max());
+    BOOST_CHECK_EQUAL(CtamTrunkHashToHex(loaded.trunk_hash), "7d2b8f1c4e6a09b35d8c1f0a2e7b46d9c035a81e6f2d47b90c1a5e836d40f7b2");
 
     const auto reset{client.AdminReset(CTAM_CONTEXT_SIZE, /*persist=*/true)};
     BOOST_CHECK_EQUAL(reset.status, "reset");
@@ -1407,7 +1423,7 @@ BOOST_AUTO_TEST_CASE(verify_ordered_headers_chain_one_retained_lineage)
         {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":9,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
         {EVHTTP_REQ_DELETE, "/branches/1", R"({"status":"deleted","branch_key":1})"},
         {EVHTTP_REQ_GET, "/status", StatusJson()},
-        {EVHTTP_REQ_GET, "/branches/9", R"({"key":9,"name":null,"parent_key":0,"context_size":27,"orphan":false,"cxor_count":16,"overlay_entries":42,"last_ctx_seed":7,"rewind":null})"},
+        {EVHTTP_REQ_GET, "/branches/9", R"({"key":9,"name":null,"parent_trunk_hash":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","context_size":27,"orphan":false,"cxor_count":16,"overlay_entries":42,"last_ctx_seed":7,"rewind":null})"},
         {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":10,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
     }};
 
@@ -1439,6 +1455,10 @@ BOOST_AUTO_TEST_CASE(verify_first_header_maps_genesis_to_ctam_zero_state)
     MockCtamServer server{{
         {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
         {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":2})"},
+        // The fork's own report of which trunk generation it landed on. S0 has
+        // no (height, hash) pair to pass as a tip precondition, so this is how
+        // the path fails closed on a trunk that moved under it.
+        {EVHTTP_REQ_GET, "/branches/2", R"({"key":2,"name":null,"parent_trunk_hash":")" "c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9" R"(","context_size":27,"orphan":false,"cxor_count":0,"overlay_entries":0,"last_ctx_seed":null,"rewind":null})"},
         {EVHTTP_REQ_POST, "/crypto/cta_sha256", R"({"digest_hex":"0102030405060708090001020304050607080900010203040506070809000102","branch_key":10,"branch_kept":true,"injection_rounds_difficulty":16,"rounds":64})"},
         {EVHTTP_REQ_DELETE, "/branches/2", R"({"status":"deleted","branch_key":2})"},
     }};
@@ -1450,14 +1470,50 @@ BOOST_AUTO_TEST_CASE(verify_first_header_maps_genesis_to_ctam_zero_state)
         header, /*expected_parent_height=*/0, uint256::ONE, CTAM_CONTEXT_SIZE));
 
     const auto requests = server.Requests();
-    BOOST_REQUIRE_EQUAL(requests.size(), 4U);
+    BOOST_REQUIRE_EQUAL(requests.size(), 5U);
     const UniValue branch_request = ParseBody(requests[1].body);
     BOOST_CHECK(!branch_request.exists("expect_height"));
     BOOST_CHECK(!branch_request.exists("expect_block_hash"));
-    const UniValue verify_request = ParseBody(requests[2].body);
+    BOOST_CHECK_EQUAL(requests[2].path, "/branches/2");
+    const UniValue verify_request = ParseBody(requests[3].body);
     BOOST_CHECK_EQUAL(verify_request["clone_from"].getInt<int>(), 2);
     BOOST_CHECK(!verify_request.exists("expect_height"));
     BOOST_CHECK(!verify_request.exists("expect_block_hash"));
+    BOOST_CHECK(!server.SawUnexpectedRequest());
+}
+
+//! The repair for the one verification path that used to fail open.
+//!
+//! A trunk that moved between the /status read and the fork gives the branch a
+//! different parent_trunk_hash. Before CTAM-0008 there was nothing to compare,
+//! because S0 had no identity and no (height, hash) pair to pass as a
+//! precondition, so the header was verified against whatever the trunk had
+//! become. See spec/08-genesis-and-height-zero.md §6.1 defect 2.
+BOOST_AUTO_TEST_CASE(verify_genesis_parent_fails_closed_when_the_trunk_moved)
+{
+    MockCtamServer server{{
+        {EVHTTP_REQ_GET, "/status", StatusJsonWithoutBngMetadata()},
+        {EVHTTP_REQ_POST, "/branches", R"({"new_branch_key":2})"},
+        // Forked off a trunk that is no longer S0: something committed between
+        // the status read and the fork.
+        {EVHTTP_REQ_GET, "/branches/2", R"({"key":2,"name":null,"parent_trunk_hash":"00000000c0ffee0000000000000000000000000000000000000000000000002a","context_size":27,"orphan":false,"cxor_count":0,"overlay_entries":0,"last_ctx_seed":null,"rewind":null})"},
+        {EVHTTP_REQ_DELETE, "/branches/2", R"({"status":"deleted","branch_key":2})"},
+    }};
+
+    const CBlockHeader header = Header();
+    ArgsManager args;
+    ConfigureArgs(args, server);
+    const auto result{VerifyHeaderForTest(node::CtamMiningBackend{args},
+        header, /*expected_parent_height=*/0, uint256::ONE)};
+
+    // Cannot-tell, not invalid: the trunk moved, the header was never hashed,
+    // and nothing was learned about the header itself.
+    BOOST_CHECK(result.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH);
+    BOOST_CHECK(result.status != node::CtamVerificationStatus::INVALID_HEADER);
+
+    const auto requests = server.Requests();
+    BOOST_CHECK(!HasRequestPath(requests, "/crypto/cta_sha256"));
+    BOOST_CHECK(!HasBranchCommitRequest(requests));
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 

@@ -5,6 +5,8 @@
 
 #include <node/ctam_sync.h>
 
+#include <consensus/params.h>
+
 #include <chain.h>
 #include <crypto/ctam_mining.h>
 #include <kernel/notifications_interface.h>
@@ -74,15 +76,36 @@ ReplayRun BuildReplayRun(const std::vector<const CBlockIndex*>& indices, int epo
     return run;
 }
 
-//! True iff `status` already carries the reset null-metadata state that is
-//! the canonical trunk state for BNG height 0 (see RequireCtamTrunkState,
-//! node/ctam_miner.cpp).
-bool IsCtamZeroBlockState(const CtamRestClient::StatusResult& status)
-{
-    return status.trunk_key == 0 && !status.bng_height && !status.bng_block_hash;
-}
-
 } // namespace
+
+bool IsCtamInitialState(const CtamRestClient::StatusResult& status, const Consensus::Params& params)
+{
+    // The server's own answer first: is it at S0 for the configuration it
+    // reports? That is not circular -- trunk_hash is recorded state that chains
+    // on every commit, S0 is a pure function of configuration, so they agree
+    // only when nothing has been committed.
+    if (!CtamStatusIsAtInitialState(status, params.ctam_trunk_s0_tag)) return false;
+
+    // Then: is that configuration *this network's*? An empty pin disables the
+    // check for networks with no CTAM identity of their own.
+    if (!params.ctam_resize_seed_blob_sha256.empty()) {
+        if (status.resize_seed_blob_sha256 != params.ctam_resize_seed_blob_sha256) return false;
+        if (status.seed_empty_trunk != params.ctam_seed_empty_trunk) return false;
+    }
+
+    // Finally, S0's own invariant: a trunk at the initial state carries no BNG
+    // checkpoint, because no block has been hashed into it. A reset clears the
+    // metadata, and every commit moves the identity off S0, so no CTAM server
+    // can report both.
+    //
+    // This is **not** the absent-vs-zero substitution coming back. That bug
+    // *inferred* "the trunk is at S0" from missing height -- reading an absence
+    // as a value. Here the identity is established first, by the hash, and this
+    // is a consistency assertion on top of it: a response claiming S0 while
+    // carrying a checkpoint is self-contradictory, and the fail-closed answer
+    // is to refuse it rather than to believe half of it.
+    return !status.bng_height && !status.bng_block_hash;
+}
 
 void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target, CtamRestClient& client)
 {
@@ -91,7 +114,10 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
     }
 
     const auto matches_target = [&](const CtamRestClient::StatusResult& status) {
-        if (target->nHeight == 0 && IsCtamZeroBlockState(status)) {
+        // The `nHeight == 0` half is the genesis-is-uncommitted convention,
+        // not the identity check, and it is spec/08-genesis-and-height-zero.md
+        // §7's to remove -- not this change's.
+        if (target->nHeight == 0 && IsCtamInitialState(status, chainman.GetConsensus())) {
             return true;
         }
         return status.bng_height && *status.bng_height == static_cast<uint64_t>(target->nHeight) &&
@@ -220,8 +246,11 @@ CtamChainRebuildSession::CtamChainRebuildSession(ChainstateManager& chainman)
         std::string base_hash{genesis_hash.ToString()};
         bool trunk_is_usable{false};
         if (!status.bng_height && !status.bng_block_hash) {
-            // Already the zero state: BNG height 0's canonical trunk.
-            trunk_is_usable = status.trunk_key == 0;
+            // Already at S0, which is BNG height 0's trunk state for as long as
+            // genesis stays uncommitted. This previously read `trunk_key == 0`
+            // inside a branch already guarded by absent height/hash, i.e. it
+            // checked nothing; the S0 comparison is a real check.
+            trunk_is_usable = IsCtamInitialState(status, chainman.GetConsensus());
         } else if (status.bng_height && status.bng_block_hash) {
             const auto trunk_hash{uint256::FromHex(*status.bng_block_hash)};
             const CBlockIndex* trunk_index{
@@ -323,7 +352,7 @@ void CtamNodeSync::CommitConnectedBlock(const CBlockIndex* pindex) noexcept
     if (pindex == nullptr) return;
     if (pindex->nHeight == 0) {
         // Genesis has no commit: the zero state *is* BNG height 0's trunk
-        // state, and it carries no BNG metadata (IsCtamZeroBlockState). This
+        // state, and it carries no BNG metadata (IsCtamInitialState). This
         // callback never fired before the import became a coordinated CTAM
         // operation, because genesis activates inside LoadExternalBlockFile.
         // Committing here would label the zero state as a real height-0

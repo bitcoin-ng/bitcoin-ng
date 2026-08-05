@@ -597,7 +597,7 @@ Analysis: [presync.md](analysis/presync.md),
 `viz.py` and three notebooks), and where the "a `+2` step costs ~5.6×, not 4×" figure comes from.
 
 Tests: [tests/](tests/README.md), including
-[header-change-playbook.md](tests/header-change-playbook.md) — read that before the next header or
+[header-change-playbook-aka-broken-tests.md](tests/header-change-playbook-aka-broken-tests.md) — read that before the next header or
 digest change; it is the same five failure groups every time.
 
 Also added in this window: `doc/ctam/` orchestration use cases OUC-001…OUC-005, the state algebra,
