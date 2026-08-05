@@ -37,29 +37,47 @@ class GetblockstatsTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
+        # Only the --gen-test-data path needs a wallet: it builds the chain by
+        # sending real transactions. Replaying the dumped chain does not, and
+        # requiring one there would make this a wallet test for no reason.
+        # parse_args() runs before set_test_params(), so self.options is set.
+        self.uses_wallet = self.options.gen_test_data
+        if self.options.gen_test_data:
+            # generate_test_data() uses settxfee to pin one transaction's fee,
+            # and that RPC is deprecated as of v30.
+            self.extra_args = [["-deprecatedrpc=settxfee"]]
 
     def get_stats(self):
         return [self.nodes[0].getblockstats(hash_or_height=self.start_height + i) for i in range(self.max_stat_pos+1)]
 
     def generate_test_data(self, filename):
-        mocktime = 1525107225
+        # Upstream pinned 2018-04-30 here. BNG's regtest genesis is 2020-08-31
+        # (`src/kernel/chainparams.cpp`), so that mocktime sits two years *before*
+        # the chain starts: every block's time is forced up to its parent's
+        # median-time-past and immediately reads as `time-too-new` against the
+        # mocked clock. Derive it from genesis so it cannot drift out of range
+        # again if the genesis timestamp is ever changed.
+        mocktime = self.nodes[0].getblock(self.nodes[0].getblockhash(0))['time'] + 600
         self.nodes[0].setmocktime(mocktime)
         self.nodes[0].createwallet(wallet_name='test')
+        # uses_wallet also gives the node a default wallet, so wallet RPCs have
+        # to name which one they mean or the node answers -19.
+        wallet = self.nodes[0].get_wallet_rpc('test')
         privkey = self.nodes[0].get_deterministic_priv_key().key
-        wallet_importprivkey(self.nodes[0], privkey, 0)
+        wallet_importprivkey(wallet, privkey, 0)
 
         self.generate(self.nodes[0], COINBASE_MATURITY + 1)
 
         address = self.nodes[0].get_deterministic_priv_key().address
-        self.nodes[0].sendtoaddress(address=address, amount=10, subtractfeefromamount=True)
+        wallet.sendtoaddress(address=address, amount=10, subtractfeefromamount=True)
         self.generate(self.nodes[0], 1)
 
-        self.nodes[0].sendtoaddress(address=address, amount=10, subtractfeefromamount=True)
-        self.nodes[0].sendtoaddress(address=address, amount=10, subtractfeefromamount=False)
-        self.nodes[0].settxfee(amount=0.003)
-        self.nodes[0].sendtoaddress(address=address, amount=1, subtractfeefromamount=True)
+        wallet.sendtoaddress(address=address, amount=10, subtractfeefromamount=True)
+        wallet.sendtoaddress(address=address, amount=10, subtractfeefromamount=False)
+        wallet.settxfee(amount=0.003)
+        wallet.sendtoaddress(address=address, amount=1, subtractfeefromamount=True)
         # Send to OP_RETURN output to test its exclusion from statistics
-        self.nodes[0].send(outputs={"data": "21"})
+        wallet.send(outputs={"data": "21"})
         self.sync_all()
         self.generate(self.nodes[0], 1)
 
@@ -170,7 +188,7 @@ class GetblockstatsTest(BitcoinTestFramework):
 
         self.log.info('Test block height 0')
         genesis_stats = self.nodes[0].getblockstats(0)
-        assert_equal(genesis_stats["blockhash"], "d5d89b21bc06eb72b7cfdd0ec37eb74e87dc064e5f4c4dcc6eef3effacf3e7d4")
+        assert_equal(genesis_stats["blockhash"], self.nodes[0].getblockhash(0))
         assert_equal(genesis_stats["utxo_increase"], 1)
         assert_equal(genesis_stats["utxo_size_inc"], 117)
         assert_equal(genesis_stats["utxo_increase_actual"], 0)
@@ -179,9 +197,13 @@ class GetblockstatsTest(BitcoinTestFramework):
         self.log.info('Test tip including OP_RETURN')
         tip_stats = self.nodes[0].getblockstats(tip)
         assert_equal(tip_stats["utxo_increase"], 6)
-        assert_equal(tip_stats["utxo_size_inc"], 435)
+        # Byte totals, unlike the counts above, depend on the exact amounts in
+        # the fixture chain: the UTXO set compresses values, so change outputs
+        # worth slightly different sums serialize to different lengths. These
+        # were regenerated with data/rpc_getblockstats.json.
+        assert_equal(tip_stats["utxo_size_inc"], 450)
         assert_equal(tip_stats["utxo_increase_actual"], 4)
-        assert_equal(tip_stats["utxo_size_inc_actual"], 294)
+        assert_equal(tip_stats["utxo_size_inc_actual"], 309)
 
         self.log.info("Test when only header is known")
         block = self.generateblock(self.nodes[0], output="raw(55)", transactions=[], submit=False)

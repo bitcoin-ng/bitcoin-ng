@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2016-2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test compact blocks (BIP 152)."""
@@ -695,6 +696,12 @@ class CompactBlocksTest(BitcoinTestFramework):
         hashPrevBlock = int(node.getblockhash(cur_height - 5), 16)
         block = self.build_block_on_tip(node)
         block.hashPrevBlock = hashPrevBlock
+        # The template built this header for the tip, so repointing its parent
+        # five blocks back leaves nHeight five too high. A BNG header states its
+        # own height and consensus requires it to be the parent's plus one, so
+        # the node would reject this as a bad header and never record the
+        # headers-only tip the test is here to look for.
+        block.nHeight = cur_height - 4
         block.solve()
 
         comp_block = HeaderAndShortIDs()

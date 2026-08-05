@@ -63,6 +63,54 @@ toward sequential. Safe, probably over-conservative. Re-derive from a clean sequ
 
 ---
 
+## Loop protocol
+
+The remaining failures are being worked through in a self-paced loop. One iteration is one
+cause, not one test, and it ends with this file updated — a run whose findings are not written
+down here costs the next iteration the same hour.
+
+Each iteration:
+
+1. **Pick the next item** from the priority order below. Skip anything whose blocker is a
+   decision rather than a fix.
+2. **Reproduce narrowly**: `./run-all-tests.sh functional-python-tests <test>`, one test or one
+   small batch, sequential, in the background. Never the full suite — that is a 2h answer to a
+   5-minute question.
+3. **Diagnose to a cause**, in the categories' sense: the thing that actually blocks the test,
+   not the assertion that happened to fire first.
+4. **Fix, or file.** Mechanical fixture regeneration and framework bugs get fixed. Anything that
+   changes what the node accepts, what it reports, or when it says *cannot tell* gets written up
+   and left failing.
+5. **Re-run the fixed test**, plus any test the fix could plausibly reach.
+6. **Update this file**: move the entry to its real category, log the fix in "Fixes landed",
+   correct the counts.
+
+Priority order, cheapest-first among things that are actually fixable:
+
+| | Item | Why here |
+|---|---|---|
+| 1 | the 14 untriaged | Unknown causes are the only thing that can still change the plan. Several are probably already fixed by G. |
+| 2 | **O** + **H** — fixtures | Mechanical. Regenerate from a CTAM-mined regtest chain. H needs a snapshot dumped, so it is the longer of the two. |
+| 3 | the 3 time-boxed | Cause unread. `feature_loadblock` is already known (a SHA256d block id in `contrib/linearize`); the other two are unread. |
+| 4 | **I** — fork at genesis | Fixable, but the fix is consensus-adjacent (see below). Needs a decision first. |
+| 5 | **N** — reject reason/stage | Five separate judgement calls, one per test. Needs decisions. |
+
+**Off-limits to the loop.** These are not fixed without the decision being taken explicitly and
+recorded in STATUS.md, because each one silently settles a consensus or policy question by
+whichever way the test is edited:
+
+- **I** — labelling CTAM's zero state, or falling back to reset-and-replay at height 0. Changes
+  when verification says *cannot tell* versus derives a digest.
+- **N/`p2p_mutated_blocks`** — whether an unsolicited block naming an unknown parent should get
+  its sender disconnected. Inverting the assertion decides it.
+- **N/`mining_mainnet`, `mining_basic`, `feature_cltv`, `feature_dersig`** — whether the header
+  pass reporting first lost a check the test existed to protect.
+
+Editing a test to expect what the node currently does is a fix only when the node is right.
+When that is the open question, the failing test is the record of it and is left failing.
+
+---
+
 ## Runs
 
 | # | Date | Scope | Jobs | Result |
@@ -72,6 +120,12 @@ toward sequential. Safe, probably over-conservative. Re-derive from a clean sequ
 | 3 | 2026-08-04 | full suite, post-fix | 6 | reached 263/280 in ~21 min, then the machine ran out of memory and the run was killed. **207 results banked: 189 passed, 18 skipped.** Cause of death: `--jobs 6` (see Scheduling). |
 | 4 | 2026-08-04 | the 68 tests run 3 never reported | 1 | abandoned at 14/73 — no per-test timeout yet, and `feature_block` was next in the queue |
 | 5 | 2026-08-04 | same 68, sequential + time-boxed | 1 | **16 passed, 1 skipped, 56 failed** in 4692s (78 min) |
+| 6 | 2026-08-04 | the 14 untriaged, for triage | 1 | **2 passed, 12 failed** in 942s. Causes read; see "The 14 untriaged, triaged" below |
+| 7 | 2026-08-04 | fixes 15–16 | 1 | `interface_rpc` 3s, `rpc_createmultisig` 46s — **both pass** |
+| 8 | 2026-08-04 | category P, fix 12 | 1 | all 3 past the threading bug; 2 onto category D, `p2p_sendheaders` onto category B |
+| 9 | 2026-08-04 | fixes 13–14 | 1 | `p2p_compactblocks` 16s, `p2p_invalid_messages` 9s — **both pass** |
+| 10 | 2026-08-04 | does fix 12 reach the sync-timeout cluster? | 1 | **No.** All 7 still fail. Hypothesis refuted; see category I |
+| 11–12 | 2026-08-04 | `tool_utils` fixture regeneration | 1 | 17 fixtures regenerated; down to one case, `txcreatesignv1` |
 
 **Suite total after runs 3+5: 205 passed, 19 skipped, 56 failed, of 280.**
 
@@ -101,6 +155,20 @@ full suite, most of it CTAM in a debug build (category C).
 | 9 | `--jobs` defaults to 1; `PARALLEL_SAFE_SCRIPTS` opt-in list | `test/functional/test_runner.py` | M |
 | 10 | `--test-timeout` (600s), killing the test and reaping its leftover processes | `test/functional/test_runner.py` | M |
 | 11 | `preimage_id_hex`/`preimage_id_int`, and two tests that chain or solve unanchored headers | `messages.py`, `p2p_header_height_claims.py`, `p2p_mutated_blocks.py` | L |
+| 12 | Per-thread RPC connections for the solver, so an id derived from a p2p callback does not kill the p2p connection | `ctam_block_solver.py` (`_rpc`) | P |
+| 13 | `test_compactblocks_not_at_tip` sets `nHeight` after repointing `hashPrevBlock` | `p2p_compactblocks.py` | D |
+| 14 | `test_invalid_pow_headers_msg`'s hand-built `CBlockHeader()` sets `nHeight` | `p2p_invalid_messages.py` | D |
+| 15 | Genesis id read from the node instead of a baked-in constant | `interface_rpc.py` | O |
+| 16 | Regtest bech32 HRP is `bngr`, via `REGTEST_BECH32_HRP` | `rpc_createmultisig.py` | O |
+| 17 | Versionbits warning period/threshold are 4/3 on BNG regtest, not Core's 144/108 | `feature_versionbits_warning.py` | Q |
+| 18 | `solve()` retries a stale-snapshot 409 on the mining job instead of raising | `ctam_block_solver.py` | T |
+| 19 | 17 `bitcoin-tx` fixtures, plus the addresses and WIF keys in the test arguments, re-encoded for BNG's chainparams | `test/functional/data/util/*` | R |
+| 20 | `_materialize_parent()` skips the rewind when the fork point already *is* the trunk tip | `ctam_block_solver.py` | T |
+| 21 | `base_hash` and snapshot sha256 regenerated (verified reproducible first) | `rpc_dumptxoutset.py` | O |
+| 22 | Genesis id in the expected rescan log line read from the node | `wallet_importdescriptors.py` | O |
+| 23 | `assert_hexblock_hashes` compares the served 119-byte header instead of SHA256d of 80 bytes | `rpc_blockchain.py` | O |
+| 24 | Fast-forward chain dump regenerated (115-byte headers → 119); the test re-dumps it whenever the file is absent | `data/fastforward_blockchain/blocks.json` | O |
+| 25 | `rpc_getblockstats` fixture chain rebuilt: wallet enabled only for `--gen-test-data`, mocktime derived from genesis instead of a 2018 constant, `settxfee` deprecation opt-in, genesis id read from the node, two UTXO byte totals refreshed | `rpc_getblockstats.py`, `data/rpc_getblockstats.json` | O |
 
 ---
 
@@ -231,15 +299,251 @@ variants of one script count separately because that is how the runner reports t
 | Cause | n | Tests |
 |---|---|---|
 | **G** — `-reindex` did not rebuild the chain — **fixed** | was 14, was really 4 | Fixed: `feature_reindex_init`, `feature_reindex_readonly`, `wallet_reindex`, `feature_presegwit_node_upgrade`. The other 10 were mis-attributed to this cause; see the section below for what each actually fails on. |
-| **I** — competing chains / a fork CTAM cannot rewind to | 13 | `feature_abortnode`, `rpc_preciousblock`, `p2p_unrequested_blocks`, `rpc_getchaintips`, `rpc_generate`, `rpc_txoutproof`, `p2p_ibd_stalling` ×2, `p2p_invalid_block` ×2, `p2p_v2_transport`, `rpc_getblockfilter`, `rpc_invalidateblock`, `wallet_orphanedreward` |
+| **I** — competing chains / a fork CTAM cannot rewind to (4 of these re-tested in run 10 and still fail: not the fix-12 threading bug) | 13 | `feature_abortnode`, `rpc_preciousblock`, `p2p_unrequested_blocks`, `rpc_getchaintips`, `rpc_generate`, `rpc_txoutproof`, `p2p_ibd_stalling` ×2, `p2p_invalid_block` ×2, `p2p_v2_transport`, `rpc_getblockfilter`, `rpc_invalidateblock`, `wallet_orphanedreward` |
 | **N** — reject reason or reject *stage* changed | 5 | `feature_cltv`, `feature_dersig`, `mining_basic`, `mining_mainnet`, `p2p_mutated_blocks` |
 | **O** — hard-coded hash or size fixtures | 5 | `rpc_blockchain` ×2, `rpc_dumptxoutset`, `rpc_getblockfrompeer`, `ctam_mining_flows` |
 | **H** — assumeutxo fixtures | 2 | `feature_assumeutxo`, `wallet_assumeutxo` |
 | time-boxed at 600s, cause not yet read | 3 | `feature_block`, `feature_loadblock`, `tool_signet_miner` |
-| not yet triaged | 14 | `feature_assumevalid`, `p2p_blockfilters`, `feature_signet`, `feature_versionbits_warning`, `p2p_compactblocks`, `p2p_sendheaders`, `p2p_invalid_messages`, `p2p_headers_sync_with_minchainwork`, `rpc_createmultisig`, `tool_utils`, `interface_rpc`, `feature_framework_startup_failures`, `wallet_basic`, `feature_csv_activation` |
+| ~~not yet triaged~~ — **triaged in run 6** | was 14 | 2 now pass; the other 12 are redistributed below |
+
+Run 6 emptied the untriaged bucket. Its 14 became: 2 passing, 2 fixed under **O**, 3 under new
+category **P**, 2 under new category **Q**, 2 cost failures (**C′**), 1 joining the
+no-CTAM-server startup cluster, and 2 that need one more level of digging (`wallet_basic`,
+`tool_utils`). See "The 14 untriaged, triaged" below.
 
 Two clusters account for **27 of 56**, and both are node behaviour rather than test fallout: G
 below, and I below. Nothing further in this suite is worth chasing until those two are decided.
+
+### The 14 untriaged, triaged (run 6)
+
+Run 5 predated the category-G chain-rebuild fix, so the batch was re-run before being read.
+**Two now pass unaided**: `p2p_blockfilters` (406s) and `feature_csv_activation` (91s). The other
+twelve, by cause:
+
+| Test | Cause | Category |
+|---|---|---|
+| `interface_rpc` | batch-request fixture baked in the old genesis id (`d5d89b21…`; node says `a319cd55…`) | **O** — fixed |
+| `rpc_createmultisig` | `assert madd[0:4] == "bcrt"` — regtest's HRP is `bngr` | **O** — fixed |
+| `p2p_compactblocks` | `on_cmpctblock` reads `header.hash_int` off an announced compact-block header | **P** (new) |
+| `p2p_sendheaders` | `on_headers` reads `x.hash_int` off each announced header | **P** (new) |
+| `p2p_invalid_messages` | mines a header with `solve_ctam_block()`, node does not take it as a headers-only tip | **P** (new) |
+| `p2p_headers_sync_with_minchainwork` | expects `Ignoring low-work chain (height=14)`; never logged | **Q** (new) |
+| `feature_versionbits_warning` | a versionbits warning fires when the test asserts there is none | **Q** (new) |
+| `feature_signet` | `generatetoaddress` overruns the 30s RPC timeout on signet | **C′** — cost |
+| `feature_assumevalid` | mines a 2100-block fixture through CTAM; 316s and still going | **C′** — cost |
+| `feature_framework_startup_failures` | asserts on a specific bitcoind startup error, gets the CTAM trunk-alignment one | joins the `feature_blocksdir`/`config_args`/`init` cluster |
+| `wallet_basic` | `restart_node(0, ["-spendzeroconfchange=1"])` fails | untriaged, one level deeper |
+| `tool_utils` | `bitcoin-util` output mismatch (`data_mismatch`/`formatting_mismatch`) | untriaged, one level deeper |
+
+Two new causes fall out of this, and both are worth their own section because they are node- or
+framework-level rather than per-test:
+
+### P — deriving a block id from a p2p callback broke the p2p connection — **fixed**
+
+`p2p_compactblocks` and `p2p_sendheaders` both book announced headers into a set keyed by
+`hash_int`, inside the `on_cmpctblock`/`on_headers` callback — the standard upstream shape. Under
+fix 1 that id costs RPCs, and those callbacks run on the **network thread**. `TestNode` holds
+exactly one `http.client.HTTPConnection` and that class is not thread-safe, so the lookup reused
+the connection the main thread was mid-request on:
+
+```
+http.client.CannotSendRequest: Request-sent
+→ Connection lost to 127.0.0.1:11108
+→ assert self.is_connected
+```
+
+The visible failure was therefore the *p2p connection dying*, not an id lookup failing, and the
+test then fell over somewhere unrelated. Both died in 3–7 seconds, at the first announcement.
+
+**Fix (12).** `CtamBlockSolver._rpc(node)` returns the node's own handle on the main thread and a
+per-thread connection everywhere else, made once and kept for the thread's life. Applied to every
+RPC the solver makes — `_id_from_node_index`, `_drain_tip_commits`, `_select_base_once` — and the
+thread-local is dropped on `configure()`, since a restarted node listens on the same URL behind a
+new process. `use_cli` nodes shell out per call and are passed through unchanged.
+
+This bug was latent in any test that reads `.hash_hex`/`.hash_int` from a p2p callback, so it is
+worth suspecting anywhere else in this suite that a p2p test fails at its first announcement.
+
+With it fixed, all three moved past it and onto real causes:
+
+- **`p2p_compactblocks`** — category D. `test_compactblocks_not_at_tip` builds a block from the
+  tip's `getblocktemplate`, then repoints `hashPrevBlock` five blocks back without touching
+  `nHeight`, so the header claims a height five too high and is rejected before it can be recorded
+  as the headers-only tip the test looks for. **Fix (13)**: set `nHeight = cur_height - 4`.
+- **`p2p_invalid_messages`** — category D as well, and the reason is worth stating plainly: a bare
+  `CBlockHeader()` leaves `nHeight` at 0 while its parent is genesis, so the node rejected the
+  *valid* header the test sends first and disconnected the peer for it — many asserts before the
+  invalid-PoW case the test is named for. **Fix (14)**: `nHeight = blockheader_tip.nHeight + 1`.
+  This is the pattern-3 list in category D growing a `CBlockHeader()` entry alongside its
+  `CBlock()` ones.
+- **`p2p_sendheaders`** — now runs 55s instead of 7s and fails deeper, in `test_nonnull_locators`,
+  on the solver rather than on threading: `no node with a CTAM backend knows parent 7ddf68e0…`,
+  the daemon answering 422 to a `branches/5/rewind`. That is category B's shape, not P's, and it
+  is the one of the three still open.
+
+### U — the three time-boxed tests, read
+
+Run 16 gave both unread ones a full 600s each. Neither is a timeout in the ordinary sense.
+
+**`feature_block` — a node bug, STATUS C-04.** It gets a long way in (every "Reject a block with…"
+case passes) and stalls at *"Accept a previously rejected future block at a later time"*. The node
+answers `invalid header received (duplicate-invalid)`, so the test waits for a tip that can never
+arrive until the time-box kills it.
+
+Cause: `ProcessBlockHeader()` caches the preimage id of every header `ContextualCheckBlockHeader()`
+rejects, and `time-too-new` is among them — the one rejection reason the passage of time cures. The
+test advances mocktime two hours precisely to prove the block becomes acceptable; the node has
+blacklisted the bytes. Filed as **C-04**; a liveness hazard beyond this test, since ordinary clock
+skew makes a peer's slightly-early block permanently unacceptable.
+
+Note this also means the earlier "cause not yet read" was hiding a node bug behind a duration.
+
+**`tool_signet_miner` — cost, like `feature_signet`.** Stalls immediately after *"Signet node with
+single signature challenge"*, i.e. in signet mining itself. Same family as the two **C′** entries;
+no evidence of a correctness problem, and it wants the mining cost addressed rather than a fix.
+
+**`feature_loadblock`** is unchanged and still the known `contrib/linearize` SHA256d block id.
+
+### S — a reindexed node can refuse to restart on its own chain — **open, node bug, STATUS O-09**
+
+**Blocks `wallet_basic.py`.** This is the one finding in this run that is not test fallout.
+
+`wallet_basic` reindexes node0 at line 470, the rebuild succeeds (218 ids, 55 commits, trunk at
+218), and the restart at line 656 aborts:
+
+```
+Error: Block index corruption: block 0813a649…dcfc at height 217:
+CTA-SHA256 digest does not meet the expected work requirement. Restart with -reindex to recover.
+```
+
+No `-reindex` on the failing start; the chain is the node's own. The two restarts in between both
+logged `RecheckRecentBlockProofs()` cannot-tells — `409 rewind-history-mismatch` at heights 214 and
+216 — so the trunk's retained history stopped matching the rewinds the startup recheck asks for as
+soon as the rebuild ran. On the third restart the rewind returned a *confident wrong answer*
+instead: a digest that misses the target, reported as corruption.
+
+Because the pure header check runs first and passed, `header.nBits == expected.nBits` — so it is
+the digest that is wrong, i.e. the replay ran against the wrong parent state. Filed as **O-09**;
+the fix is consensus-adjacent (it changes when verification says cannot-tell versus derives a
+digest), so it is not being made from the test side.
+
+Worth re-reading the category I entries against this: several of them restart nodes.
+
+### R — `tool_utils`: address-encoding fixtures, and one signature — **17 fixed, 1 open**
+
+Nothing here is about block ids. `test/functional/data/util` carries Core's mainnet address
+encodings, and BNG's chainparams give mainnet different ones — base58 `PUBKEY_ADDRESS` 38 (`G…`)
+against Core's 0 (`1…`), `SCRIPT_ADDRESS` 23, `SECRET_KEY` 166 against 128, and `bech32_hrp`
+`bng` against `bc`. So `bitcoin-tx -json` prints `GWxMgo…` where the fixture says `1E7SGg…`.
+
+Three layers, all mechanical:
+
+1. **Expected outputs** — 17 `*-out.json`/`*.json` fixtures regenerated. Not wholesale: each
+   candidate was diffed field-by-field against the tool's output first and rewritten **only** when
+   the sole differing keys were `address` and `desc` inside a `scriptPubKey`. A wholesale
+   regeneration would have absorbed any other drift silently, which is how a fixture refresh turns
+   into a hidden behaviour change.
+2. **Test arguments** — `bitcoin-util-test.json` passed Core mainnet addresses *into* the tool
+   (`outaddr=0.18:13tuJJ…`), which BNG rejects with `invalid TX output address`, so five cases
+   could not run at all. Re-encoded the same hash160 under BNG's prefixes (21 occurrences, 3
+   distinct addresses), which leaves every resulting scriptPubKey byte-identical.
+3. **WIF private keys** — same problem, `privatekey not valid`. Two distinct keys, 9 occurrences,
+   re-encoded from version 128 to 166. The payload is untouched, so the keys are the same keys.
+
+**Still open: `txcreatesignv1`.** With the WIF fixed the case runs, and the signature it produces
+differs from the fixture's:
+
+```
+old (Core fixture): 30440220131432090a6af42da3e8335ff110831b41a44f4e9d18d88f5d5027838…
+new (BNG tool)    : 304402203c1e996a34b06abc716f7a4d47d9ba1f8f5ea70e59bc9933b0fb00d73…
+```
+
+Same key (WIF for privkey 1), same pubkey, same DER length, both low-R, and the tool is
+deterministic across runs — so this is not flakiness. The guard refused to regenerate it and that
+refusal stands: **a changed signature is not an address-encoding difference**, and absorbing it
+into the fixture would record whatever the signing path now does without anyone having decided it
+should do that.
+
+What is *not* yet established: whether the two sign the same message. Reconstructing the legacy
+sighash in Python (`LegacySignatureHash` + `ECPubKey.verify_ecdsa`) verifies a locally generated
+signature but verifies **neither** the old nor the new one, so the Python reconstruction disagrees
+with the C++ signing path and cannot arbitrate between them. That disagreement is itself worth
+knowing about. Resolving this means reading the C++ signing path, and it is a *transaction* sighash
+question, orthogonal to GIP-0003 — so it is filed here rather than guessed at.
+
+### Q — 1 of 2 read: a test covering a deliberately deleted feature
+
+**`p2p_headers_sync_with_minchainwork` — not a bug, a coverage gap.** The test expects node2 to
+log `Ignoring low-work chain (height=14)`. It never does, because **the node cannot**:
+`src/headerssync.*` no longer exists and the string appears nowhere in `src/`. Headers presync was
+deleted with the block-id change (`spec/03-block-identity.md`), and low-work chain rejection went
+with it.
+
+The node's own logs make it unambiguous — node2 accepted all fourteen headers, one per message,
+`Synchronizing blockheaders, height: 1` through `height: 14`, and rejected nothing. Upstream this
+is the anti-DoS path that refuses to store a low-work chain at all.
+
+So this test now covers a feature the tree does not have. It fails honestly and should keep
+failing: editing it to expect acceptance would delete the record that minchainwork enforcement is
+missing. It belongs with the presync items in STATUS — **P-02**, **P-03**, **P-04** — and should
+be retired or reinstated with them, not fixed here.
+
+**`feature_versionbits_warning` — fixed.** The test hard-codes Core's regtest versionbits numbers,
+`VB_PERIOD = 144` and `VB_THRESHOLD = 108`. They do not describe this chain. The unknown-bit
+warning does not use a deployment's period: on a test chain `WarningBitsConditionChecker`
+(`src/versionbits.cpp`) takes `DifficultyAdjustmentInterval()` and three quarters of it. BNG's
+regtest retargets every **four** blocks — `nPowTargetTimespan = 4 * 10 * 60` over a 600s spacing —
+so the window is 4 and the threshold 3.
+
+With Core's numbers the "below threshold" phase sends 107 consecutive signalling blocks, which
+fills whole 4-block windows at 100% and raises exactly the warning the test then asserts cannot be
+there yet. The node was right and the test was measuring the wrong chain. **Fix (17)**: the two
+constants, with the derivation written down so they cannot quietly go stale again.
+
+That exposed a second, unrelated fault underneath — see fix 18.
+
+### T — the solver did not retry a stale-snapshot 409 on the mining job — **fixed**
+
+With fix 17 in place `feature_versionbits_warning` failed one line earlier, at the first
+`block.solve()`, on a bare `HTTPError: HTTP Error 409: Conflict`.
+
+The module's own header already names this case: a 409 means "the trunk moved between the
+`GET /status` snapshot a branch was built from and the request that used it… ordinary
+concurrency". `_select_base()` retries it `BASE_ATTEMPTS` times. But `solve()` then posts the
+mining job carrying `expect_height`/`expect_block_hash` **from that same snapshot**, and a 409
+there was not retried — it propagated out of the framework as a raw urllib error.
+
+It surfaced now only because the test got shorter: with `VB_PERIOD = 144` the node mined 144 blocks
+before Python solved anything and the trunk had long settled; at 4 blocks the node is still
+committing when the solver posts.
+
+**Fix (18).** `solve()` re-reads the status and re-selects the base on a 409, bounded by the same
+`BASE_ATTEMPTS`, forgetting that URL's branches between attempts. A 409 that survives every attempt
+now raises with the daemon's own error body instead of a bare stack trace. Non-409 statuses still
+propagate untouched.
+
+This is a framework fix, so it is worth suspecting anywhere a test solves shortly after the node
+mines.
+
+**A second one, same family — `p2p_sendheaders` (fix 20).** It failed with
+
+```
+no node with a CTAM backend knows parent 6f472921…
+  (node0: 422 for /branches/5/rewind: "back_to_height must be less than tip_height")
+```
+
+The message was not merely wrong, it was backwards: every node knew that parent. What the solver
+had actually done was ask for a **zero-step rewind**. `_materialize_parent()` creates a fresh
+branch — which already sits at the trunk tip — and then rewinds it to the fork point. When the fork
+point *is* the tip there is nothing to undo, and CTAM rejects a zero-step rewind outright. The 422
+landed in `UNAVAILABLE_PARENT_STATUSES`, so it was reported as an unknown parent.
+
+Now the rewind is issued only when the common ancestor is strictly below the trunk tip; otherwise
+the replay simply extends the branch. `p2p_sendheaders` passes in 82s.
+
+Both of these were the shared solver, not the tests that surfaced them — as were fixes 12 and 18.
+Four of the six tests fixed in this session were held up by framework faults, each wearing the
+costume of an unrelated per-test failure.
 
 ### L — an unanchored header has no block id — **fixed (regression from fix 1)**
 
@@ -330,32 +634,71 @@ because it never accepts node1's headers in the first place:
 The two chains diverge at genesis, so the common ancestor is height 0 and every one of node1's
 headers is a cannot-tell.
 
-**The guard is right, as written.** CTAM's rewind runway walks `committed_branch_stack` backwards
-through each entry's `prev_height`/`prev_block_hash` (`ctam/src/state/machine.rs:1244`), and the
-*first* commit records `prev_height: parent_metadata.map(…)` where `parent_metadata` is the trunk
-state before that commit — `None`, because CTAM's pre-genesis state is unlabelled. The loop breaks
-there. The runway genuinely cannot reach height 0; the guard is not being over-cautious.
+**What is actually missing is a name, not a state.** An earlier version of this section said CTAM's
+"pre-genesis state is unlabelled" and that "the runway genuinely cannot reach height 0". Both are
+wrong, and the wording sent at least one later reader down the wrong path. Corrected against the
+code:
 
-The Python solver hit the same wall independently and gave up in the same place:
-`_materialize_parent()` raises "its fork from CTAM trunk predates the first checkpointed block"
-when `common["height"] == 0`.
+*The zero state is not pre-genesis — it **is** genesis.* Genesis is never committed; its digest is
+derived from the zero state (`src/init.cpp`, "Block identity starts at the zero-state CTA-SHA256 of
+genesis"). So CTAM with zero commits ≡ the BNG chain at height 0, and the first commit is height 1
+whose true `prev_height` is 0.
 
-**This is not "CTAM cannot rebuild that state"** — reset-and-replay from genesis reaches it, which
-is what `-ctamverifychain` already does. It is that the *cheap* path cannot express it, and
-verification fails closed rather than reaching for the expensive one. Two candidate fixes, both
-above a test-level change:
+*The undo record already retains everything needed to restore that state.* In
+`ctam/src/state/store.rs` `CommittedBranchState`, `prev_context_size`, `prev_ctx_seed`,
+`prev_trunk_key` and `branch` are all plain values. Only `prev_height`/`prev_block_hash` are
+`Option`, and they are `None` on the first commit because `machine.rs` derives them from
+`parent_metadata` — the *previous commit's* metadata — and there is no previous commit:
 
-1. label CTAM's zero state so the first commit records a real `prev_height: 0`, which makes the
-   runway reach genesis and needs nothing else;
-2. fall back to reset-and-replay when the rewind target is height 0.
+```rust
+prev_height: parent_metadata.as_ref().map(|metadata| metadata.height),
+```
 
-(1) is the smaller change and the one that fixes both sides at once. Either changes when
-verification says *cannot tell* versus derives a digest, so it is consensus-adjacent and wants
-deciding on its own merits. Worth a STATUS.md item.
+So the physical state is there; what is absent is the BNG identity of the state the undo lands on.
+That identity is a constant, `(0, genesis id)`.
+
+*Three sites then give up on the missing pair* — the runway walk breaks (`machine.rs:1278`) and two
+validators error with "retained branch history has no parent checkpoint to rewind to"
+(`machine.rs:1426`, `:1717`). BNG refuses even earlier, at the `rewind_height <= 0` guard.
+
+The Python solver hit the same wall independently: `_materialize_parent()` raises when
+`common["height"] == 0`.
+
+**So the fix is plumbing, not a decision about labels.** The first commit should record
+`prev_height: Some(0)` and `prev_block_hash: Some(<genesis id>)`. CTAM must not hardcode that —
+genesis differs per network — so bitcoind, the only component that knows it, supplies it as the
+parent metadata for the first commit. The three `else`/`_ =>` arms then stop firing and the guards
+relax from `<= 0` to `< 0`.
+
+Reset-and-replay at height 0 remains a fallback option, but it is the expensive path and a trunk
+reset destroys every other branch, so it is the worse of the two.
+
+**What still wants deciding, and it is narrow.** Making height-0 rewinds work changes *cannot tell*
+into a real verdict for headers that fork at genesis. That is strictly more verification, never
+less — it can only turn a non-answer into valid or invalid. Worth an explicit yes, not a redesign.
 
 **Why it matters beyond this test.** Regtest chains start at genesis and `setup_clean_chain = True`
 is common, so "two nodes mine competing chains from genesis" is a routine functional-test shape,
 not an exotic one. On a real network a fork at genesis is absurd; on regtest it is Tuesday.
+
+**The blast radius is wider than competing chains — measured, run 23.** `ctam_mining_flows`'s
+fast-forward scenario has no fork in it at all. It replays each dumped block onto a CTAM branch,
+commits the trunk to that block, then submits the block to a second node. The very first
+`submitblock` fails:
+
+```
+ctam-state-mismatch: CTAM has no retained verification lineage
+                     for the requested header parent (-25)
+```
+
+node2's log shows exactly one `submitblock` for the whole run, so this is block **height 1** —
+whose parent is genesis at height 0. Nothing exotic is happening; the node simply cannot name the
+zero state as a parent state, which is this category's condition stated without a fork.
+
+`rpc_blockchain`'s `_test_verificationprogress` fails on the same string from `submitheader`. So
+category I is not "13 competing-chain tests"; it is *any path that needs genesis as a parent
+state*, and the plumbing fix above would take those with it. That materially raises what the fix
+buys.
 
 ### J — `p2p_node_network_limited.py` block sync times out — **fixed**
 
@@ -396,12 +739,46 @@ for *headers*. Whether it should also cover an unsolicited *block* — where Cor
 anti-DoS measure rather than a validity judgement — is a policy question, and inverting the
 assertion would decide it silently. Left failing on purpose.
 
-### O — hard-coded hash and size fixtures — **open, 5 tests**
+### O — hard-coded hash and size fixtures — **2 fixed, 1 partial, 4 open**
 
-`rpc_blockchain` (both variants), `rpc_dumptxoutset`, `rpc_getblockfrompeer` and
-`ctam_mining_flows` compare against constants baked in before ids became digests — block hashes,
-a UTXO-set hash, serialized sizes (`not(216 == 248)`, `not(230 == 238)`). Mechanical: regenerate
-from a CTAM-mined regtest chain. Grouped with H, which is the same problem in `chainparams.cpp`.
+Run 18 gave all eight a fresh run and they turn out not to be one category at all. Only two were
+the simple "regenerate a constant" job the heading promised.
+
+**Fixed.**
+
+- **`rpc_dumptxoutset`** (fix 21) — two constants moved, `base_hash` and the snapshot file's
+  sha256. Both were confirmed reproducible across two runs before being written down, since a
+  constant that is not actually deterministic should not be asserted at all. Worth noting what did
+  **not** move: `txoutset_hash` was already correct. Only the block-id-derived values changed,
+  which is the expected blast radius and a small piece of evidence that nothing else drifted.
+- **`wallet_importdescriptors`** (fix 22) — the old genesis id `d5d89b21…` baked into an expected
+  `Rescan started from block …` log line. Reads it from the node now, as `interface_rpc` does.
+
+**Partly fixed: `rpc_blockchain`** (fix 23). `assert_hexblock_hashes` re-derived the id as
+`hash256(block[:160])` — SHA256d of the first 80 bytes. Under GIP-0003 no amount of hashing the
+bytes reproduces an id, and the header is 119 bytes rather than 80. The check's actual purpose is
+that the hex blob starts with this block's header, so it now compares `block[:238]` against the
+header the node serves. That carried it from `_test_getblock` all the way to
+`_test_verificationprogress`, where it hits something new:
+
+```
+submitheader → ctam-state-mismatch: CTAM has no retained verification lineage
+               for the requested header parent (-25)
+```
+
+The parent here **is the active tip**, which should be the cheapest case CTAM has. That points at
+the trunk not sitting where the tip is, after a sequence this test does earlier: restarts with
+`-stopatheight` and `-prune`, then a two-hour mocktime jump. Same family as **O-09**, and not a
+fixture — left open and not edited from the test side.
+
+**Open, and none of them a one-line constant:**
+
+| Test | What it actually needs |
+|---|---|
+| `rpc_getblockstats` | ~~Canned Core-era chain~~ **fixture layer fixed (fix 25)**; now blocked on the shared `submitheader` lineage failure, STATUS **O-10**. |
+| `ctam_mining_flows` | ~~Stale dump~~ **fixed (fix 24)** — and it was hiding category I underneath. See below. |
+| `rpc_scanblocks` | `not(13006 == 320712)`. The test needs a scriptPubKey that *collides* with the genesis coinbase's under BIP158 ranged hashing, and the constant `false_positive_spk` was ground against Core's genesis hash. BNG's genesis id is different, so the collision no longer holds. Fixable by searching for a new colliding spk — the range makes that about a million tries — but it is a computation, not a copy-paste. |
+| `rpc_getblockfrompeer` | `assert_equal(pruneheight, 248)`, got 216. A prune boundary depends on how blocks pack into files, which BNG's larger headers change. Wants deciding whether the exact height is worth asserting at all, or only that pruning happened. |
 
 ---
 

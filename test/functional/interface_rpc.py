@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2018-2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Tests some generic aspects of the RPC interface."""
@@ -120,7 +121,9 @@ class RPCInterfaceTest(BitcoinTestFramework):
         results = [
             {"result": 0},
             {"error": {"code": RPC_METHOD_NOT_FOUND, "message": "Method not found"}},
-            {"result": "d5d89b21bc06eb72b7cfdd0ec37eb74e87dc064e5f4c4dcc6eef3effacf3e7d4"},
+            # The genesis id is a CTA-SHA256 digest under GIP-0003, so it moved
+            # when the block id did. Ask the node rather than baking it in again.
+            {"result": self.nodes[0].getblockhash(0)},
             {"error": {"code": RPC_INVALID_REQUEST, "message": "Missing method"}},
         ]
 

@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from urllib.error import HTTPError
 from urllib.parse import urljoin
@@ -59,6 +60,7 @@ class CtamBlockSolver:
         self._trunk_states = {}
         self._solved = {}
         self._ids = {}
+        self._thread_rpc = threading.local()
 
     def configure(self, nodes, urls):
         self._nodes = list(nodes)
@@ -67,6 +69,10 @@ class CtamBlockSolver:
         self._node_tips.clear()
         self._trunk_states.clear()
         self._solved.clear()
+        # A restarted node listens on the same URL behind a new process, so the
+        # per-thread connections opened against the old one are dead. Dropping
+        # the whole thread-local drops every thread's, not just this one's.
+        self._thread_rpc = threading.local()
         # Deliberately not cleared: a digest is a property of the header bytes
         # and its parent's state, so it stays true across a reconfigure. Every
         # other cache here is about which daemon currently holds what.
@@ -93,12 +99,55 @@ class CtamBlockSolver:
     def _live_nodes(self):
         return [node for node in self._nodes if node.running and node.index in self._urls]
 
+    def _rpc(self, node):
+        """An RPC handle for `node` that the calling thread may use.
+
+        `TestNode` holds exactly one `http.client.HTTPConnection`, and that
+        class is not thread-safe. Deriving a block id now costs RPCs (see
+        `_id_from_node_index`), and a test is free to read `.hash_hex` from a
+        p2p callback — `on_headers` and `on_cmpctblock` booking announced
+        headers into a set is the standard upstream shape. Those callbacks run
+        on the network thread. Reusing the connection while the main thread is
+        mid-request raises `CannotSendRequest('Request-sent')`, which surfaces
+        as the *p2p connection* dying rather than as an id lookup failing, so
+        the test then fails somewhere unrelated on `assert self.is_connected`.
+
+        The main thread keeps using the node's own handle; every other thread
+        gets its own connection, made once and kept for the thread's life.
+        """
+        if threading.current_thread() is threading.main_thread():
+            return node
+        # use_cli nodes shell out per call and have no persistent connection to
+        # collide over; node.url is None until the RPC handshake completes.
+        if getattr(node, "use_cli", False) or not getattr(node, "url", None):
+            return node
+
+        handles = getattr(self._thread_rpc, "handles", None)
+        if handles is None:
+            handles = self._thread_rpc.handles = {}
+        key = (node.index, node.url)
+        handle = handles.get(key)
+        if handle is None:
+            # Imported here: test_framework.util imports this module's caller
+            # chain at load time, and a top-level import closes the cycle.
+            from test_framework.util import get_rpc_proxy
+
+            handle = get_rpc_proxy(
+                node.url,
+                node.index,
+                timeout=node.rpc_timeout,
+                coveragedir=node.coverage_dir,
+            )
+            handles[key] = handle
+        return handle
+
     def _drain_tip_commits(self):
         for node in self._live_nodes():
-            node.syncwithvalidationinterfacequeue()
+            rpc = self._rpc(node)
+            rpc.syncwithvalidationinterfacequeue()
 
             url = self._urls[node.index]
-            tip = node.getbestblockhash()
+            tip = rpc.getbestblockhash()
             previous_tip = self._node_tips.get(url)
             if previous_tip is not None and previous_tip != tip:
                 self._forget_url_branches(url)
@@ -219,20 +268,27 @@ class CtamBlockSolver:
             },
         )
         branch_key = created["new_branch_key"]
-        self._request(
-            url,
-            "POST",
-            f"branches/{branch_key}/rewind",
-            {
-                "tip_height": status["bng_height"],
-                "tip_block_hash": tip_hash,
-                "tip_context_size": tip["major_work_ctx_size"],
-                "back_to_height": common["height"],
-                "back_to_block_hash": common["hash"],
-                "back_to_context_size": common["major_work_ctx_size"],
-                "num_of_commits": status["bng_height"] - common["height"],
-            },
-        )
+        # A fresh branch already sits at the trunk tip, so when the fork point
+        # *is* the tip there is nothing to undo and the replay below just
+        # extends it. Asking anyway is a zero-step rewind, which CTAM rejects
+        # outright -- `422 back_to_height must be less than tip_height` -- and
+        # the solver reported that as "no node knows this parent", which is both
+        # wrong and the opposite of the truth: every node knew it.
+        if common["height"] < status["bng_height"]:
+            self._request(
+                url,
+                "POST",
+                f"branches/{branch_key}/rewind",
+                {
+                    "tip_height": status["bng_height"],
+                    "tip_block_hash": tip_hash,
+                    "tip_context_size": tip["major_work_ctx_size"],
+                    "back_to_height": common["height"],
+                    "back_to_block_hash": common["hash"],
+                    "back_to_context_size": common["major_work_ctx_size"],
+                    "num_of_commits": status["bng_height"] - common["height"],
+                },
+            )
 
         replay = []
         cursor = anchor
@@ -292,8 +348,8 @@ class CtamBlockSolver:
             if (
                 status.get("bng_height") is None
                 and status.get("bng_block_hash") is None
-                and node.getblockcount() == 0
-                and node.getblockhash(0) == parent_hash
+                and self._rpc(node).getblockcount() == 0
+                and self._rpc(node).getblockhash(0) == parent_hash
             ):
                 return url, None, status
 
@@ -325,26 +381,44 @@ class CtamBlockSolver:
         return None
 
     def solve(self, block):
-        self._drain_tip_commits()
-        url, clone_from, status = self._select_base(block)
+        # The job carries `expect_height`/`expect_block_hash` from the `/status`
+        # snapshot `_select_base()` read, so the trunk moving in between makes
+        # the daemon answer 409 -- the same ordinary concurrency this module
+        # already retries during base selection, one step later. The node
+        # commits on its own schedule, so re-read the status and rebuild rather
+        # than failing the test: a 409 here says the snapshot went stale, not
+        # that the block cannot be mined.
+        job = None
+        for attempt in range(BASE_ATTEMPTS):
+            self._drain_tip_commits()
+            url, clone_from, status = self._select_base(block)
 
-        payload = {
-            "payload_hex": block._serialize_header().hex(),
-            "nonce_offset": NONCE_OFFSET,
-            "nonce_start": block.nNonce,
-            "nonce_end": MAX_NONCE,
-            "energy_difficulty": block.nBits,
-            "context_size_difficulty": block.nMajorWorkCtxSize,
-            "injection_rounds_difficulty": block.nMinorWorkRounds,
-            "keep_branch": True,
-        }
-        if clone_from is not None:
-            payload["clone_from"] = clone_from
-        if status.get("bng_height") is not None:
-            payload["expect_height"] = status["bng_height"]
-            payload["expect_block_hash"] = status["bng_block_hash"]
+            payload = {
+                "payload_hex": block._serialize_header().hex(),
+                "nonce_offset": NONCE_OFFSET,
+                "nonce_start": block.nNonce,
+                "nonce_end": MAX_NONCE,
+                "energy_difficulty": block.nBits,
+                "context_size_difficulty": block.nMajorWorkCtxSize,
+                "injection_rounds_difficulty": block.nMinorWorkRounds,
+                "keep_branch": True,
+            }
+            if clone_from is not None:
+                payload["clone_from"] = clone_from
+            if status.get("bng_height") is not None:
+                payload["expect_height"] = status["bng_height"]
+                payload["expect_block_hash"] = status["bng_block_hash"]
 
-        job = self._request(url, "POST", "mining", payload)
+            try:
+                job = self._request(url, "POST", "mining", payload)
+                break
+            except HTTPError as error:
+                if error.code != 409 or attempt == BASE_ATTEMPTS - 1:
+                    raise AssertionError(
+                        f"CTAM refused the mining job for header parent "
+                        f"{block.hashPrevBlock:064x} with {error.code}: {_http_error_body(error)}"
+                    ) from error
+                self._forget_url_branches(url)
         deadline = time.monotonic() + 60
         while job["status"] == "running" and time.monotonic() < deadline:
             time.sleep(0.01)
@@ -408,9 +482,10 @@ class CtamBlockSolver:
         `last_message` asks about ones from much earlier in the chain.
         """
         for node in self._live_nodes():
+            rpc = self._rpc(node)
             try:
-                candidate = node.getblockhash(header.nHeight)
-                if node.getblockheader(candidate, False) == payload_hex:
+                candidate = rpc.getblockhash(header.nHeight)
+                if rpc.getblockheader(candidate, False) == payload_hex:
                     return candidate
             except JSONRPCException:
                 continue

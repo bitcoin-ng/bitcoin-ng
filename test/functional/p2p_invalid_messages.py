@@ -292,6 +292,12 @@ class InvalidMessagesTest(BitcoinTestFramework):
         blockheader.nBits = blockheader_tip.nBits
         blockheader.nMajorWorkCtxSize = blockheader_tip.nMajorWorkCtxSize
         blockheader.nMinorWorkRounds = blockheader_tip.nMinorWorkRounds
+        # A bare CBlockHeader() leaves nHeight at 0, and consensus requires a
+        # header's own height to be its parent's plus one — so without this the
+        # node rejects it as a bad header and disconnects the peer for sending
+        # it, several asserts before the test gets to the invalid-PoW case it
+        # is actually about.
+        blockheader.nHeight = blockheader_tip.nHeight + 1
         # BNG's work is the CTA-SHA256 digest of the header replayed against
         # the parent's CTAM state (GIP-0003). Grinding the header's own SHA256d
         # hash for a leading '0' proved nothing to a BNG node — mine it for

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2014-present The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test RPCs related to blockchainstate.
@@ -646,8 +647,14 @@ class BlockchainTest(BitcoinTestFramework):
         blockhash = self.generate(node, 1)[0]
 
         def assert_hexblock_hashes(verbosity):
+            # Upstream re-derives the id here by taking SHA256d of the first 80
+            # bytes. Under GIP-0003 a block's id is its CTA-SHA256 digest
+            # (`spec/03-block-identity.md`), so no amount of hashing the bytes
+            # reproduces it. What the check is actually for is that the hex blob
+            # begins with this block's header — so compare against the header
+            # the node itself serves, all 119 bytes of it.
             block = node.getblock(blockhash, verbosity)
-            assert_equal(blockhash, hash256(bytes.fromhex(block[:160]))[::-1].hex())
+            assert_equal(node.getblockheader(blockhash, False), block[:238])
 
         def assert_fee_not_in_block(hash, verbosity):
             block = node.getblock(hash, verbosity)

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2016-2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test version bits warning system.
@@ -15,8 +16,16 @@ from test_framework.messages import msg_block
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 
-VB_PERIOD = 144           # versionbits period length for regtest
-VB_THRESHOLD = 108        # versionbits activation threshold for regtest
+# The unknown-bit warning uses its own period, not a deployment's: on a test
+# chain `WarningBitsConditionChecker` takes `DifficultyAdjustmentInterval()` and
+# three quarters of it (`src/versionbits.cpp`). BNG's regtest retargets every
+# four blocks — `nPowTargetTimespan = 4 * 10 * 60` over a 600s spacing
+# (`src/kernel/chainparams.cpp`) — so the window here is 4 and the threshold 3,
+# not Core's 144 and 108. With Core's numbers the first phase sends 107
+# consecutive signalling blocks, which fills whole 4-block windows at 100% and
+# raises the warning the test is asserting cannot appear yet.
+VB_PERIOD = 4             # versionbits warning period for BNG regtest
+VB_THRESHOLD = 3          # 75% of the period, per BIP9's test-net suggestion
 VB_TOP_BITS = 0x20000000
 VB_UNKNOWN_BIT = 27       # Choose a bit unassigned to any deployment
 VB_UNKNOWN_VERSION = VB_TOP_BITS | (1 << VB_UNKNOWN_BIT)

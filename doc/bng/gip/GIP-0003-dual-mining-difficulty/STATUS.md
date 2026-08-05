@@ -43,6 +43,32 @@ writing in [`rationale/decisions.md`](rationale/decisions.md).
 Confirm no other path re-checks it before the configured genesis nonce is trusted.
 *Done when:* the paths are enumerated in [`spec/03-block-identity.md`](spec/03-block-identity.md).
 
+### C-04 A future-timestamp header is blacklisted permanently
+`ProcessBlockHeader()` caches the preimage id of every header `ContextualCheckBlockHeader()`
+rejects (`src/validation.cpp:4517`), and answers `duplicate-invalid` to those bytes forever after
+(50,000 entries, FIFO). One of those rejections is `time-too-new` — and that is the single
+rejection reason the passage of time cures.
+
+Core does not mark such a header failed, deliberately. Here the same bytes can never be accepted,
+however long the node waits.
+
+Caught by `feature_block.py`, whose "Accept a previously rejected future block at a later time"
+case advances mocktime two hours, re-sends the block, and gets
+`peer=54: invalid header received (duplicate-invalid)`. The test then waits for a tip that can
+never arrive and is killed at the 600s time-box — which is why this read as a timeout rather than
+a rejection.
+
+Beyond the test: with ordinary clock skew a peer's slightly-early block becomes permanently
+unacceptable to this node, and every later re-announcement of it is refused too. That is a
+liveness hazard, not just a test failure.
+
+`BLOCK_MISSING_PREV` is already correctly excluded from the cache — both `prev-blk-not-found`
+returns bypass it — so the structure's intent is right and the gap is `BLOCK_TIME_FUTURE`
+specifically.
+*Done when:* a header rejected only for a future timestamp is accepted once its time arrives, and
+the set of results the cache is allowed to remember is written down rather than being "whatever
+`state.IsInvalid()` covers".
+
 ## H — Hashing and identity
 
 ### H-01 Audit the identity change against the tree and record the verdict
@@ -174,6 +200,61 @@ matter, so this degrades rather than corrupts — but nothing covers it, and not
 Detail: [`architecture/15-chain-rebuild.md`](architecture/15-chain-rebuild.md) §8.6.
 *Done when:* a block file containing a stale branch reindexes with every block accounted for, or
 the blocks that cannot be rebuilt are counted and logged rather than silently dropped.
+
+### O-09 A node can refuse to restart on its own chain after a reindex
+`wallet_basic.py` reindexes node0 (`-reindex` at line 470), the rebuild succeeds — *"Rebuilt 218
+block id(s) on a CTAM overlay branch in 55 trunk commit(s); trunk at BNG height 218"* — and two
+ordinary restarts later the node **aborts startup on a chain that is fine**:
+
+```
+Error: Block index corruption: block 0813a649…dcfc at height 217:
+CTA-SHA256 digest does not meet the expected work requirement. Restart with -reindex to recover.
+```
+
+The two restarts in between are the tell. Both ended in `RecheckRecentBlockProofs()` returning
+*cannot tell* with `409 rewind-history-mismatch: retained branch history does not match rewind
+target`, at heights 214 and 216 — so after a rebuild the trunk's retained history does not line up
+with the rewinds the startup recheck asks for. On the third restart the rewind did **not** fail
+closed. It produced a digest (`ee1cc7aa…`) that does not meet the target, and that was reported as
+corruption.
+
+That is the part worth fixing. `RecheckRecentBlockProofs()` runs its pure header check first, so
+`header.nBits == expected.nBits` was already established; the *digest* is what came out wrong,
+which means the replay ran against the wrong parent state. A rewind that silently lands on the
+wrong state and returns a confident answer is exactly what the cannot-tell taxonomy exists to
+prevent, and here it leaked past it — turning a healthy chain into an abort telling the operator
+to reindex, which is what put it in this state.
+
+Blocks `wallet_basic.py`. Suspected wherever a test reindexes and then restarts; several category-I
+entries in the functional tracker restart nodes and are worth re-reading against this.
+Related: **O-06**, **O-07** (the rebuild itself), **X-01** (replay tail vs rewind depth).
+*Done when:* a reindexed node restarts cleanly, and a rewind that cannot reach the requested parent
+state reports cannot-tell rather than deriving a digest from whatever state it landed on.
+
+### O-10 `submitheader` on a just-mined block has no verification lineage
+Three functional tests now fail on one message, and it is not a fixture:
+
+```
+ctam-state-mismatch: CTAM has no retained verification lineage
+                     for the requested header parent (-25)
+```
+
+Two distinct parent situations produce it:
+
+- **Parent is the active tip.** `rpc_blockchain` (`_test_verificationprogress`) and
+  `rpc_getblockstats` both do `generateblock(..., submit=False)` and then `submitheader()`. The
+  node mined that header itself moments earlier, through its own CTAM daemon, and its parent is
+  the current tip — the cheapest state CTAM can be asked for. Something about mining a block
+  without submitting it leaves the verification path unable to find the lineage it just used.
+- **Parent is genesis.** `ctam_mining_flows`'s fast-forward commits the trunk to a block and then
+  submits that block to a second node; the first `submitblock` (height 1, parent genesis) fails.
+  That half is **C-I** — the zero state has no BNG identity to point at, see the functional
+  tracker's category I.
+
+Only the second half is explained. The first is not, and it is the one that says a node cannot
+verify a header it has just produced.
+*Done when:* `submitheader` accepts a header the same node just mined, and the two situations above
+are distinguished in the error rather than sharing one message.
 
 ## L — Locking
 

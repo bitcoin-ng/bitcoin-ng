@@ -130,6 +130,7 @@ list.
 | 05 | [`spec/05-chainwork.md`](spec/05-chainwork.md) | `GetBlockProof` over both dials, `GetBlockEnergyProof`, the consensus maximum |
 | 06 | [`spec/06-header-validation.md`](spec/06-header-validation.md) | `ContextualCheckBlockHeader` ownership, order, typed outcomes, cannot-tell |
 | 07 | [`spec/07-p2p-headers.md`](spec/07-p2p-headers.md) | The header prefilter: what it proves, what it may never punish |
+| 08 | [`spec/08-genesis-and-height-zero.md`](spec/08-genesis-and-height-zero.md) | Genesis is height 0 and is mined like any block; the trunk's initial state has *no* height. Every site that conflates the two, and the fix |
 
 ## Architecture
 

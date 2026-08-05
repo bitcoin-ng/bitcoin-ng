@@ -67,10 +67,37 @@ Rules:
 - Symbol names already follow this: `start_ctam_server_for()`, `stop_ctam_server()`,
   `restart_ctam_server()`, `ctam_server_bootstrap.py`, `CTAM_SERVER_MODE`. Prose must match
   the symbols it describes.
-- The same discipline applies to the other overloaded words in this codebase: **"branch"**
-  (BNG block-tree branch vs. CTAM overlay branch) and **"trunk"** (CTAM's committed state,
-  never the node's chain). Name the layer before using them — see the docs' layer
-  terminology conventions.
+- The same discipline applies to **"trunk"** — CTAM's committed state, never the node's chain.
+
+# Naming the CTAM overlay: "trunk overlay", never "branch"
+
+CTAM has exactly two things: the **trunk** (committed state) and **trunk overlays** layered on
+top of it.
+
+A **trunk overlay** is a scratch buffer. You create one over the trunk, run work on it, and
+then decide what happens to it:
+
+- **commit** it — the trunk absorbs the overlay and becomes the new committed state; or
+- **discard** it — the trunk never moves and the work leaves no trace.
+
+That decision is the whole point of the thing, and "branch" hides it. In prose, always write
+**trunk overlay**.
+
+Rules:
+- **"Branch" in prose means the BNG block tree, and nothing else.** Two chains forking at a
+  block are branches. A CTAM scratch buffer is not.
+- **Keep the literal identifiers.** The CTAM API and Rust types are named `branch` throughout —
+  `POST /branches`, `/branches/{key}/rewind`, `BranchState`, `branch_key`, `committed_branch_stack`,
+  `CreateBranch()`, `DeleteBranch()`, `keep_branch`. Quote those exactly when naming an
+  endpoint, type, or field. This is the one place prose and symbols deliberately diverge: say
+  "the trunk overlay created by `POST /branches`", not "the branch".
+- **Say what happens to the overlay.** "Verify on a trunk overlay and discard it" carries the
+  cost model; "verify on a branch" does not. Name the ending — committed, discarded, retained
+  for reuse.
+- An overlay is **not** empty just because a caller chose not to run work on it. Hashing a
+  header through CTAM touches contexts, and the overlay that comes back holds them. Do not
+  describe or propose a commit of an overlay that carries no work — a commit records a state
+  transition, not a bookkeeping row.
 
 # GIP-0003 consensus invariants
 
