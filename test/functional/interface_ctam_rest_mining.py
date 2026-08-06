@@ -27,7 +27,7 @@ from urllib.request import Request, urlopen
 
 from test_framework.ctam_trunk_identity import (
     compute_ctam_s0,
-    status_is_initial_state,
+    ctam_status_s0,
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -236,7 +236,7 @@ class InterfaceCtamRestMiningTest(BitcoinTestFramework):
             # this network's seed blob, since the blob digest and the
             # blob-vs-zeros fill are both S0 inputs.
             assert_equal(status["trunk_hash"], compute_ctam_s0())
-            assert status_is_initial_state(status)
+            assert ctam_status_s0(status)
             assert_equal(status["branch_count"], 0)
 
             self.log.info("Smoke-test the mock external CTA-SHA256 endpoint")
@@ -298,7 +298,7 @@ class InterfaceCtamRestMiningTest(BitcoinTestFramework):
             # S0 -- which is also what makes a returning branch's
             # parent_trunk_hash detect the generation change.
             assert committed_status["trunk_hash"] != status["trunk_hash"]
-            assert not status_is_initial_state(committed_status)
+            assert not ctam_status_s0(committed_status)
             assert_equal(committed_status["branch_count"], 0)
             assert_equal(ctam.list_branches()["branches"], [])
 

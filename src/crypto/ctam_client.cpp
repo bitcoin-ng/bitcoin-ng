@@ -1023,65 +1023,49 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
     }
 
     uint32_t live_context_size{status.context_size};
-    const size_t granular_tail_start{
-        run.size() > MAX_REPLAY_SEGMENT_BLOCKS ? run.size() - MAX_REPLAY_SEGMENT_BLOCKS : 0};
-    size_t begin{0};
-    while (begin < run.size()) {
-        const uint32_t segment_context{run[begin].difficulty.major_ctam_difficulty_context_size};
-        size_t end{begin + 1};
-        const size_t segment_limit{
-            begin < granular_tail_start
-                ? std::min(granular_tail_start, begin + MAX_REPLAY_SEGMENT_BLOCKS)
-                : begin + 1};
-        while (end < segment_limit &&
-               !run[end].starts_new_epoch &&
-               run[end].difficulty.major_ctam_difficulty_context_size == segment_context) {
-            ++end;
-        }
-
-        if (segment_context != live_context_size) {
+    for (const CtamReplayStep& step : run) {
+        const uint32_t step_context{step.difficulty.major_ctam_difficulty_context_size};
+        if (step_context != live_context_size) {
             if (status.pending_context_resizes != 0) {
                 throw std::runtime_error(
                     "CTAM replay cannot stack a context resize onto an unattached transition");
             }
-            const auto resize = AdminResizeContext(segment_context);
+            const auto resize = AdminResizeContext(step_context);
             live_context_size = resize.new_context_size;
         }
 
         uint64_t branch_key{0};
         try {
-            for (size_t i{begin}; i < end; ++i) {
-                const CtamReplayStep& step{run[i]};
-                const auto branch{PostCtaSha256Message(
-                    step.work_bytes, step.difficulty, /*keep_branch=*/true,
-                    branch_key == 0 ? std::nullopt : std::optional<uint64_t>{branch_key})};
-                if (!branch.branch_kept || branch.branch_key == 0) {
-                    throw std::runtime_error(strprintf("CTAM replay for BNG height %u did not retain a branch", step.bng_height));
-                }
-                if (branch_key != 0) DeleteBranch(branch_key);
-                branch_key = branch.branch_key;
-                // After the retained branch has been recorded, so a throw from
-                // here still releases it through the catch below.
-                if (observe_step) observe_step(step, branch.digest);
+            // No clone_from: the previous step committed, so the trunk this
+            // overlay is created over is already the state this block's parent
+            // left. One overlay carries one header's work, which is what makes
+            // the resulting identity equal a mined chain's.
+            const auto branch{PostCtaSha256Message(step.work_bytes, step.difficulty, /*keep_branch=*/true)};
+            if (!branch.branch_kept || branch.branch_key == 0) {
+                throw std::runtime_error(strprintf("CTAM replay for BNG height %u did not retain a branch", step.bng_height));
             }
+            branch_key = branch.branch_key;
+            // After the retained branch has been recorded, so a throw from
+            // here still releases it through the catch below.
+            if (observe_step) observe_step(step, branch.digest);
 
-            const CtamReplayStep& checkpoint{run[end - 1]};
-            const auto commit{CommitBranch(branch_key, checkpoint.bng_height, checkpoint.bng_block_hash)};
+            const auto commit{CommitBranch(branch_key, step.bng_height, step.bng_block_hash)};
             if (commit.status != "committed") {
                 throw std::runtime_error(strprintf("CTAM commit for BNG height %u failed with status: %s",
-                                                   checkpoint.bng_height, commit.status));
+                                                   step.bng_height, commit.status));
             }
+            branch_key = 0; // A commit clears the registry; there is nothing left to release.
 
-            // A resize is prepared against the segment's parent and must be
-            // consumed by this exact checkpoint, never by a later segment.
+            // A resize is prepared against this step's parent and must be
+            // consumed by this exact checkpoint, never by a later one.
             status = Status();
-            if (!status.bng_height || *status.bng_height != checkpoint.bng_height ||
-                !status.bng_block_hash || *status.bng_block_hash != checkpoint.bng_block_hash ||
-                status.context_size != segment_context ||
+            if (!status.bng_height || *status.bng_height != step.bng_height ||
+                !status.bng_block_hash || *status.bng_block_hash != step.bng_block_hash ||
+                status.context_size != step_context ||
                 status.pending_context_resizes != 0) {
                 throw std::runtime_error(strprintf(
                     "CTAM replay commit for BNG height %u did not consume its context transition at the intended checkpoint",
-                    checkpoint.bng_height));
+                    step.bng_height));
             }
             if (!status.state_in_sync) {
                 throw std::runtime_error("CTAM replay committed live state but persistence is out of sync");
@@ -1092,7 +1076,6 @@ CtamRestClient::StatusResult CtamRestClient::ReplayAndCommitRun(std::span<const 
             }
             throw;
         }
-        begin = end;
     }
 
     return status;
@@ -1128,12 +1111,9 @@ CtamChainRebuild::~CtamChainRebuild()
 
 void CtamChainRebuild::ReleaseBranches() noexcept
 {
-    for (uint64_t* key : {&m_pending_branch, &m_branch_key}) {
-        if (*key == 0) continue;
-        try { m_client.DeleteBranch(*key); } catch (...) {}
-        *key = 0;
-    }
-    m_segment_len = 0;
+    if (m_pending_branch == 0) return;
+    try { m_client.DeleteBranch(m_pending_branch); } catch (...) {}
+    m_pending_branch = 0;
 }
 
 std::optional<std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>>
@@ -1156,13 +1136,10 @@ CtamChainRebuild::Advance(const Step& step, const std::string& parent_hash)
             step.bng_height, m_tip_height));
     }
 
-    // End the segment before hashing, never after: a resize is prepared against
-    // the segment's parent checkpoint and must be consumed by the commit that
-    // closes the segment it belongs to.
+    // A resize is prepared against this step's parent checkpoint -- the trunk
+    // as it stands right now, since the previous block committed -- and is
+    // consumed by this step's own commit.
     const uint32_t step_context{step.difficulty.major_ctam_difficulty_context_size};
-    if (m_segment_len > 0 && (step.starts_new_epoch || step_context != m_live_context_size)) {
-        CommitSegment();
-    }
     if (step_context != m_live_context_size) {
         const auto status{m_client.Status()};
         if (status.pending_context_resizes != 0) {
@@ -1172,9 +1149,10 @@ CtamChainRebuild::Advance(const Step& step, const std::string& parent_hash)
         m_live_context_size = m_client.AdminResizeContext(step_context).new_context_size;
     }
 
+    // No clone_from: the previous block's Accept() committed, so this overlay
+    // is created over the state this block's parent left.
     const auto branch{m_client.PostCtaSha256Message(
-        step.work_bytes, step.difficulty, /*keep_branch=*/true,
-        m_branch_key == 0 ? std::nullopt : std::optional<uint64_t>{m_branch_key})};
+        step.work_bytes, step.difficulty, /*keep_branch=*/true)};
     if (!branch.branch_kept || branch.branch_key == 0) {
         throw std::runtime_error(strprintf(
             "CTAM chain rebuild for BNG height %u did not retain a branch", step.bng_height));
@@ -1189,43 +1167,25 @@ void CtamChainRebuild::Accept(const std::string& block_hash)
     if (m_pending_branch == 0) {
         throw std::runtime_error("CTAM chain rebuild has no advanced step to accept");
     }
-    // Only now is the parent branch unreachable: holding it until here is what
-    // lets a rejected block leave the tip where it was.
-    if (m_branch_key != 0) {
-        try { m_client.DeleteBranch(m_branch_key); } catch (...) {}
-    }
-    m_branch_key = m_pending_branch;
+    const uint64_t branch_key{m_pending_branch};
+    const uint64_t height{m_pending_height};
+    // Cleared before the commit: a failed commit leaves nothing pending, and
+    // the branch is released by the catch rather than adopted.
     m_pending_branch = 0;
-    m_tip_height = m_pending_height;
+    try {
+        const auto commit{m_client.CommitBranch(branch_key, height, block_hash)};
+        if (commit.status != "committed") {
+            throw std::runtime_error(strprintf(
+                "CTAM chain rebuild commit for BNG height %u failed with status: %s",
+                height, commit.status));
+        }
+    } catch (...) {
+        try { m_client.DeleteBranch(branch_key); } catch (...) {}
+        throw;
+    }
+    m_tip_height = height;
     m_tip_hash = block_hash;
-    ++m_segment_len;
     ++m_advanced;
-    if (m_segment_len >= CtamRestClient::MAX_REPLAY_SEGMENT_BLOCKS) {
-        CommitSegment();
-    }
-}
-
-void CtamChainRebuild::Discard() noexcept
-{
-    if (m_pending_branch == 0) return;
-    try { m_client.DeleteBranch(m_pending_branch); } catch (...) {}
-    m_pending_branch = 0;
-}
-
-void CtamChainRebuild::CommitSegment()
-{
-    if (m_segment_len == 0) return;
-    const auto commit{m_client.CommitBranch(m_branch_key, m_tip_height, m_tip_hash)};
-    if (commit.status != "committed") {
-        throw std::runtime_error(strprintf(
-            "CTAM chain rebuild commit for BNG height %u failed with status: %s",
-            m_tip_height, commit.status));
-    }
-    // Any trunk change clears the daemon's branch registry wholesale, so the
-    // branch this segment advanced is gone and the next one starts off the
-    // trunk. Creating a branch is O(1), so that costs nothing.
-    m_branch_key = 0;
-    m_segment_len = 0;
     ++m_commits;
 
     const auto status{m_client.Status()};
@@ -1242,17 +1202,19 @@ void CtamChainRebuild::CommitSegment()
     }
 }
 
+void CtamChainRebuild::Discard() noexcept
+{
+    if (m_pending_branch == 0) return;
+    try { m_client.DeleteBranch(m_pending_branch); } catch (...) {}
+    m_pending_branch = 0;
+}
+
 CtamRestClient::StatusResult CtamChainRebuild::Finish()
 {
     if (!m_finished) {
+        // Every adopted block is already committed, so ending the session is
+        // just dropping a block that was hashed and never accepted.
         Discard();
-        try {
-            CommitSegment();
-        } catch (...) {
-            ReleaseBranches();
-            m_finished = true;
-            throw;
-        }
         m_finished = true;
     }
     return m_client.Status();

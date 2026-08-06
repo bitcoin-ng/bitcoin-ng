@@ -145,6 +145,7 @@ How the CTAM layer is driven. Not consensus, but consensus depends on it behavin
 | 13 | [`architecture/13-startup-and-persistence.md`](architecture/13-startup-and-persistence.md) | Reconcile, `-ctamverifychain`, `RecheckRecentBlockProofs`, the derived-cache contract |
 | 14 | [`architecture/14-locking.md`](architecture/14-locking.md) | Lock inventory, ordering, and the rule that hashing must never see `TRUNK_MOVED` |
 | 15 | [`architecture/15-chain-rebuild.md`](architecture/15-chain-rebuild.md) | `-reindex` / `-loadblock`: rebuilding identity from bytes, and why fast-forward cannot do it |
+| 16 | [`architecture/16-trunk-hash-and-overlays.md`](architecture/16-trunk-hash-and-overlays.md) | Hashing an overlay more than once: identical ids, divergent `trunk_hash`, and why every committing path now spends one commit per block |
 
 ## Rationale, analysis, tests
 

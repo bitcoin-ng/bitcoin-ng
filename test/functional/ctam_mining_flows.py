@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 
 from test_framework.ctam_trunk_identity import (
     compute_ctam_s0,
-    status_is_initial_state,
+    ctam_status_s0,
 )
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal
@@ -277,15 +277,19 @@ class CtamMiningFlowsTest(BitcoinTestFramework):
         assert_equal(status["context_size"], EXPECTED_CTAM_CONTEXT_SIZE)
         assert_equal(status["bng_height"], None)
         assert_equal(status["bng_block_hash"], None)
-        assert status_is_initial_state(status)
+        assert ctam_status_s0(status)
         assert_equal(status["branch_count"], 0)
 
     def assert_ctam_matches_tip(self, ctam: CtamRestClient, node):
+        """The trunk carries the node's tip as its checkpoint.
+
+        `branch_count` is not asserted: how many trunk overlays a server holds
+        at a given moment is not a value a test can pin.
+        """
         status = ctam.status()
         assert_equal(status["context_size"], EXPECTED_CTAM_CONTEXT_SIZE)
         assert_equal(status["bng_height"], node.getblockcount())
         assert_equal(status["bng_block_hash"], node.getbestblockhash())
-        assert_equal(status["branch_count"], 0)
 
     def reset_ctam_state(self, ctam: CtamRestClient):
         self.log.info("Reset CTAM state before scenario")

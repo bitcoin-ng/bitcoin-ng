@@ -281,24 +281,11 @@ public:
         CTAMDifficultyTriple difficulty;
         uint64_t bng_height;
         std::string bng_block_hash;
-        //! The caller owns chain-specific epoch detection. A marked step must
-        //! begin a fresh replay segment even when its context size was carried
-        //! forward unchanged across the boundary.
-        bool starts_new_epoch{false};
     };
 
     //! Per-step hook for ReplayAndCommitRun. See that member's declaration.
     using ReplayStepObserver =
         std::function<void(const CtamReplayStep&, const std::array<unsigned char, OUTPUT_SIZE>&)>;
-
-    //! One retained fast-forward operand spans at most this many BNG blocks,
-    //! while the final segment-sized tail stays per-block. The CTAM server's
-    //! journal defaults to 288 operands, so a bulk prefix at this segment size
-    //! reaches far past any window a caller plans against. Never
-    //! infer the reachable depth from this constant and the configured journal
-    //! depth: plan against rewind_usable_depth from /status, which
-    //! max_backing_drift_bits can hold below the configured value.
-    static constexpr size_t MAX_REPLAY_SEGMENT_BLOCKS{16};
 
     explicit CtamRestClient(const CTAMClientOptions& options);
     ~CtamRestClient();
@@ -346,18 +333,18 @@ public:
                                    std::optional<std::string_view> expected_checkpoint_block_hash = std::nullopt,
                                    bool force = false) const;
     //! Replay and checkpoint-commit an oldest-first run of headers onto the
-    //! trunk. Catch-up work is chained with clone_from and committed in
-    //! context-homogeneous segments of at most MAX_REPLAY_SEGMENT_BLOCKS; the
-    //! final MAX_REPLAY_SEGMENT_BLOCKS blocks remain one commit each so normal
-    //! near-tip rewinds retain block granularity. Every caller-marked epoch
-    //! boundary and context transition ends a segment; a transition is
-    //! applied to the live trunk and consumed by the following checkpointed
-    //! commit.
+    //! trunk, **one commit per header**: each step is hashed on its own overlay
+    //! over the trunk its predecessor committed, then committed under that
+    //! block's own `(height, block_hash)` checkpoint. That is the cadence the
+    //! tip already moves at, so a replayed chain and a mined chain reach the
+    //! same `trunk_hash` (architecture/16-trunk-hash-and-overlays.md).
+    //! A context transition is applied to the live trunk immediately before the
+    //! step that needs it and consumed by that step's commit.
     //! Returns the trunk status after the last step, or the current status,
     //! unchanged, for an empty run.
     //!
     //! `observe_step`, when set, sees every step together with the CTA-SHA256
-    //! digest CTAM produced for it, before that step's segment is committed.
+    //! digest CTAM produced for it, before that step is committed.
     //! Throwing from it aborts the run; the in-flight branch is released first.
     //! Ordinary reconciliation passes nothing here and discards the digests --
     //! it is rebuilding a derived cache from headers that were already checked.
@@ -446,10 +433,10 @@ bool CtamStatusIsAtInitialState(const CtamRestClient::StatusResult& status);
 //!
 //!     const auto digest{session.Advance(step, parent_hash)};
 //!     ...check the proof, accept the block under uint256{*digest}...
-//!     session.Accept(id);   // adopt it; commits the segment on cadence
+//!     session.Accept(id);   // adopt it, and commit it
 //!     session.Discard();    // or drop it; the session's tip does not move
 //!     ...
-//!     session.Finish();     // commit whatever is still in flight
+//!     session.Finish();     // drop anything unadopted and end the session
 //!
 //! Advance() deliberately does not consume the step. The branch it produced is
 //! held aside until Accept(), so a block the caller rejects leaves the tip
@@ -460,13 +447,12 @@ bool CtamStatusIsAtInitialState(const CtamRestClient::StatusResult& status);
 //! whole lifetime (node::GetCtamTrunkMutex(), plus whatever rule keeps the
 //! steady-state tip-movement hooks from mutating it concurrently).
 //!
-//! **Cadence.** A segment is at most MAX_REPLAY_SEGMENT_BLOCKS blocks and is
-//! context-homogeneous; a caller-marked epoch boundary or a context-size change
-//! ends one. Unlike ReplayAndCommitRun this cannot keep the final segment-sized
-//! tail at one commit per block, because a session never knows which block is
-//! its last. The last commit therefore spans up to a full segment, which is the
-//! same shape EnsureCtamAlignedTo already walks back through when a rewind
-//! target lands inside a fast-forward segment.
+//! **Cadence.** Every Accept() commits, so a session is the same one-hash-one-commit
+//! cadence as ReplayAndCommitRun and as the mining path, and a rebuilt chain
+//! reaches the `trunk_hash` a mined chain reached
+//! (architecture/16-trunk-hash-and-overlays.md). This is also why a session no
+//! longer needs to know which block is its last: there is never an uncommitted
+//! run of adopted blocks for Finish() to flush.
 class CtamChainRebuild
 {
 public:
@@ -477,9 +463,6 @@ public:
         std::span<const unsigned char> work_bytes;
         CTAMDifficultyTriple difficulty;
         uint64_t bng_height;
-        //! As in CtamReplayStep: a marked step must begin a fresh segment even
-        //! when its context size was carried forward unchanged.
-        bool starts_new_epoch{false};
     };
 
     //! Start a session whose tip is the block at (base_height, base_hash).
@@ -502,13 +485,14 @@ public:
     Advance(const Step& step, const std::string& parent_hash);
 
     //! Adopt the block Advance() just produced, under the id the caller
-    //! derived from its digest. Commits the segment when the cadence says so.
+    //! derived from its digest, and commit it under its own checkpoint.
     void Accept(const std::string& block_hash);
 
     //! Drop the block Advance() just produced. The tip does not move.
     void Discard() noexcept;
 
-    //! Commit the in-flight segment and end the session. Idempotent.
+    //! Drop anything Advance() produced that was never adopted, and end the
+    //! session. Idempotent. Commits nothing: Accept() already did.
     CtamRestClient::StatusResult Finish();
 
     uint64_t TipHeight() const { return m_tip_height; }
@@ -519,20 +503,16 @@ public:
     uint64_t Commits() const { return m_commits; }
 
 private:
-    void CommitSegment();
     void ReleaseBranches() noexcept;
 
     const CtamRestClient& m_client;
     uint64_t m_tip_height;
     std::string m_tip_hash;
     uint32_t m_live_context_size{0};
-    //! The advancing branch, and the branch Advance() produced but Accept()
-    //! has not adopted. Zero means "none": CTAM never hands out branch key 0.
-    uint64_t m_branch_key{0};
+    //! The branch Advance() produced and Accept() has not adopted yet. Zero
+    //! means "none": CTAM never hands out branch key 0.
     uint64_t m_pending_branch{0};
     uint64_t m_pending_height{0};
-    //! Blocks adopted onto m_branch_key since the last commit.
-    size_t m_segment_len{0};
     uint64_t m_advanced{0};
     uint64_t m_commits{0};
     bool m_finished{false};

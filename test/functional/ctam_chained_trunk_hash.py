@@ -34,11 +34,13 @@ to conflate. What a rebuild owes is the chain: the same blocks at the same
 heights with the same ids, each one re-proved against the state the rebuild
 produced for its parent. `trunk_hash` is a narrower thing -- one link per commit
 over a digest of that commit's delta -- so it comes back only when the *commit
-cadence* comes back too. Case 6 rebuilds at the cadence the blocks were mined at
-and gets the identity back exactly; case 7 rebuilds in batched segments and
-gets a different identity over the same chain. Neither is a defect, and reading
-the second as one is the mistake this pair exists to prevent.
-See doc/ctam/state-algebra.md §6 and ctam_reindex_state_identity.py.
+cadence* comes back too. Case 6 reaches it by disconnecting and re-connecting;
+case 7 by resetting to S0 and replaying the whole chain from the block index.
+Both get the identity back, because every path that moves the trunk commits one
+block at a time. A path that batched would reproduce the chain and not the
+value, and reading that as a defect is the mistake this group exists to prevent.
+See architecture/16-trunk-hash-and-overlays.md, doc/ctam/state-algebra.md §6 and
+ctam_reindex_state_identity.py.
 """
 
 import sys
@@ -50,10 +52,10 @@ from test_framework.ctam_trunk_identity import (
     BNG_SEED_EMPTY_TRUNK,
     CTAM_TRUNK_S0_TAG_V1,
     compute_ctam_s0,
-    status_is_initial_state,
+    ctam_status_s0,
 )
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_greater_than, ctam_port
+from test_framework.util import assert_equal, ctam_port
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ctam"))
 from ctam_server_bootstrap import (  # noqa: E402
@@ -68,10 +70,9 @@ BNG_FLOOR_CONTEXT_SIZE = 27
 
 #: How long a chain cases 5-7 work on. Odd on purpose: no rebuild path may
 #: depend on the length being a multiple of anything, and regtest retargets
-#: every 4 blocks, so 33 is not a period boundary either. It is also well past
-#: the 16-block run a replay commits as one segment, so a rebuild of it has to
-#: batch rather than fitting entirely inside its one-commit-per-block tail --
-#: which is what makes case 7's cadence differ from case 5's.
+#: every 4 blocks, so 33 is not a period boundary either. Long enough that a
+#: replay which folded blocks into shared commits would show up plainly in
+#: rewind_depth, which case 7 asserts.
 CHAIN_LENGTH = 33
 
 #: How many blocks case 6 disconnects, one at a time, before re-connecting them.
@@ -92,11 +93,11 @@ REPLAY_OK_LOG = ("CTAM full-chain replay verified the trunk against the active c
 REPLAY_DIVERGED_LOG = "CTAM full-chain replay diverged"
 
 
-def compute_network_s0(context_size=BNG_FLOOR_CONTEXT_SIZE,
-                       resize_seed_blob_sha256=BNG_RESIZE_SEED_BLOB_SHA256,
-                       seed_empty_trunk=BNG_SEED_EMPTY_TRUNK,
-                       tag=CTAM_TRUNK_S0_TAG_V1):
-    """S0 for this network, from configuration alone. Callable with no arguments.
+def compute_network_s0_hash(context_size=BNG_FLOOR_CONTEXT_SIZE,
+                            resize_seed_blob_sha256=BNG_RESIZE_SEED_BLOB_SHA256,
+                            seed_empty_trunk=BNG_SEED_EMPTY_TRUNK,
+                            tag=CTAM_TRUNK_S0_TAG_V1):
+    """S0's hash for this network, from configuration alone. Callable with no arguments.
 
     The arguments exist so case 2 can perturb one input at a time.
     """
@@ -106,8 +107,8 @@ def compute_network_s0(context_size=BNG_FLOOR_CONTEXT_SIZE,
 
 
 #: Regtest's network identity, pinned so a changed preimage fails at import.
-BNG_REGTEST_NETWORK_S0 = "c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9"
-assert compute_network_s0() == BNG_REGTEST_NETWORK_S0
+BNG_REGTEST_NETWORK_S0_HASH = "c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9"
+assert compute_network_s0_hash() == BNG_REGTEST_NETWORK_S0_HASH
 
 
 class CtamChainedTrunkHashTest(BitcoinTestFramework):
@@ -116,8 +117,8 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         self.setup_clean_chain = True
 
     def run_test(self):
-        self.trunk_chain = []
-        self.trunk_by_height = {}
+        self.trunk_hash_chain = []
+        self.trunk_hash_by_height = {}
         self.a_started_server_reports_its_network_identity()
         self.the_same_identity_computed_from_configuration()
         self.genesis_is_committed_and_undoing_it_reaches_s0()
@@ -141,8 +142,8 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         assert_equal(status["bng_block_hash"], node.getbestblockhash())
         return status
 
-    def record_trunk(self, label, trunk_hash, *, expect_new=True):
-        """Append a trunk state to the chain.
+    def record_trunk_hash(self, label, trunk_hash, *, expect_new=True):
+        """Append one trunk state's hash to the chain.
 
         A commit chains the identity forward, so it can never land on a value
         the trunk already had -- not even when it restores the trunk's bits,
@@ -151,12 +152,12 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         state's recorded identity. Those callers pass expect_new=False and
         assert the exact value.
         """
-        seen = {value: name for name, value in self.trunk_chain}
+        label_by_hash = {value: name for name, value in self.trunk_hash_chain}
         if expect_new:
-            assert trunk_hash not in seen, (
-                f"trunk state '{label}' repeats '{seen.get(trunk_hash)}': {trunk_hash}")
-        self.trunk_chain.append((label, trunk_hash))
-        self.log.info("trunk[%d] %s = %s", len(self.trunk_chain) - 1, label, trunk_hash)
+            assert trunk_hash not in label_by_hash, (
+                f"trunk state '{label}' repeats '{label_by_hash.get(trunk_hash)}': {trunk_hash}")
+        self.trunk_hash_chain.append((label, trunk_hash))
+        self.log.info("trunk[%d] %s = %s", len(self.trunk_hash_chain) - 1, label, trunk_hash)
 
     def a_started_server_reports_its_network_identity(self):
         """Case 1: one /status reply, no computation.
@@ -187,7 +188,7 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         configured for any network. This side reads nothing from the server.
         """
         self.log.info("Case 2: S0 from regtest chain parameters")
-        expected_s0 = compute_network_s0()
+        expected_s0_hash = compute_network_s0_hash()
         status = self.ctam_status(0)
 
         # Checked first so a failure names the config field to edit. The
@@ -196,17 +197,21 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         assert_equal(status["seed_empty_trunk"], BNG_SEED_EMPTY_TRUNK)
         assert_equal(status["min_context_size"], BNG_FLOOR_CONTEXT_SIZE)
 
-        assert_equal(status["network_s0_hash"], expected_s0)
+        assert_equal(status["network_s0_hash"], expected_s0_hash)
 
         self.log.info("Each of the four inputs is load-bearing")
-        for label, wrong in (
-            ("floor context size", compute_network_s0(context_size=BNG_FLOOR_CONTEXT_SIZE + 1)),
-            ("seed blob digest", compute_network_s0(resize_seed_blob_sha256="00" * 32)),
-            ("blob-vs-zeros fill", compute_network_s0(seed_empty_trunk=not BNG_SEED_EMPTY_TRUNK)),
-            ("domain tag", compute_network_s0(tag=b"BNG/CTAM/TrunkS0/2")),
+        for label, wrong_s0_hash in (
+            ("floor context size",
+             compute_network_s0_hash(context_size=BNG_FLOOR_CONTEXT_SIZE + 1)),
+            ("seed blob digest",
+             compute_network_s0_hash(resize_seed_blob_sha256="00" * 32)),
+            ("blob-vs-zeros fill",
+             compute_network_s0_hash(seed_empty_trunk=not BNG_SEED_EMPTY_TRUNK)),
+            ("domain tag",
+             compute_network_s0_hash(tag=b"BNG/CTAM/TrunkS0/2")),
         ):
-            assert wrong != expected_s0, f"changing the {label} did not change S0"
-            assert wrong != status["network_s0_hash"], (
+            assert wrong_s0_hash != expected_s0_hash, f"changing the {label} did not change S0"
+            assert wrong_s0_hash != status["network_s0_hash"], (
                 f"the server matches an S0 computed with the wrong {label}")
 
         assert_equal(self.nodes[0].getblockcount(), 0)
@@ -215,7 +220,7 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         # and was committed when the node connected it, so trunk_hash holds S1
         # and case 3 names it. S0 is where the chain of states starts, and it is
         # the value case 3 returns the trunk to.
-        self.record_trunk("S0", status["network_s0_hash"])
+        self.record_trunk_hash("S0", status["network_s0_hash"])
 
     def genesis_is_committed_and_undoing_it_reaches_s0(self):
         """Case 3: the trunk holds S1 = (0, genesis id), and popping it lands on S0.
@@ -224,7 +229,7 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         """
         self.log.info("Case 3: genesis's commit and its undo")
         node = self.nodes[0]
-        genesis_hash = node.getblockhash(0)
+        genesis_block_hash = node.getblockhash(0)
         url = self.ctam_url(0)
         status = self.ctam_status(0)
 
@@ -233,12 +238,12 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
             "ordinary block and is committed like every other block -- spec/08 §7")
 
         assert_equal(status["bng_height"], 0)
-        assert_equal(status["bng_block_hash"], genesis_hash)
-        assert status["trunk_hash"] != BNG_REGTEST_NETWORK_S0, (
+        assert_equal(status["bng_block_hash"], genesis_block_hash)
+        assert status["trunk_hash"] != BNG_REGTEST_NETWORK_S0_HASH, (
             "the trunk still reports the network identity as its position, so genesis's "
             "commit did not chain the identity")
-        assert not status_is_initial_state(status)
-        self.record_trunk("S1 (genesis)", status["trunk_hash"])
+        assert not ctam_status_s0(status)
+        self.record_trunk_hash("S1 (genesis)", status["trunk_hash"])
 
         assert status["rewind_usable_depth"] >= 1, (
             f"genesis's commit is retained but not rewindable (rewind_depth="
@@ -256,7 +261,7 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
             try:
                 ctam_request(url, f"branches/{branch_key}/rewind", {
                     "tip_height": 0,
-                    "tip_block_hash": genesis_hash,
+                    "tip_block_hash": genesis_block_hash,
                     "tip_context_size": status["context_size"],
                     "back_to_context_size": BNG_FLOOR_CONTEXT_SIZE,
                     "num_of_commits": 1,
@@ -277,12 +282,12 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
                 pass  # already gone once committed
 
         rewound = self.ctam_status(0)
-        assert_equal(rewound["trunk_hash"], BNG_REGTEST_NETWORK_S0)
+        assert_equal(rewound["trunk_hash"], BNG_REGTEST_NETWORK_S0_HASH)
         assert_equal(rewound["bng_height"], None)
         assert_equal(rewound["bng_block_hash"], None)
-        assert status_is_initial_state(rewound)
-        assert_equal(rewound["network_s0_hash"], BNG_REGTEST_NETWORK_S0)
-        self.record_trunk("S0, by undoing genesis", rewound["trunk_hash"], expect_new=False)
+        assert ctam_status_s0(rewound)
+        assert_equal(rewound["network_s0_hash"], BNG_REGTEST_NETWORK_S0_HASH)
+        self.record_trunk_hash("S0, by undoing genesis", rewound["trunk_hash"], expect_new=False)
 
     def a_reset_reaches_s0_from_anywhere(self):
         """Case 4: the same destination by the other road.
@@ -304,8 +309,8 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         self.generate(node, 1)
         self.wait_until(lambda: self.ctam_status(0)["bng_height"] == node.getblockcount())
         moved = self.ctam_status(0)
-        assert not status_is_initial_state(moved)
-        self.record_trunk("mined, before reset", moved["trunk_hash"])
+        assert not ctam_status_s0(moved)
+        self.record_trunk_hash("mined, before reset", moved["trunk_hash"])
 
         reset = ctam_request(url, "admin/reset", {
             "context_size": BNG_FLOOR_CONTEXT_SIZE,
@@ -313,17 +318,17 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
             "bng_block_hash": None,
         })
         assert_equal(reset["status"], "reset")
-        assert_equal(reset["trunk_hash"], BNG_REGTEST_NETWORK_S0)
+        assert_equal(reset["trunk_hash"], BNG_REGTEST_NETWORK_S0_HASH)
 
         after = self.ctam_status(0)
-        assert_equal(after["trunk_hash"], BNG_REGTEST_NETWORK_S0)
+        assert_equal(after["trunk_hash"], BNG_REGTEST_NETWORK_S0_HASH)
         assert_equal(after["bng_height"], None)
         assert_equal(after["bng_block_hash"], None)
-        assert status_is_initial_state(after)
+        assert ctam_status_s0(after)
 
         # Nothing moves the network identity, a reset least of all.
-        assert_equal(after["network_s0_hash"], BNG_REGTEST_NETWORK_S0)
-        self.record_trunk("S0, by reset", after["trunk_hash"], expect_new=False)
+        assert_equal(after["network_s0_hash"], BNG_REGTEST_NETWORK_S0_HASH)
+        self.record_trunk_hash("S0, by reset", after["trunk_hash"], expect_new=False)
 
     def a_mined_chain_visits_one_trunk_state_per_block(self):
         """Case 5: mine to CHAIN_LENGTH one block at a time, recording every state.
@@ -354,15 +359,15 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
             assert_equal(status["rewind_depth"], depth + 1)
             depth = status["rewind_depth"]
 
-            self.trunk_by_height[height] = status["trunk_hash"]
-            self.record_trunk(f"height {height}", status["trunk_hash"])
+            self.trunk_hash_by_height[height] = status["trunk_hash"]
+            self.record_trunk_hash(f"height {height}", status["trunk_hash"])
 
         assert_equal(node.getblockcount(), CHAIN_LENGTH)
-        assert_equal(self.trunk_by_height[CHAIN_LENGTH], self.ctam_status(0)["trunk_hash"])
-        # record_trunk() already rejects a repeat against everything this file
+        assert_equal(self.trunk_hash_by_height[CHAIN_LENGTH], self.ctam_status(0)["trunk_hash"])
+        # record_trunk_hash() already rejects a repeat against everything this file
         # has seen; this says the same thing about the map the next two cases
         # index into, so a comparison there cannot pass against the wrong height.
-        assert_equal(len(set(self.trunk_by_height.values())), len(self.trunk_by_height))
+        assert_equal(len(set(self.trunk_hash_by_height.values())), len(self.trunk_hash_by_height))
 
     def the_same_blocks_re_connected_reach_the_same_trunk_states(self):
         """Case 6: disconnect REBUILD_SPAN blocks one at a time, then re-connect them.
@@ -384,31 +389,32 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         self.log.info("Case 6: %d blocks disconnected one at a time and re-connected",
                       REBUILD_SPAN)
         node = self.nodes[0]
-        tip = node.getbestblockhash()
+        tip_block_hash = node.getbestblockhash()
 
         # Read the ids before invalidating anything: past the first disconnect
         # these heights are off the end of the active chain and getblockhash()
         # refuses them.
-        block_ids = {h: node.getblockhash(h)
-                     for h in range(REBUILD_SPAN_BASE, CHAIN_LENGTH + 1)}
+        block_hash_by_height = {h: node.getblockhash(h)
+                                for h in range(REBUILD_SPAN_BASE, CHAIN_LENGTH + 1)}
 
         for height in range(CHAIN_LENGTH, REBUILD_SPAN_BASE - 1, -1):
-            node.invalidateblock(block_ids[height])
+            node.invalidateblock(block_hash_by_height[height])
             assert_equal(node.getblockcount(), height - 1)
             status = self.trunk_at_tip()
-            assert_equal(status["trunk_hash"], self.trunk_by_height[height - 1])
-        self.record_trunk(f"height {REBUILD_SPAN_BASE - 1}, by disconnecting {REBUILD_SPAN} blocks",
-                          self.ctam_status(0)["trunk_hash"], expect_new=False)
+            assert_equal(status["trunk_hash"], self.trunk_hash_by_height[height - 1])
+        self.record_trunk_hash(
+            f"height {REBUILD_SPAN_BASE - 1}, by disconnecting {REBUILD_SPAN} blocks",
+            self.ctam_status(0)["trunk_hash"], expect_new=False)
 
-        node.reconsiderblock(block_ids[REBUILD_SPAN_BASE])
+        node.reconsiderblock(block_hash_by_height[REBUILD_SPAN_BASE])
         self.wait_until(lambda: node.getblockcount() == CHAIN_LENGTH)
-        assert_equal(node.getbestblockhash(), tip)
+        assert_equal(node.getbestblockhash(), tip_block_hash)
 
         rebuilt = self.trunk_at_tip()
-        assert_equal(rebuilt["trunk_hash"], self.trunk_by_height[CHAIN_LENGTH])
+        assert_equal(rebuilt["trunk_hash"], self.trunk_hash_by_height[CHAIN_LENGTH])
         assert_equal(rebuilt["context_size"], BNG_FLOOR_CONTEXT_SIZE)
-        self.record_trunk(f"height {CHAIN_LENGTH}, re-connected",
-                          rebuilt["trunk_hash"], expect_new=False)
+        self.record_trunk_hash(f"height {CHAIN_LENGTH}, re-connected",
+                               rebuilt["trunk_hash"], expect_new=False)
 
     def a_saved_trunk_is_reset_and_rebuilt_from_the_block_index(self):
         """Case 7: save the trunk, reset it to S0, rebuild the chain from the index.
@@ -417,18 +423,19 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         makes that true, and the saved checkpoint is deliberately left unread:
         it is there to be compared against, not restored from.
 
-        Two things come back, and separating them is the point.
+        Two things come back, and both are asserted.
 
         - The chain does. Every id at every height is re-derived through CTAM
           from S0 and comes back identical, and the audit re-proves each block
           against the state the rebuild produced for its parent -- a single bit
           the rebuild reproduced differently would flip a digest and miss its
           target. That is the reproducibility claim consensus rests on.
-        - The identity does not. The rebuild commits in batched segments while
-          the chain was mined one commit per block, and the identity chains one
-          link per commit, so the same chain over a different mutation history
-          gets a different value. Case 6 is the same chain at the same cadence,
-          and there the identity does come back.
+        - The identity does too, and only because the cadence matches. The
+          replay commits one block at a time, as mining did, so it folds the
+          same number of links over the same per-block deltas. A replay that
+          batched would reproduce the chain and not the identity; that is not a
+          defect in the identity, it is what a history commitment is for. See
+          architecture/16-trunk-hash-and-overlays.md.
 
         Runs last: it takes the node down, restarts it under -ctamverifychain,
         and leaves the chain one block longer than the cases above assume.
@@ -436,9 +443,9 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         self.log.info("Case 7: the trunk saved, reset to S0, and rebuilt from the block index")
         node = self.nodes[0]
         url = self.ctam_url(0)
-        tip = node.getbestblockhash()
-        block_ids = [node.getblockhash(h) for h in range(CHAIN_LENGTH + 1)]
-        mined = self.trunk_by_height[CHAIN_LENGTH]
+        tip_block_hash = node.getbestblockhash()
+        block_hashes = [node.getblockhash(h) for h in range(CHAIN_LENGTH + 1)]
+        mined_trunk_hash = self.trunk_hash_by_height[CHAIN_LENGTH]
 
         # The node repairs a trunk that moved out from under it as soon as it
         # needs one, so it goes down before the reset rather than after, and the
@@ -448,8 +455,8 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         saved = ctam_request(url, "admin/state/save", {"fsync": True})
         assert_equal(saved["status"], "saved")
         assert_equal(saved["checkpoint_height"], CHAIN_LENGTH)
-        assert_equal(saved["checkpoint_block_hash"], tip)
-        assert_equal(saved["trunk_hash"], mined)
+        assert_equal(saved["checkpoint_block_hash"], tip_block_hash)
+        assert_equal(saved["trunk_hash"], mined_trunk_hash)
 
         reset = ctam_request(url, "admin/reset", {
             "context_size": BNG_FLOOR_CONTEXT_SIZE,
@@ -457,15 +464,15 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
             "bng_block_hash": None,
         })
         assert_equal(reset["status"], "reset")
-        assert_equal(reset["trunk_hash"], BNG_REGTEST_NETWORK_S0)
-        assert reset["trunk_hash"] != mined, (
+        assert_equal(reset["trunk_hash"], BNG_REGTEST_NETWORK_S0_HASH)
+        assert reset["trunk_hash"] != mined_trunk_hash, (
             f"a reset of a {CHAIN_LENGTH}-block trunk left the identity where it was")
 
         cleared = self.ctam_status(0)
-        assert status_is_initial_state(cleared)
+        assert ctam_status_s0(cleared)
         assert_equal(cleared["bng_height"], None)
         assert_equal(cleared["bng_block_hash"], None)
-        self.record_trunk("S0, before the rebuild", cleared["trunk_hash"], expect_new=False)
+        self.record_trunk_hash("S0, before the rebuild", cleared["trunk_hash"], expect_new=False)
 
         # The reset is in memory only, so the checkpoint on disk still names the
         # trunk that was there. The rebuild below does not read it: alignment
@@ -473,8 +480,8 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         assert_equal(cleared["state_in_sync"], False)
         on_disk = ctam_request(url, "admin/state")
         assert_equal(on_disk["checkpoint_height"], CHAIN_LENGTH)
-        assert_equal(on_disk["checkpoint_block_hash"], tip)
-        assert_equal(on_disk["trunk_hash"], mined)
+        assert_equal(on_disk["checkpoint_block_hash"], tip_block_hash)
+        assert_equal(on_disk["trunk_hash"], mined_trunk_hash)
 
         with node.assert_debug_log(expected_msgs=[REPLAY_SAVED_LOG, REPLAY_OK_LOG],
                                    unexpected_msgs=[REPLAY_DIVERGED_LOG],
@@ -483,37 +490,33 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
 
         self.log.info("The chain is reproduced: same tip, same id at every height")
         assert_equal(node.getblockcount(), CHAIN_LENGTH)
-        assert_equal(node.getbestblockhash(), tip)
-        assert_equal([node.getblockhash(h) for h in range(CHAIN_LENGTH + 1)], block_ids)
+        assert_equal(node.getbestblockhash(), tip_block_hash)
+        assert_equal([node.getblockhash(h) for h in range(CHAIN_LENGTH + 1)], block_hashes)
 
         rebuilt = self.trunk_at_tip()
         assert_equal(rebuilt["context_size"], BNG_FLOOR_CONTEXT_SIZE)
         assert_equal(rebuilt["state_in_sync"], True)
-        assert not status_is_initial_state(rebuilt)
+        assert not ctam_status_s0(rebuilt)
 
-        # The cadence the identity difference rests on, measured rather than
+        # The cadence the identity equality rests on, measured rather than
         # assumed: the reset cleared the journal, so every retained operand
-        # below was pushed by this rebuild, and there are fewer of them than
-        # there are blocks.
-        assert_greater_than(CHAIN_LENGTH, rebuilt["rewind_depth"])
+        # below was pushed by this rebuild -- one per block, genesis included.
+        assert_equal(rebuilt["rewind_depth"], CHAIN_LENGTH + 1)
 
-        self.log.info("The trunk identity is not reproduced, and that is correct")
-        assert rebuilt["trunk_hash"] != mined, (
-            "the rebuilt trunk reports the identity the mined chain had. That is only possible if "
-            "the rebuild now commits once per block, matching the mining cadence -- a legitimate "
-            "thing to do, but a cost change worth deciding rather than discovering here. Confirm "
-            "it is intended, then update this case, ctam_reindex_state_identity.py and the "
-            "commit-cadence qualification in doc/ctam/state-algebra.md §6.")
-        self.record_trunk(f"height {CHAIN_LENGTH}, rebuilt from the block index",
-                          rebuilt["trunk_hash"])
+        self.log.info("The trunk identity is reproduced: same chain, same cadence, same value")
+        assert_equal(rebuilt["trunk_hash"], mined_trunk_hash)
+        # Not a new state, the same one reached a second way -- so this asserts
+        # the value rather than appending a fresh link.
+        self.record_trunk_hash(f"height {CHAIN_LENGTH}, rebuilt from the block index",
+                               rebuilt["trunk_hash"], expect_new=False)
 
         # The rebuilt trunk is not merely self-consistent: it is the state the
         # next block has to be mined against.
         self.generate(node, 1)
         extended = self.trunk_at_tip()
         assert_equal(extended["bng_height"], CHAIN_LENGTH + 1)
-        self.record_trunk(f"height {CHAIN_LENGTH + 1}, mined on the rebuilt trunk",
-                          extended["trunk_hash"])
+        self.record_trunk_hash(f"height {CHAIN_LENGTH + 1}, mined on the rebuilt trunk",
+                               extended["trunk_hash"])
 
 
 if __name__ == "__main__":

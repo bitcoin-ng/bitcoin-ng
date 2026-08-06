@@ -479,18 +479,19 @@ C++ suite: **160/160**, one suite more than before this change.
 **Open, and deliberately so**
 
 - The missing-`seed_empty_trunk` parse error is unpinned (§2.3).
-- **Whether a reindex reproduces the same trunk *state* is still unverified, and `trunk_hash`
-  cannot verify it.** The obvious check was written, run, and refuted its own premise: a rebuild
-  batches its commits (30 blocks in 8 commits, per the node's own log) while a normal sync commits
-  once per block, and `trunk_hash` chains **per commit** over a digest of that commit's delta. The
-  identity therefore differs by design for the same chain. What is now pinned by
+- **`trunk_hash` comparison is conditional on commit cadence, and BNG now satisfies the
+  condition.** The check that found this was written here, run, and initially recorded the
+  divergence as correct: the rebuild folded sixteen commits into one while sync committed per
+  block, and `trunk_hash` chains **per commit** over a digest of that commit's delta. The cadence
+  was changed rather than the expectation, so
   [`ctam_reindex_state_identity.py`](../../../../../test/functional/ctam_reindex_state_identity.py)
-  is that every block id survives a reindex, plus the cadence difference itself. Closing the
-  remaining gap would need a digest of the trunk bits, which CTAM declines to expose on cost
-  grounds. See [`../tests/trunk-hash-test-reaudit.md`](../tests/trunk-hash-test-reaudit.md) §2.1.
-- **`trunk_hash` must never be compared across nodes**, or against a value recorded before a
-  reindex. CTAM-0008's "cross-node agreement" holds only for equal commit cadence, and a reindexed
-  node does not have it. `(height, block_hash)` remains the only cross-node identity.
+  now asserts a reindexed chain and a mined chain report the *same* identity. See
+  [`../architecture/16-trunk-hash-and-overlays.md`](../architecture/16-trunk-hash-and-overlays.md)
+  and [`../tests/trunk-hash-test-reaudit.md`](../tests/trunk-hash-test-reaudit.md) §2.1.
+  What remains unavailable is a digest of the trunk *bits*; nothing here needs it.
+- **A `trunk_hash` comparison across nodes carries an assumption** — that both committed the same
+  way — where `(height, block_hash)` carries none. Both hold within BNG; prefer the second when
+  the question is "do these two hold the same chain".
 - The fixture-regeneration guard (that document's §5.5) is not written. It is the item that turns
   "audit each regenerated fixture" into "cannot recur".
 - Everything in §10.

@@ -47,7 +47,7 @@ import sys
 from pathlib import Path
 
 from test_framework.ctam_trunk_identity import (
-    status_is_initial_state,
+    ctam_status_s0,
 )
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
@@ -59,28 +59,17 @@ from test_framework.util import (
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ctam"))
 from ctam_server_bootstrap import ctam_status  # noqa: E402
 
-# Deep enough that a reconcile has to *fast-forward*, not just replay block by
-# block. ReplayAndCommitRun() batches a replay run into context-homogeneous
-# segments of at most MAX_REPLAY_SEGMENT_BLOCKS (16) and commits each segment
-# once, but deliberately leaves the final 16 blocks one commit each so ordinary
-# rewinds stay available. A run of 16 or fewer blocks is therefore *entirely*
-# granular tail and never exercises the batching at all -- which is what an
-# earlier 12-block version of this test was quietly doing.
-#
-# 40 puts every from-genesis reconcile here well past that threshold. Segments
-# also break at difficulty epochs, and regtest retargets every 4 blocks
-# (nPowTargetTimespan / nPowTargetSpacing in CRegTestParams), so the batched
-# head is many short segments rather than a few long ones. Either way it is
-# strictly fewer commits than blocks, which is what assert_fast_forwarded()
-# measures.
+# Deep enough that a reconcile is a real run rather than a couple of blocks,
+# and deep enough to cross several difficulty epochs -- regtest retargets every
+# 4 blocks (nPowTargetTimespan / nPowTargetSpacing in CRegTestParams), so a
+# 40-block chain carries context-size transitions for the replay to apply in
+# order. Well inside the journal depth, so assert_replayed_per_block() is
+# comparing against a window that never truncates.
 INITIAL_BLOCKS = 40
 
-# How far the CTAM server's restored checkpoint lags the node in the stale-snapshot
-# subtest. Comfortably above MAX_REPLAY_SEGMENT_BLOCKS so the *startup*
-# reconcile, not just the live-node repair, has a run long enough to batch --
-# and enough above it that the batched head is many segments rather than one or
-# two, so the assertion is not one epoch-boundary shift away from a spurious
-# failure. At 20 this was 20 blocks into 18 commits; at 32 the margin is wide.
+# How far the CTAM server's restored checkpoint lags the node in the
+# stale-snapshot subtest. Long enough that the *startup* reconcile, not just
+# the live-node repair, replays a substantial run.
 STALE_LAG_BLOCKS = 32
 
 # How many recent blocks each restart re-proves from disk against the
@@ -149,30 +138,25 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
     def rewind_depth(self):
         return ctam_status(self.url)["rewind_depth"]
 
-    def assert_fast_forwarded(self, blocks_replayed, depth_before=0):
-        """The reconcile committed segments, not one branch per block.
+    def assert_replayed_per_block(self, blocks_replayed, depth_before=0):
+        """The reconcile left one rewind operand per block it replayed.
 
-        CTAM retains exactly one rewind operand per commit, so rewind_depth
-        counts commits. Ordinary mining commits every block one at a time and
-        leaves depth == height; a reconcile that batched its replay leaves
-        strictly fewer operands than the blocks it replayed. That difference is
-        the whole observable effect of the fast-forward, and it is what
-        distinguishes it from a replay that merely happened to converge.
+        CTAM retains exactly one operand per commit, so rewind_depth counts
+        commits. A replay commits one block at a time -- the same cadence
+        mining and connect use -- so a reconcile of N blocks adds N operands
+        and the journal stays block-granular all the way down. A replay that
+        folded blocks into shared commits would add fewer, and would leave
+        heights inside a fold with no operand to rewind to.
 
-        Asserted as an inequality rather than an exact count on purpose: the
-        segment length depends on MAX_REPLAY_SEGMENT_BLOCKS, on difficulty
-        epoch boundaries and on context-size changes, none of which this test
-        should pin.
+        This is the cadence that also makes the replayed trunk's identity equal
+        the mined one's; see
+        doc/bng/gip/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md.
         """
         depth = self.rewind_depth()
         added = depth - depth_before
-        assert added < blocks_replayed, (
-            f"reconcile replayed {blocks_replayed} block(s) but added {added} rewind "
-            f"operand(s) (depth {depth_before} -> {depth}): every block was committed "
-            f"separately, so no segment was fast-forwarded"
-        )
+        assert_equal(added, blocks_replayed)
         self.log.info(
-            f"  fast-forwarded {blocks_replayed} block(s) into {added} commit(s)")
+            f"  replayed {blocks_replayed} block(s) into {added} commit(s), one each")
 
     def restart_node_checked(self, *, extra_args=None):
         """Restart bitcoind and assert it did the full CTAM startup sequence."""
@@ -206,10 +190,13 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
         self.wait_trunk_at_tip()
         self.assert_persisted_at_tip()
 
-        # The control for every fast-forward assertion below: mining commits
-        # one block at a time, so a chain built by mining has exactly as many
-        # rewind operands as it has blocks. Anything fewer, later, is batching.
-        assert_equal(self.rewind_depth(), INITIAL_BLOCKS)
+        # The control for every replay assertion below: mining commits one
+        # block at a time, so a chain built by mining has exactly as many rewind
+        # operands as it has committed blocks. Genesis is one of those blocks --
+        # it is mined, CTA-hashed and committed like any other when the node
+        # connects it -- so a chain of height INITIAL_BLOCKS has
+        # INITIAL_BLOCKS + 1 commits behind it.
+        assert_equal(self.rewind_depth(), INITIAL_BLOCKS + 1)
 
     def subtest_ctam_server_restart_under_live_node(self):
         self.log.info("CTAM server restarts cleanly under a live node: it returns at the node's tip")
@@ -266,7 +253,7 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
         self.assert_persisted_at_tip()
 
     def subtest_ctam_server_restart_with_wiped_state(self):
-        self.log.info("CTAM server returns at the genesis zero state: the node rebuilds the whole trunk")
+        self.log.info("CTAM server returns at the initial state S0: the node rebuilds the whole trunk")
         height = self.node.getblockcount()
 
         self.restart_ctam_server(0, kill=True, wipe_state=True)
@@ -274,7 +261,7 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
         # No checkpoint, no rewind history: EnsureCtamAlignedTo has nothing to
         # rewind to and must take the reset-and-replay-from-genesis path.
         assert_equal(self.trunk(), (None, None))
-        assert status_is_initial_state(ctam_status(self.url))
+        assert ctam_status_s0(ctam_status(self.url))
         assert_equal(self.rewind_depth(), 0)
 
         self.generate(self.node, 1)
@@ -282,10 +269,11 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
         self.wait_trunk_at_tip()
         self.assert_persisted_at_tip()
 
-        # The deepest reconcile there is -- the entire chain, from nothing --
-        # and the one where fast-forwarding actually pays. Everything up to the
-        # last 16 blocks should have arrived in batched segments.
-        self.assert_fast_forwarded(height + 1)
+        # The deepest reconcile there is: the entire chain, from nothing. The
+        # repair replays genesis..height -- height + 1 blocks, since genesis is
+        # one of them -- and the block just mined is committed on top of that,
+        # one operand each.
+        self.assert_replayed_per_block(height + 2)
 
     def subtest_node_restart_with_live_ctam_server(self):
         self.log.info("Node restarts against an already-aligned CTAM server: the chain comes back")
@@ -343,9 +331,8 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
 
         # The restored trunk is a strict ancestor of the node's chain, so
         # alignment replays forward from the checkpoint without rewinding
-        # anything -- and batches that run, since it is longer than the
-        # granular tail.
-        self.assert_fast_forwarded(STALE_LAG_BLOCKS, depth_before)
+        # anything, adding one operand per block it replays.
+        self.assert_replayed_per_block(STALE_LAG_BLOCKS, depth_before)
 
     def subtest_node_restart_with_ctam_server_ahead(self):
         self.log.info("Node restarts against a CTAM server ahead of its chain: alignment rewinds")
@@ -398,9 +385,11 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
 
         # A reachable CTAM server is mandatory on every path: without one the
         # node cannot prove or verify anything, so starting "degraded" is not
-        # an option it has.
+        # an option it has. The handshake runs before trunk alignment, so the
+        # error names the missing server rather than the alignment that could
+        # not be attempted without one.
         self.node.assert_start_raises_init_error(
-            expected_msg="Failed to align CTAM trunk state to the active chain",
+            expected_msg="No CTAM server at",
             match=ErrorMatch.PARTIAL_REGEX,
         )
 

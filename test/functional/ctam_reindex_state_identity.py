@@ -2,46 +2,37 @@
 # Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""What survives a reindex: block identity does, trunk identity does not.
+"""What survives a reindex: block identity and trunk identity both do.
 
 A `-reindex` re-derives every block id by replaying the chain through CTAM
-(`CtamChainRebuild`). The question this test exists to answer is whether the
-rebuilt trunk is the *same state* the original sync left behind, or merely one
-the node is willing to accept.
+(`CtamChainRebuild`). This test establishes that the rebuilt trunk is the same
+state the original sync left behind, by both measures the node has:
 
-The answer is more interesting than either option, and it is the reason this
-test is written down rather than left as a one-off experiment:
+- **Block ids are identical.** Same chain, same tip, same work at every height.
+- **`trunk_hash` is identical.** It chains one link per **commit**, over a
+  digest of the delta that commit applied (CTAM-0008 §2). Both paths commit one
+  block at a time -- mining commits the winning overlay, the rebuild commits on
+  every `Accept` -- so both fold the same number of links over the same
+  per-block deltas and land on the same value.
 
-- **Block ids are identical.** Same chain, same tip, same work. That is the
-  consensus-relevant property and it holds.
-- **`trunk_hash` is different**, and *correctly so*. It chains one link per
-  **commit**, over a digest of the delta that commit applied (CTAM-0008 §2). A
-  normal sync commits once per block via `CommitConnectedBlock`; a rebuild
-  batches, committing N blocks in far fewer commits. Two different mutation
-  histories that leave byte-identical trunks therefore get different
-  identities — which is precisely what a chained delta hash is *for*, and what
-  a hash of the resulting state could not do.
-
-**Consequence, and it qualifies a claim made upstream.** CTAM-0008 lists
+That second one is what makes `trunk_hash` usable across nodes. CTAM-0008 lists
 "cross-node agreement: two CTAM instances that replayed the same chain must
-report the same `trunk_hash`". That holds only when both replayed with the same
-*commit cadence*. A reindexed node and a normally-synced node hold the same
-chain, the same block ids and the same trunk bits, and report different
-`trunk_hash` values. BNG must therefore never compare `trunk_hash` **across**
-nodes, or against a value recorded before a reindex, to decide whether two
-nodes agree — `(height, block_hash)` remains the only cross-node identity.
+report the same `trunk_hash`", and it holds because BNG has exactly one commit
+cadence. A reindexed node and a normally-synced node holding the same chain are
+comparable by identity, not only by `(height, block_hash)`.
 
-**What this leaves open.** Because of the above, `trunk_hash` cannot answer "did
-the rebuild reproduce the same trunk state?". Nothing currently can: CTAM
-deliberately exposes no digest of the trunk bits, on cost grounds (2^context_size
-bits, 16 MiB at the floor). See
-doc/bng/gip/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md §3.1.
+The equality rests on that cadence and on nothing else, which is why this test
+asserts it rather than settling for matching block ids: folding several blocks
+into one commit reproduces the same trunk *bits* and the same ids while
+producing a different identity. See
+doc/bng/gip/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md.
 """
 
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
-# Enough commits that the rebuild has to batch, few enough to stay cheap.
+# Long enough that a batched rebuild would have had to fold several blocks into
+# one commit, so the equality below is not vacuous.
 CHAIN_BLOCKS = 30
 
 
@@ -67,11 +58,13 @@ class CtamReindexStateIdentityTest(BitcoinTestFramework):
     def run_test(self):
         node = self.nodes[0]
 
-        self.log.info("A fresh node's CTAM server is at the initial trunk state S0")
-        # Computed from chainparams rather than taken on faith. Because the seed
-        # blob digest and the blob-vs-zeros fill are S0 inputs, this also proves
-        # the server is configured for *this network*.
-        self.assert_ctam_initial_state(0)
+        self.log.info("Before mining, the trunk holds S1: genesis committed, nothing else")
+        # Not S0. A clean-chain node connects genesis during init, and the
+        # startup alignment to the active tip commits it (CommitCtamGenesis in
+        # src/node/ctam_sync.cpp), so the trunk is one commit along before the
+        # first RPC returns. No test mines genesis: its id is a chainparams
+        # constant that CTAM re-derives and checks against.
+        self.assert_ctam_at_genesis(0)
 
         self.log.info("Mine %d blocks one at a time, recording every trunk state", CHAIN_BLOCKS)
         per_height = {}
@@ -92,6 +85,11 @@ class CtamReindexStateIdentityTest(BitcoinTestFramework):
         trunk_hash_before = per_height[CHAIN_BLOCKS]
 
         self.log.info("Reindex: every block id is re-derived through CTAM from scratch")
+        # The rebuild resets the trunk to S0 and re-commits genesis before
+        # replaying height 1 onward, so this reruns the whole history instead of
+        # fast-forwarding from what the trunk already held. That pass through S0
+        # is not observable from here: it happens on the initload thread while
+        # the node is still starting.
         self.restart_node(0, extra_args=["-reindex"])
 
         self.log.info("Block identity survives: same tip, same id at every height")
@@ -102,23 +100,8 @@ class CtamReindexStateIdentityTest(BitcoinTestFramework):
         rebuilt_height, trunk_hash_after = self.trunk_at_tip()
         assert_equal(rebuilt_height, CHAIN_BLOCKS)
 
-        self.log.info("Trunk identity does not survive, and that is correct")
-        # A rebuild batches its commits; the original sync committed once per
-        # block. trunk_hash chains one link per commit over a digest of that
-        # commit's delta, so the two histories cannot produce the same value
-        # even though they produce the same trunk bits and the same block ids.
-        #
-        # If this assertion ever *fails* -- the hashes matching -- the rebuild's
-        # commit cadence has changed to one-per-block. That is a legitimate thing
-        # to do, but it is a cost change worth noticing deliberately rather than
-        # discovering here, so the test says so instead of quietly passing.
-        assert trunk_hash_after != trunk_hash_before, (
-            "the reindexed trunk reports the same identity as the original sync. That is only "
-            "possible if the rebuild now commits once per block, matching the sync's cadence -- "
-            "which changes the cost of a reindex. Confirm that is intended, then update this test "
-            "and the 'cross-node agreement' qualification in "
-            "doc/bng/gip/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md."
-        )
+        self.log.info("Trunk identity survives too: the rebuild committed at the same cadence")
+        assert_equal(trunk_hash_after, trunk_hash_before)
 
         self.log.info("The rebuilt trunk still chains normally: mine on top of it")
         self.generate(node, 1)
@@ -128,7 +111,7 @@ class CtamReindexStateIdentityTest(BitcoinTestFramework):
             "committing a block did not move the trunk identity"
         )
 
-        self.log.info("Block identity survived; trunk identity did not, as designed")
+        self.log.info("Block identity and trunk identity both survived a full rebuild")
 
 
 if __name__ == "__main__":

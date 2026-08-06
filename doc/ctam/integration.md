@@ -75,14 +75,16 @@ digest that fails `CheckHeaderProofOfWork()` against the trusted period requirem
 
 ## Forward catch-up
 
-`CtamRestClient::ReplayAndCommitRun()` ([`ctam_client.cpp:974`](../../src/crypto/ctam_client.cpp))
-is the segmented fast-forward described in
-[OUC-002](orchestration/OUC-002-branch-fast-forward/README.md), not a branch-commit loop. Within
-a segment it chains one branch via `clone_from` and deletes each spent branch; it commits once
-per segment. A segment ends at `MAX_REPLAY_SEGMENT_BLOCKS = 16`, at a caller-marked epoch
-boundary, or at a context-size change — and the final 16 blocks stay one commit each, so
-near-tip rewinds keep block granularity. A context transition must be consumed by its own
-segment's checkpoint commit; the post-commit status check enforces that.
+`CtamRestClient::ReplayAndCommitRun()` ([`ctam_client.cpp`](../../src/crypto/ctam_client.cpp)) is
+the fast-forward described in [OUC-002](orchestration/OUC-002-branch-fast-forward/README.md). It
+replays oldest-first and commits **one block at a time**: each step is hashed on its own overlay
+over the trunk its predecessor committed — no `clone_from`, and no branch to delete, since a commit
+clears the registry — and committed under that block's own `(height, block_hash)`. That is the
+cadence the tip moves at, which is what makes a replayed chain and a mined chain report the same
+`trunk_hash`
+([16-trunk-hash-and-overlays.md](../bng/gip/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md)).
+A context transition must be consumed by its own block's checkpoint commit; the post-commit status
+check enforces that.
 
 ## Gap from the expected state
 
@@ -97,7 +99,7 @@ segment's checkpoint commit; the post-commit status check enforces that.
 | A header whose parent is behind the trunk verifies without mutation. | Implemented by `RewindBranch()` on a disposable branch, bounded by `rewind_usable_depth`. |
 | Read-only/hash calls fail closed if the trunk commits mid-sequence. | Implemented: every hash carries `expect_height` + `expect_block_hash`, and `TRUNK_MOVED` rebuilds once. |
 | Reorg adoption can atomically replace a retained suffix. | Implemented by `CommitReorgPivot()`. |
-| Catch-up is O(segments), not O(blocks), in commits. | Implemented by `ReplayAndCommitRun()`. |
+| Catch-up commits at the same cadence as the tip, so its identity is reproducible. | Implemented by `ReplayAndCommitRun()`: one hash, one commit. Batching the *calls* server-side is the open follow-up (GIP-0003 STATUS X-11). |
 
 ### Still open
 
@@ -108,9 +110,10 @@ segment's checkpoint commit; the post-commit status check enforces that.
 - **The startup PoW recheck** deleted from `LoadBlockIndexGuts` has not been replaced. It must
   come back as the full work check over the last N blocks via `VerifyHeader()`, bounded by
   `rewind_usable_depth`, run after `LoadBlockIndex` rather than inside the leveldb iteration.
-- **`MAX_REPLAY_SEGMENT_BLOCKS` vs. the rewind depth.** The journal is now 288 deep but the
-  granular tail is still 16. Whether they should match is open — priced, not decided
-  ([`add-block-height-into-header.md` §4.4](../bng/gip/GIP-0003-dual-mining-difficulty/spec/04-header-format.md)).
+- **The cost of committing per block is unmeasured.** One commit per block is one `save_state()`
+  per block, and that write is what the per-commit figure is made of. A CTAM-side run endpoint
+  applying N discrete commits with one save would remove it without changing a single link in the
+  identity chain — GIP-0003 STATUS X-10 (price it) and X-11 (the endpoint).
 - **Job staleness signalling.** How a mining job becomes *known-stale* to BNG is still open; see
   [OUC-004](orchestration/OUC-004-trunk-commit-impact/README.md).
 - **Functional-test status.** The suite has not been re-run since the header change invalidated

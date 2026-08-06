@@ -281,7 +281,7 @@ Four points where the implementation had to decide something the spec left open:
   completes by replaying forward. There is no separate restore path to get wrong.
 
 The walk is chunked at 4096 blocks per `cs_main` acquisition to bound the driver's own memory; that
-is invisible to CTAM, which still segments commits by `MAX_REPLAY_SEGMENT_BLOCKS`.
+is invisible to CTAM, which commits one block at a time whatever size the chunk is.
 
 **Prerequisite OP8 (replay determinism), settled here.** §8.7 required bit-identical replay to be
 shown before this operation is offered, since it destroys a working trunk before building its
@@ -443,13 +443,16 @@ trunk is aligned and no peer can move the chain yet:
   open GIP-0003 question). `AdminReset` no longer accepts BNG checkpoint metadata — CTAM 0.5
   forbids labelling a freshly seeded trunk — and gained `persist`.
 - **Persistence**: `AdminState`, `AdminSaveState`, `AdminLoadState`.
-- **`ReplayAndCommitRun(run, observe_step = {})`**: oldest-first replay chained with `clone_from`,
-  committed in context-homogeneous segments of at most `MAX_REPLAY_SEGMENT_BLOCKS = 16`. Every
-  epoch boundary and context transition ends a segment; the last 16 blocks stay one commit each so
-  normal near-tip rewinds keep block granularity.
+- **`ReplayAndCommitRun(run, observe_step = {})`**: oldest-first replay, **one commit per header**.
+  Each step is hashed on its own overlay over the trunk its predecessor committed, then committed
+  under that block's own `(height, block_hash)` — the cadence every tip-moving path already had, so
+  a replayed chain and a mined chain reach the same `trunk_hash`
+  ([architecture/16-trunk-hash-and-overlays.md](architecture/16-trunk-hash-and-overlays.md)). A
+  context transition is applied to the live trunk immediately before the step that needs it and
+  consumed by that step's commit.
   The optional `ReplayStepObserver` sees each step with the CTA-SHA256 digest CTAM produced for it,
-  before that step's segment commits; throwing from it aborts the run and releases the in-flight
-  branch. Reconciliation passes nothing and discards the digests — it is rebuilding a derived cache
+  before that step commits; throwing from it aborts the run and releases the in-flight branch.
+  Reconciliation passes nothing and discards the digests — it is rebuilding a derived cache
   from headers already checked. Only the full-chain audit (§2.5.1) passes one.
 - `CtamTrunkMatchesBlock(status, height, hash, ctx_size)` — shared by mining's already-committed
   shortcut and sync's idempotent commit/rewind checks.
@@ -476,8 +479,10 @@ What did change on this side is the test bootstrap. `test/ctam/ctam_server_boots
 swing the context size inside the window and truncate it anyway, and the framework runs one daemon
 per node — at 288 that is ~550 MiB each rather than ~60 MiB, measured in §4.2.3.
 
-`MAX_REPLAY_SEGMENT_BLOCKS` stays 16. Making the granular replay tail equal the rewind depth is a
-separate open question (§4.4 / Q2).
+The window is block-granular for its whole depth: every committed block gets its own journal
+operand, because every path that moves the trunk commits one block at a time
+([architecture/16-trunk-hash-and-overlays.md](architecture/16-trunk-hash-and-overlays.md) §6). A
+288-entry window is a 288-block window, which is what §4.4 / Q2 asked for.
 
 ---
 

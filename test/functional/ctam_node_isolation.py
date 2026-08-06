@@ -42,7 +42,7 @@ import sys
 from pathlib import Path
 
 from test_framework.ctam_trunk_identity import (
-    status_is_initial_state,
+    ctam_status_network_matches,
 )
 from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal, ctam_port
@@ -147,16 +147,27 @@ class CtamNodeIsolationTest(BitcoinTestFramework):
         assert_equal(len(pids), self.num_nodes)
         assert_equal(len(state_dirs), self.num_nodes)
 
-        self.log.info("Every daemon starts at the same genesis zero state")
+        self.log.info("Every daemon starts at the same genesis trunk state S1")
+        genesis_hash = self.nodes[0].getblockhash(0)
+        genesis_trunk_hashes = set()
         for url in urls:
             status = ctam_status(url)
             assert_equal(status["status"], "running")
-            # S0 is computed here, not taken on faith -- so this also proves
-            # every daemon holds this network's seed blob, since the blob
-            # digest and the blob-vs-zeros fill are both S0 inputs.
-            assert status_is_initial_state(status)
-            assert_equal(status["bng_height"], None)
-            assert_equal(status["bng_block_hash"], None)
+            # This network's S0 is computed here, not taken on faith -- so this
+            # also proves every CTAM server holds this network's seed blob, since
+            # the blob digest and the blob-vs-zeros fill are both S0 inputs.
+            assert ctam_status_network_matches(status)
+            # Genesis is an ordinary block: each node connected it at startup
+            # and committed it, so every daemon sits one commit off S0 rather
+            # than at it. Same block over the same S0 is the same commit, so the
+            # three identities must be equal -- which is the stronger baseline
+            # for the divergence measured below.
+            assert_equal(status["bng_height"], 0)
+            assert_equal(status["bng_block_hash"], genesis_hash)
+            assert status["trunk_hash"] != status["network_s0_hash"]
+            genesis_trunk_hashes.add(status["trunk_hash"])
+        assert_equal(len(genesis_trunk_hashes), 1)
+        genesis_trunk_hash = genesis_trunk_hashes.pop()
 
         self.log.info("Mining on node0 alone moves only node0's trunk")
         self.generate(self.nodes[0], DIVERGENCE_BLOCKS, sync_fun=self.no_op)
@@ -165,10 +176,10 @@ class CtamNodeIsolationTest(BitcoinTestFramework):
         assert_equal(ctam_status(urls[0])["bng_block_hash"], self.nodes[0].getbestblockhash())
         for i in (1, 2):
             assert_equal(self.nodes[i].getblockcount(), 0)
-            # Unchanged from the zero state asserted above -- node0's commit
-            # was not visible here, so these daemons are not node0's daemon.
-            assert status_is_initial_state(ctam_status(urls[i]))
-            assert_equal(ctam_status(urls[i])["bng_height"], None)
+            # Unchanged from the genesis state asserted above -- node0's commits
+            # were not visible here, so these daemons are not node0's daemon.
+            assert_equal(ctam_status(urls[i])["trunk_hash"], genesis_trunk_hash)
+            assert_equal(ctam_status(urls[i])["bng_height"], 0)
 
         self.log.info("A keep_branch=false replay reads each daemon's trunk without moving it")
         digests = []
@@ -181,7 +192,7 @@ class CtamNodeIsolationTest(BitcoinTestFramework):
             # allowed to move the trunk.
             assert_equal(self.trunk_of(url), before)
             digests.append(result["digest_hex"])
-        # Nodes 1 and 2 still share the genesis zero state, so byte-identical
+        # Nodes 1 and 2 still share the genesis trunk state, so byte-identical
         # input must give a byte-identical digest: the daemons are running the
         # same deterministic machine, and any divergence found below is state,
         # not noise.

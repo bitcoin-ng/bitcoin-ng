@@ -93,16 +93,6 @@ every prior header change ([`tests/header-change-playbook-aka-broken-tests.md`](
 
 ## X — CTAM architecture
 
-### X-01 Granular replay tail vs rewind depth
-`MAX_REPLAY_SEGMENT_BLOCKS = 16` does two jobs: how much replay to batch into one commit, and how
-far back the journal stays block-granular. A 288-entry window whose last 272 entries are coarse
-16-block segments is not really a 288-block window. Recommendation on record: keep 16 for the bulk
-prefix, make the granular tail equal the configured depth.
-*Priced, not decided:* ~10 ms and ~1.78 MiB per retained commit
-([`spec/04-header-format.md`](spec/04-header-format.md) → measurement in
-[`architecture/10-trunk-and-branches.md`](architecture/10-trunk-and-branches.md)).
-`src/crypto/ctam_client.h:256` is untouched.
-
 ### X-02 Bounded reset fallback
 Beyond the rewind window, reconciliation resets and replays **from genesis** — `O(chain length)`.
 Core's equivalent is `O(reorg depth)` and merely needs the network. A coarse periodic full-state
@@ -157,30 +147,23 @@ config file**.
 *Done when:* `Consensus::Params` carries both values for every network, sourced from a running
 0.7.0 server against the real blob, and a mismatch is a startup error.
 
-### X-08b Nothing verifies that a reindex reproduces the same trunk *state*
-`-reindex` re-derives every block id through `CtamChainRebuild`, and the category-G tests assert
-the node accepts the result. That the rebuilt trunk holds the same *state* the original sync left
-behind is a stronger claim and is unverified. The obvious check — compare per-height `trunk_hash` —
-was written, run, and **refuted its own premise**: a rebuild batches its commits (30 blocks in 8,
-per the node's log) while sync commits once per block, and `trunk_hash` chains per commit over that
-commit's delta, so the identity differs by design.
-[`test/functional/ctam_reindex_state_identity.py`](../../../../test/functional/ctam_reindex_state_identity.py)
-now pins what *is* true: every block id survives, and the cadence difference is deliberate.
-Closing the gap needs a digest of the trunk bits, which CTAM declines to expose on cost grounds
-(2^context_size bits).
-*Done when:* either a cheap trunk-bits digest exists upstream and the comparison is made, or the
-gap is accepted in writing in [`rationale/decisions.md`](rationale/decisions.md) on the grounds
-that matching block ids is the consensus-relevant property.
-
-### X-08c `trunk_hash` is not a cross-node identity — upstream claim needs qualifying
+### X-08c CTAM-0008's cross-node-agreement claim is cadence-conditional
 CTAM-0008 lists *"cross-node agreement: two CTAM instances that replayed the same chain must report
-the same `trunk_hash`"*. Measured false in a case BNG hits routinely: a reindexed node and a
-normally-synced node hold the same chain, the same block ids and byte-identical trunk bits, and
-report different identities, because their commit cadences differ. The BNG-side docs now say so
-([`doc/ctam/state-algebra.md`](../../../ctam/state-algebra.md) §6,
-[`tests/trunk-hash-test-reaudit.md`](tests/trunk-hash-test-reaudit.md) §2.1).
-*Done when:* the qualification is carried upstream into CTAM-0008, so the next reader of that
-proposal does not build on the unqualified claim.
+the same `trunk_hash`"* without saying what it depends on. It is true exactly when both instances
+committed at the same cadence, and BNG spent a while as the counterexample: a reindexed node and a
+normally-synced node held the same chain, the same block ids and byte-identical trunk bits, and
+reported different identities.
+
+**BNG now holds the strong form as an invariant** — same chain, same identity, on every path
+including a reorg
+([`architecture/16-trunk-hash-and-overlays.md`](architecture/16-trunk-hash-and-overlays.md) §6.1,
+guarded by
+[`test/functional/ctam_cross_node_trunk_identity.py`](../../../../test/functional/ctam_cross_node_trunk_identity.py)).
+It rests on one property from each side: BNG's uniform commit cadence, and CTAM's rewind restoring
+the recorded identity rather than chaining a new link. The second is upstream's to keep.
+*Done when:* CTAM-0008 states the condition rather than the bare claim — a `trunk_hash` comparison
+across clients with different commit cadences is meaningless rather than alarming — and names
+rewind-restores as a load-bearing part of it rather than an incidental property.
 
 ### X-09 `g_ctam_tip_generation` may be redundant
 CTAM-0008 §8 retires the upstream `trunk_revision` counter because `branch.parent == trunk_hash` is
@@ -189,6 +172,41 @@ now a sound generation check that survives a restart. `g_ctam_tip_generation`
 into X-07 — it rewrites the orphan path and wants its own tests.
 *Done when:* it is either removed with coverage, or a comment records what it still catches that
 the hash comparison does not.
+
+### X-10 Price the per-block fast-forward cadence
+**The cadence itself landed** — `ReplayAndCommitRun` and `CtamChainRebuild` commit once per
+CTA-SHA256 computation, `MAX_REPLAY_SEGMENT_BLOCKS` and `starts_new_epoch` are deleted, and
+[`test/functional/ctam_reindex_state_identity.py`](../../../../test/functional/ctam_reindex_state_identity.py)
+asserts a reindexed chain and a mined chain report the same `trunk_hash`. Rationale, mechanism and
+the invariant it establishes — *every committed overlay carries exactly one header's work* — in
+[`architecture/16-trunk-hash-and-overlays.md`](architecture/16-trunk-hash-and-overlays.md).
+**What is open is the number.** Nobody has measured a replay under the new cadence.
+*Predicted, not measured,* from
+[`architecture/10-trunk-and-branches.md`](architecture/10-trunk-and-branches.md) §4.1: a commit is
+~9.7 ms at depth 288 against ~1.0 ms for a hash, so this multiplies a replay's commit count by up
+to 16. That per-commit figure is dominated by the full side-file rewrite `commit_branch` performs
+every time (`machine.rs`, `save_state()`), which is what the depth scaling tracks — 2.9 ms at depth
+16 against a 0.39 MiB file, 9.7 ms at 288 against 6.87 MiB. If that holds, the cost is a property
+of saving per commit rather than of committing per block, and **X-11** is where it goes away.
+*Done when:* `ctam/scripts/bench_rewind_journal.py` has priced a reindex of a realistic chain under
+this cadence, and the figure is recorded in
+[`architecture/16-trunk-hash-and-overlays.md`](architecture/16-trunk-hash-and-overlays.md) §6.2 in
+place of the prediction.
+
+### X-11 CTAM-side run endpoint: N commits, one `save_state()`
+Per-block commits mean per-block side-file writes, and that write is where the measured per-commit
+cost lives (X-10). An endpoint that accepts an oldest-first run and applies N *discrete* commits
+server-side produces the same N identity links, the same N journal entries and the same final
+`trunk_hash` as N separate requests, and can persist once at the end.
+**Nothing BNG-visible changes** — same semantics, fewer writes — which is why the cadence did not
+wait for it. What must not batch is the *commits*; how many HTTP calls carry them is free, because
+the identity is a fold over commits and knows nothing about transport.
+CTAM-side proposal, so it is upstream work. Note the crash story is the one thing that genuinely
+differs: N commits with one save means a crash mid-run loses the tail, which is what
+`EnsureCtamAlignedTo` already repairs on the next start, but the endpoint has to say so.
+*Done when:* either the endpoint exists upstream and `ReplayAndCommitRun` uses it for runs above
+some length, or X-10's measurement shows the per-block cost is affordable and this is closed as
+unnecessary.
 
 ## O — Orchestration
 
@@ -300,7 +318,10 @@ sufficient, and the hypothesis is unconfirmed rather than established. Either it
 restart arguments, or the particular heights `RecheckRecentBlockProofs` selects). Recorded because
 the two underlying facts are verified and the coincidence is worth someone's next hour — not
 because the conclusion is earned.
-Related: **O-06**, **O-07** (the rebuild itself), **X-01** (replay tail vs rewind depth).
+Related: **O-06**, **O-07** (the rebuild itself). One suspect is gone: the rebuild used to leave
+16-block operands, so a rewind target inside one had no entry to name. Every committed block now
+has its own operand (**X-10**), which does not by itself explain the failure but removes the
+readiest explanation for it.
 *Done when:* a reindexed node restarts cleanly, and a rewind that cannot reach the requested parent
 state reports cannot-tell rather than deriving a digest from whatever state it landed on.
 

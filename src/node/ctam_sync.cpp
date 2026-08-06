@@ -56,11 +56,8 @@ struct ReplayRun {
     std::vector<CtamRestClient::CtamReplayStep> steps;
 };
 
-ReplayRun BuildReplayRun(const std::vector<const CBlockIndex*>& indices, int epoch_length)
+ReplayRun BuildReplayRun(const std::vector<const CBlockIndex*>& indices)
 {
-    if (epoch_length <= 0) {
-        throw std::runtime_error("CTAM replay requires a positive difficulty epoch length");
-    }
     ReplayRun run;
     run.works.reserve(indices.size());
     run.steps.reserve(indices.size());
@@ -72,7 +69,6 @@ ReplayRun BuildReplayRun(const std::vector<const CBlockIndex*>& indices, int epo
             .difficulty = BuildCtamDifficulty(header),
             .bng_height = static_cast<uint64_t>(index->nHeight),
             .bng_block_hash = index->GetBlockHash().ToString(),
-            .starts_new_epoch = index->nHeight % epoch_length == 0,
         });
     }
     return run;
@@ -108,7 +104,6 @@ void CommitCtamGenesis(CtamRestClient& client, const CChainParams& chainparams)
         .difficulty = BuildCtamDifficulty(genesis),
         .bng_height = 0,
         .bng_block_hash = genesis_hash.ToString(),
-        .starts_new_epoch = true,
     };
     client.ReplayAndCommitRun(
         std::span{&step, 1},
@@ -204,7 +199,6 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
         // nothing here asks for one.
         if (ancestor != nullptr) {
             try {
-                const CBlockIndex* replay_base{ancestor};
                 if (ancestor != ctam_tip) {
                     if (status.rewind_usable_depth == 0 ||
                         (!status.rewind_oldest_height && !status.rewind_can_reach_s0)) {
@@ -221,39 +215,16 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
                             ancestor->nHeight, oldest_usable_height));
                     }
 
-                    // A fast-forward commit can span up to one 16-block
-                    // segment. If the requested ancestor lands inside it,
-                    // there is no operand at that exact height: walk backward
-                    // by at most one segment to the nearest real checkpoint,
-                    // rewind there, then replay the prefix to the ancestor.
-                    const int lowest_candidate_height{std::max<int>(
-                        static_cast<int>(oldest_usable_height),
-                        ancestor->nHeight - static_cast<int>(CtamRestClient::MAX_REPLAY_SEGMENT_BLOCKS - 1))};
-                    bool rewound{false};
-                    for (int height{ancestor->nHeight}; height >= lowest_candidate_height; --height) {
-                        const CBlockIndex* candidate{ancestor->GetAncestor(height)};
-                        try {
-                            client.Rewind(*status.bng_height, *status.bng_block_hash, ctam_tip->nMajorWorkCtxSize,
-                                          static_cast<uint64_t>(candidate->nHeight), candidate->GetBlockHash().ToString(),
-                                          candidate->nMajorWorkCtxSize);
-                            replay_base = candidate;
-                            rewound = true;
-                            break;
-                        } catch (const CtamRestError& e) {
-                            if (!e.IsProblem("rewind-history-mismatch") &&
-                                !e.IsProblem("rewind-history-unavailable")) {
-                                throw;
-                            }
-                        }
-                    }
-                    if (!rewound) {
-                        throw std::runtime_error(strprintf(
-                            "CTAM retained no rewind checkpoint in the segment ending at common ancestor height %u",
-                            ancestor->nHeight));
-                    }
+                    // Every committed block has its own journal operand -- the
+                    // trunk moves one block per commit on every path -- so the
+                    // ancestor's own height is a rewind target whenever it is
+                    // inside the window.
+                    client.Rewind(*status.bng_height, *status.bng_block_hash, ctam_tip->nMajorWorkCtxSize,
+                                  static_cast<uint64_t>(ancestor->nHeight), ancestor->GetBlockHash().ToString(),
+                                  ancestor->nMajorWorkCtxSize);
                 }
-                const auto indices{WITH_LOCK(::cs_main, return CollectIndicesAfter(replay_base, target))};
-                const auto run{BuildReplayRun(indices, chainman.GetConsensus().DifficultyAdjustmentInterval())};
+                const auto indices{WITH_LOCK(::cs_main, return CollectIndicesAfter(ancestor, target))};
+                const auto run{BuildReplayRun(indices)};
                 client.ReplayAndCommitRun(run.steps);
                 if (matches_target(client.Status())) return;
             } catch (const std::exception& e) {
@@ -281,7 +252,7 @@ void EnsureCtamAlignedTo(ChainstateManager& chainman, const CBlockIndex* target,
         genesis = genesis->pprev;
     }
     const auto indices{WITH_LOCK(::cs_main, return CollectIndicesAfter(genesis, target))};
-    const auto run{BuildReplayRun(indices, chainman.GetConsensus().DifficultyAdjustmentInterval())};
+    const auto run{BuildReplayRun(indices)};
     client.ReplayAndCommitRun(run.steps);
     if (!matches_target(client.Status())) {
         throw std::runtime_error("CTAM reset+replay did not converge to the target BNG chain prefix");
@@ -404,12 +375,12 @@ void CtamNodeSync::EnsureAlignedTo(ChainstateManager& chainman, const CBlockInde
 bool CtamNodeSync::ImporterOwnsTrunk() const
 {
     // While ImportBlocks runs, the chain rebuild it drives is the only writer
-    // of the trunk: it advances one overlay branch across many blocks and
-    // commits on a segment cadence, so between commits the trunk deliberately
-    // sits behind the tip. A steady-state hook firing in that window would
-    // read that lag as divergence and either replay a block onto the wrong
-    // state or reset the rebuild out from under itself. The import aligns the
-    // trunk to the active tip when it finishes (FinishCtamChainImport).
+    // of the trunk. It commits each block as it derives that block's id, so the
+    // trunk trails the tip by the block currently in flight and by whatever the
+    // caller has not adopted yet. A steady-state hook firing in that window
+    // would read that lag as divergence and either replay a block onto the
+    // wrong state or reset the rebuild out from under itself. The import aligns
+    // the trunk to the active tip when it finishes (FinishCtamChainImport).
     return m_chainman.m_blockman.m_ctam_rebuild_in_progress;
 }
 

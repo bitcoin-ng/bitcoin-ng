@@ -108,7 +108,7 @@ def compute_ctam_s0(resize_seed_blob_sha256=BNG_RESIZE_SEED_BLOB_SHA256,
     return tagged_hash(tag, msg).hex()
 
 
-def status_is_initial_state(status):
+def ctam_status_s0(status):
     """True iff a ``GET /status`` response reports a trunk at its initial state.
 
     Since CTAM 0.7.1 this is ``trunk_hash == network_s0_hash``, both values off
@@ -122,14 +122,14 @@ def status_is_initial_state(status):
     reset**", never "nothing ever committed". And it says nothing about *which
     network* the server is on: both sides of the comparison come from the server
     itself, so a foreign server passes. That question is
-    :func:`status_is_this_networks_server`.
+    :func:`ctam_status_network_matches`.
     """
     if status["trunk_hash"] != status["network_s0_hash"]:
         return False
     return status.get("bng_height") is None and status.get("bng_block_hash") is None
 
 
-def status_is_this_networks_server(status):
+def ctam_status_network_matches(status):
     """True iff a ``GET /status`` response comes from a server on this network.
 
     Compares the reported ``network_s0_hash`` against S0 computed from this

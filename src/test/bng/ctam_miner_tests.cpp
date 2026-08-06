@@ -32,6 +32,7 @@
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -718,15 +719,20 @@ BOOST_AUTO_TEST_CASE(client_0_5_admin_persistence_reset_and_resize_surfaces)
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }
 
-BOOST_AUTO_TEST_CASE(replay_fast_forward_segments_at_epoch_runway_and_tip_tail)
+//! A fast-forward commits every block under its own checkpoint, exactly as the
+//! tip does when it mines or connects one. That is what makes a replayed chain
+//! and a mined chain report the same trunk_hash
+//! (architecture/16-trunk-hash-and-overlays.md), and it is the property this
+//! pins at the wire: one hash, one commit, no clone_from chaining, no
+//! multi-block operands.
+BOOST_AUTO_TEST_CASE(replay_fast_forward_commits_one_block_at_a_time)
 {
     const std::string hash{GenesisId().ToString()};
     std::deque<MockReply> replies;
     replies.push_back({EVHTTP_REQ_GET, "/status", StatusJson(0, hash, 27)});
 
     uint64_t next_branch_key{100};
-    const auto append_segment = [&](uint64_t first_height, uint64_t last_height,
-                                    uint32_t context_size, bool resize) {
+    const auto append_block = [&](uint64_t height, uint32_t context_size, bool resize) {
         if (resize) {
             replies.push_back({
                 EVHTTP_REQ_POST,
@@ -734,41 +740,20 @@ BOOST_AUTO_TEST_CASE(replay_fast_forward_segments_at_epoch_runway_and_tip_tail)
                 R"({"old":27,"new":28,"old_backing_context_size":27,"new_backing_context_size":28})",
             });
         }
-
-        uint64_t previous_branch_key{0};
-        for (uint64_t height{first_height}; height <= last_height; ++height) {
-            const uint64_t branch_key{next_branch_key++};
-            replies.push_back({EVHTTP_REQ_POST, "/crypto/cta_sha256", CtaJson(branch_key)});
-            if (previous_branch_key != 0) {
-                replies.push_back({
-                    EVHTTP_REQ_DELETE,
-                    strprintf("/branches/%u", previous_branch_key),
-                    strprintf(R"({"status":"deleted","branch_key":%u})", previous_branch_key),
-                });
-            }
-            previous_branch_key = branch_key;
-        }
+        const uint64_t branch_key{next_branch_key++};
+        replies.push_back({EVHTTP_REQ_POST, "/crypto/cta_sha256", CtaJson(branch_key)});
         replies.push_back({
             EVHTTP_REQ_POST,
-            strprintf("/branches/%u/commit", previous_branch_key),
+            strprintf("/branches/%u/commit", branch_key),
             R"({"status":"committed"})",
         });
-        replies.push_back({
-            EVHTTP_REQ_GET,
-            "/status",
-            StatusJson(last_height, hash, context_size),
-        });
+        replies.push_back({EVHTTP_REQ_GET, "/status", StatusJson(height, hash, context_size)});
     };
 
-    // The first checkpoint is the 16-block cap. Height 20 is an epoch
-    // boundary whose context is carried unchanged, and height 26 is a resize
-    // boundary. The final 16 blocks are deliberately committed one-by-one.
-    append_segment(1, 16, 27, /*resize=*/false);
-    append_segment(17, 19, 27, /*resize=*/false);
-    append_segment(20, 25, 27, /*resize=*/false);
-    append_segment(26, 34, 28, /*resize=*/true);
-    for (uint64_t height{35}; height <= 50; ++height) {
-        append_segment(height, height, 28, /*resize=*/false);
+    // Height 26 changes the memory dial, so the resize is prepared against
+    // height 25's checkpoint and consumed by height 26's own commit.
+    for (uint64_t height{1}; height <= 50; ++height) {
+        append_block(height, height < 26 ? 27U : 28U, /*resize=*/height == 26);
     }
 
     MockCtamServer server{std::move(replies)};
@@ -789,7 +774,6 @@ BOOST_AUTO_TEST_CASE(replay_fast_forward_segments_at_epoch_runway_and_tip_tail)
             },
             .bng_height = height,
             .bng_block_hash = hash,
-            .starts_new_epoch = height == 20 || height == 26,
         });
     }
 
@@ -799,11 +783,8 @@ BOOST_AUTO_TEST_CASE(replay_fast_forward_segments_at_epoch_runway_and_tip_tail)
     BOOST_CHECK_EQUAL(status.context_size, 28U);
     BOOST_CHECK_EQUAL(status.pending_context_resizes, 0U);
 
-    const std::vector<uint64_t> expected_checkpoints{
-        16, 19, 25, 34,
-        35, 36, 37, 38, 39, 40, 41, 42,
-        43, 44, 45, 46, 47, 48, 49, 50,
-    };
+    std::vector<uint64_t> expected_checkpoints(50);
+    std::iota(expected_checkpoints.begin(), expected_checkpoints.end(), 1U);
     std::vector<uint64_t> checkpoints;
     size_t cloned_replays{0};
     size_t branch_deletes{0};
@@ -822,8 +803,11 @@ BOOST_AUTO_TEST_CASE(replay_fast_forward_segments_at_epoch_runway_and_tip_tail)
     }
     BOOST_CHECK_EQUAL_COLLECTIONS(checkpoints.begin(), checkpoints.end(),
                                   expected_checkpoints.begin(), expected_checkpoints.end());
-    BOOST_CHECK_EQUAL(cloned_replays, 30U);
-    BOOST_CHECK_EQUAL(branch_deletes, 30U);
+    // Each overlay is created straight over the trunk its predecessor
+    // committed, so nothing is cloned and nothing has to be deleted: the
+    // commit clears the registry.
+    BOOST_CHECK_EQUAL(cloned_replays, 0U);
+    BOOST_CHECK_EQUAL(branch_deletes, 0U);
     BOOST_CHECK_EQUAL(resize_requests, 1U);
     BOOST_CHECK(!server.SawUnexpectedRequest());
 }

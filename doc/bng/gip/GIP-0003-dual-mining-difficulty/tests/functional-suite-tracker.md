@@ -1,8 +1,9 @@
 # Functional suite tracker — post-`GetPowHash()` block-id change
 
 Working tracker for `./run-all-tests.sh functional-python-tests` after block id became the
-CTA-SHA256 digest (`spec/03-block-identity.md`). The C++ suite is green (159/159, including the
-chain-rebuild suite added with category G's fix); this file tracks the Python functional suite
+CTA-SHA256 digest (`spec/03-block-identity.md`). The C++ suite is 159/161 — everything but
+`validation_chainstate_tests` and `validation_chainstatemanager_tests`, both on the same
+assumeutxo snapshot-hash mismatch as category **H**; this file tracks the Python functional suite
 from its first post-change run.
 
 Companion to [`header-change-playbook-aka-broken-tests.md`](header-change-playbook-aka-broken-tests.md),
@@ -137,6 +138,56 @@ When that is the open question, the failing test is the record of it and is left
 | 13–23 | 2026-08-04 | targeted, not tabulated | 1 | cited inline where they matter (e.g. the category-I blast-radius measurement is run 23) |
 | **24** | **2026-08-05** | **full suite, first run against CTAM 0.7.0** | **1** | **218 passed, 44 failed, 7165s (2h)**. See below |
 | 25 | 2026-08-05 | the three run-24 failures not in an open category | 1 | `p2p_sendheaders`, `p2p_node_network_limited` ×2, `p2p_leak_tx` ×2 — **all pass** in isolation |
+| **26** | **2026-08-06** | **full suite, after the per-block commit cadence** | **1** | **227 passed, 19 skipped, 37 failed** of 283, 6963s. See below |
+
+### Run 26 — the per-block fast-forward cadence
+
+**227 passed, 19 skipped, 37 failed**, sequential, 6963s. Against run 24: **7 fewer failures, 9
+more passes**, over a suite two tests larger.
+
+The change under test is
+[`architecture/16-trunk-hash-and-overlays.md`](../architecture/16-trunk-hash-and-overlays.md) §6 —
+`ReplayAndCommitRun` and `CtamChainRebuild` now commit one block per CTA-SHA256 computation
+instead of folding up to sixteen into one, so a replayed chain reports the `trunk_hash` a mined
+chain reported.
+
+**No CTAM or reindex test fails.** `ctam_chained_trunk_hash`, `ctam_mining_flows`,
+`ctam_node_isolation`, `ctam_reindex_state_identity`, `ctam_restart_coordination`,
+`interface_ctam_rest_mining`, `feature_dual_pow`, `feature_reindex_init`,
+`feature_reindex_readonly`, `wallet_reindex` and `feature_presegwit_node_upgrade` all pass. Four
+of those asserted the *old* cadence and were rewritten to assert the new one — see §3.1 of
+[`trunk-hash-test-reaudit.md`](trunk-hash-test-reaudit.md).
+
+**Twelve of the 37 are proven pre-existing**, each by the same A/B: stash the `src/` change,
+rebuild, re-run, restore. Identical failure both ways.
+
+| Proven pre-existing by A/B | Reads as |
+|---|---|
+| `feature_assumeutxo`, `feature_coinstatsindex` | **H** — assumeutxo fixtures |
+| `feature_reindex` | the 1500-block fixture time-box ([`../architecture/15-chain-rebuild.md`](../architecture/15-chain-rebuild.md) §7) |
+| `rpc_blockchain` ×2, `rpc_generate`, `rpc_getchaintips`, `rpc_getblockfrompeer`, `rpc_invalidateblock`, `p2p_unrequested_blocks` | **O-10** neighbourhood — see the caveat below |
+| `validation_chainstate_tests`, `validation_chainstatemanager_tests` (C++) | same assumeutxo snapshot-hash mismatch as **H** |
+
+**The remaining 25 are not proven by this run.** They map onto open categories by inspection —
+`feature_block` → **C-04**, `wallet_basic` → **S**/**O-09** (it fails with exactly that item's
+height-217 `Block index corruption` message), the
+`feature_init`/`feature_blocksdir`/`feature_config_args`/`feature_framework_startup_failures`
+cluster → the no-CTAM-server startup group, `wallet_assumeutxo`/`rpc_dumptxoutset` → **H**,
+`tool_utils` → **R**, `feature_signet`/`tool_signet_miner`/`mining_mainnet` → **Q**/time-box — but
+inspection is not an A/B and this file's own rule says so. The seven that would most repay a real
+baseline are the block-import, IBD, reorg and mining ones: `p2p_invalid_block` ×2,
+`p2p_ibd_stalling` ×2, `p2p_mutated_blocks`, `p2p_headers_sync_with_minchainwork`,
+`mining_basic`, `feature_loadblock`, `feature_remove_pruned_files_on_startup`. Those are the paths
+a commit-cadence change could plausibly reach.
+
+**One discrepancy worth not smoothing over.** `rpc_preciousblock` fails here and **passed** in an
+isolated run on the same binaries earlier the same day. Treated as contention or a flake, not as a
+result, until someone re-runs it.
+
+**`rpc_invalidateblock` is not obviously O-10.** It fails at `submitheader` with `bad-height`,
+where O-10's signature is `ctam-state-mismatch: CTAM has no retained verification lineage`.
+Pre-existing either way (A/B), but it may be a second failure mode in the same area rather than an
+instance of that item.
 
 ### Run 24 — the CTAM 0.7.0 / `trunk_hash` adoption
 
@@ -623,7 +674,10 @@ the six ways the built thing differs from the design:
 Now passing: `feature_reindex_init`, `feature_reindex_readonly`, `wallet_reindex`,
 `feature_presegwit_node_upgrade`, `feature_reindex`'s four `reindex()` cases and `out_of_order()`,
 and both `-reindex` sub-tests inside `feature_coinstatsindex`. `ctam_restart_coordination.py`
-still passes. A 12-block reindex rebuilt 12 ids in 4 trunk commits; a 110-block one, 28 commits.
+still passes. A reindex spends one trunk commit per block, which is what lets
+[`ctam_reindex_state_identity.py`](../../../../test/functional/ctam_reindex_state_identity.py)
+assert the rebuilt trunk reports the identity the mined chain reported
+([`architecture/16-trunk-hash-and-overlays.md`](../architecture/16-trunk-hash-and-overlays.md)).
 
 The earlier hypothesis in this section — that Core's out-of-order handling was the issue — was
 wrong. The opposite turned out to be true: that machinery is what makes the rebuild possible,

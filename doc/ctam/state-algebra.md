@@ -198,17 +198,35 @@ for a rewind. The two identities answer different questions and neither replaces
 | Is this the right *network's* server? | compare `network_s0_hash` against the value derived from `chainparams` |
 | Is this branch still valid against the live trunk? | compare `parent_trunk_hash` to `trunk_hash` |
 | Which block does the trunk hold, and where may I rewind to? | `(height, block_hash)` — unchanged |
-| Do two *nodes* hold the same chain? | `(height, block_hash)` — **never `trunk_hash`**, see below |
+| Do two *nodes* hold the same chain? | `(height, block_hash)` is the answer; `trunk_hash` agrees too, conditionally — see below |
 
-**Cross-node agreement holds only for equal commit cadence.** CTAM-0008 states that two instances
+**Cross-node agreement is conditional on commit cadence.** CTAM-0008 states that two instances
 which replayed the same chain report the same `trunk_hash`. That is true when they committed the
-same way, and BNG has a routine case where they do not: a `-reindex` **batches** its commits (30
-blocks in 8 commits, measured) while ordinary sync commits once per block. `trunk_hash` chains one
-link per commit over a digest of that commit's delta, so two nodes holding the same chain, the same
-block ids and byte-identical trunk bits legitimately report different identities. That is the
-chained-delta design working as intended — it distinguishes histories, not states — but it means
-**`trunk_hash` is a within-node, within-cadence identity only**. Pinned by BNG's
-`ctam_reindex_state_identity.py`.
+same way, and false when they did not: the value chains one link per commit over a digest of that
+commit's delta, so a client that folds sixteen blocks into one commit produces one link where a
+per-block client produces sixteen — same chain, same block ids, byte-identical trunk bits,
+different identity. The chained-delta design is working as intended there; it distinguishes
+histories, not states.
+
+BNG used to *be* that counterexample: `-reindex` batched its commits (30 blocks in 8, measured)
+while ordinary sync committed once per block. It no longer does, and BNG now holds the stronger
+form as an invariant it commits to:
+
+> **`trunk_hash` is a function of the chain, and of nothing else** — same chain, same identity,
+> whether the node mined it, verified it from a peer, reindexed it, or reorged onto it.
+
+That needs one property from each side. BNG's is one hash, one commit, on every path that moves
+the trunk. **CTAM's is that a rewind restores the recorded identity rather than chaining a new
+link** (`rewind_restores_the_recorded_trunk_hash`) — without it a reorged node could never agree
+with one that synced the winner directly, since it made strictly more trunk mutations, and no
+client-side cadence rule could repair that. Guarded from BNG's side by
+`ctam_cross_node_trunk_identity.py`, whose fork case exercises exactly that.
+
+The *condition* still belongs in the upstream statement of the claim, because it is a property of
+the client and the next client to batch commits will diverge again, correctly.
+
+`(height, block_hash)` remains the *definitive* cross-node answer: it is what the consensus rules
+are about, and it needs no assumption about how the other side got there.
 
 BNG-side code may therefore now cache and compare `trunk_hash` across blocks. It may **not** derive
 one, and it must not start naming rewind targets by hash.

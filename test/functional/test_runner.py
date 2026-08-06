@@ -171,6 +171,7 @@ BASE_SCRIPTS = [
     'ctam_node_isolation.py',
     'ctam_restart_coordination.py',
     'ctam_reindex_state_identity.py',
+    'ctam_cross_node_trunk_identity.py',
     'ctam_chained_trunk_hash.py',
     'feature_fee_estimation.py',
     'feature_taproot.py',

@@ -712,8 +712,20 @@ CtamPowHashResult CtamMiningBackend::GetPowHashOnce(
                         : parent_is_divergent
                             ? common_ancestor
                             : nullptr};
+                // The trunk sits at a block this node's index cannot place, so
+                // no rewind target can be resolved through BNG ancestry — but
+                // the requested parent still names a height strictly below the
+                // trunk's, which is a shape CTAM's own journal can arbitrate.
+                // Name it directly and let the rewind's (height, hash) check
+                // decide: a parent CTAM does not hold there comes back as a
+                // typed refusal, so this stays fail-closed. Whether the node
+                // happens to know the parent is irrelevant to that question,
+                // and gating on it turned an answerable rewind into a
+                // cannot-tell whenever the trunk ran ahead of the chain — the
+                // ordinary shape when a block is committed before it is
+                // submitted.
                 const bool direct_historical_parent{
-                    expected_parent_index == nullptr &&
+                    observed_trunk_index == nullptr &&
                     expected_parent_height >= 0 &&
                     static_cast<uint64_t>(expected_parent_height) < *status.bng_height};
                 if (rewind_target == nullptr && !direct_historical_parent) {

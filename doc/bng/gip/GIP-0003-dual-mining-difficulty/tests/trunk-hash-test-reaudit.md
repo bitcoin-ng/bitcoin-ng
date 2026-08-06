@@ -107,38 +107,40 @@ means *no commits since the last reset*, not *no commits ever*; a reset at the s
 reproduces the same S0. T1 is a statement about **state**, never about **history**. A test that
 wants "this node has never mined" must get that from somewhere else.
 
-### 2.1 T6 does not survive a change of commit cadence — measured
+### 2.1 T6 holds across a replay only because the cadence is uniform — measured
 
-**An earlier draft of this document was wrong about T6, and the correction matters more than the
-original claim.** It named "compare per-height `trunk_hash` across a reindex" as the highest-value
-experiment in the whole re-audit. That experiment was run
-([`ctam_reindex_state_identity.py`](../../../../../test/functional/ctam_reindex_state_identity.py))
-and the hashes differ — but **not because the rebuild is wrong**.
+"Compare per-height `trunk_hash` across a reindex" was named here as the highest-value experiment
+in the re-audit. It was run
+([`ctam_reindex_state_identity.py`](../../../../../test/functional/ctam_reindex_state_identity.py)),
+and it found the hashes differing. It was worth its billing, but not in the direction expected: it
+was a defect in the fast-forward, not a limit on T6.
 
 `trunk_hash` chains **one link per commit**, over a digest of the delta that commit applied
-(CTAM-0008 §2). A normal sync commits once per block through `CommitConnectedBlock`. A rebuild
-batches: the node's own log for a 30-block chain reads
+(CTAM-0008 §2). Sync commits once per block through `CommitConnectedBlock`. The rebuild folded
+sixteen at a time — the node's own log for a 30-block chain read
+`Rebuilt 30 block id(s) on a CTAM overlay branch in 8 trunk commit(s)`. Thirty single-block commits
+and eight folded commits are two different mutation histories that leave byte-identical trunks and
+identical block ids, and producing different identities for them is exactly what a chained delta
+hash is *for*.
 
-> `Rebuilt 30 block id(s) on a CTAM overlay branch in 8 trunk commit(s)`
+The fix was to stop having two histories. Every path that moves the trunk now commits one block at
+a time, so a rebuild and a sync fold the same links over the same deltas, and the test asserts
+equality
+([`../architecture/16-trunk-hash-and-overlays.md`](../architecture/16-trunk-hash-and-overlays.md)).
 
-Thirty single-block commits and eight batched commits are two different mutation histories that
-leave byte-identical trunks and identical block ids. Producing different identities for them is
-exactly what a chained delta hash is *for* — it is the property CTAM-0008 §2 chose it over a state
-hash to get.
+**What T6 is, precisely.** A rewind restores the recorded hash because it undoes the same operands
+in reverse; CTAM asserts that itself in `rewind_restores_the_recorded_trunk_hash`. A *replay*
+reaches the recorded hash when it commits the same way the original did — which is a property of
+the client, and one BNG now guarantees rather than assumes. Do not read the reindex assertion as
+"replays are identity-preserving in general": a client that batches commits still lands elsewhere,
+correctly.
 
-**So T6 is a rewind property, not a replay property.** A pure pop restores the recorded hash
-because it undoes the same operands in reverse; CTAM asserts this itself in
-`rewind_restores_the_recorded_trunk_hash`. Anything that re-derives a chain with a different commit
-cadence is outside its reach.
-
-**This qualifies a claim made upstream.** CTAM-0008 lists *"cross-node agreement: two CTAM
-instances that replayed the same chain must report the same `trunk_hash`"*. That holds only when
-both replayed with the **same commit cadence**. A reindexed node and a normally-synced node hold
-the same chain, the same ids and the same trunk bits, and report different `trunk_hash`. **BNG must
-never compare `trunk_hash` across nodes, or against a value recorded before a reindex, to decide
-whether two nodes agree.** `(height, block_hash)` remains the only cross-node identity — which is
-what [`../../../../ctam/state-algebra.md`](../../../../ctam/state-algebra.md) §6 already says, and
-this is a second, independent reason for it.
+**The upstream claim wants that condition attached.** CTAM-0008 lists *"cross-node agreement: two
+CTAM instances that replayed the same chain must report the same `trunk_hash`"* unconditionally. It
+is conditional on a uniform commit cadence, and the next client to batch will rediscover this.
+`(height, block_hash)` remains the *definitive* cross-node identity — it needs no assumption about
+the other side's client at all — which is what
+[`../../../../ctam/state-algebra.md`](../../../../ctam/state-algebra.md) §6 says.
 
 ---
 
@@ -156,7 +158,7 @@ this group as currently written.
 | Tests | Recorded as | Re-audit |
 |---|---|---|
 | `wallet_basic` | **S**, open, node bug O-09 | Record `trunk_hash` at every restart boundary and after the reindex. **T5** should hold across a clean restart and does not have to hold across the reindex. The specific question: at the third restart, is the trunk at the hash it held at height 217 the *first* time, or a different one? If different, the rebuild produced a different state for the same chain — a much stronger and more specific bug than "corruption". |
-| `feature_reindex_init`, `feature_reindex_readonly`, `wallet_reindex`, `feature_presegwit_node_upgrade`, `feature_reindex` (4 cases + `out_of_order`), `feature_coinstatsindex` ×2 | **G**, fixed by `CtamChainRebuild` | **The gap is real and `trunk_hash` does not close it — see §2.1.** These pass because the rebuild produces ids the node accepts; whether it produces *the same trunk state* as the original sync is still unverified. The obvious check (compare per-height `trunk_hash`) was tried and does not work: the rebuild batches its commits, so the identity legitimately differs. What **is** now pinned, by [`ctam_reindex_state_identity.py`](../../../../../test/functional/ctam_reindex_state_identity.py), is that every **block id** survives a reindex unchanged, plus the cadence difference itself. Closing the remaining gap needs something that does not exist: a digest of the trunk bits, which CTAM declines to expose on cost grounds. |
+| `feature_reindex_init`, `feature_reindex_readonly`, `wallet_reindex`, `feature_presegwit_node_upgrade`, `feature_reindex` (4 cases + `out_of_order`), `feature_coinstatsindex` ×2 | **G**, fixed by `CtamChainRebuild` | **Closed by `trunk_hash` — see §2.1.** These pass because the rebuild produces ids the node accepts, which on its own says nothing about the trunk it left behind. [`ctam_reindex_state_identity.py`](../../../../../test/functional/ctam_reindex_state_identity.py) now asserts the stronger thing: a reindexed chain reports the same `trunk_hash` as the mined chain did, at the same height. That is only meaningful because both commit per block; it would not close the gap for a client that batched. A digest of the trunk *bits* is still not available and is still not needed for this. |
 | `ctam_restart_coordination.py` | passes | It is the dedicated test for this property and it currently cannot state the property. Add T5 and T6 here first — it is the cheapest place to find the bug if there is one. |
 | `feature_framework_startup_failures`, `feature_blocksdir`, `feature_config_args`, `feature_init` | assert on an init error, get the CTAM alignment one | Unaffected by `trunk_hash` as such — but the alignment error they collide with is produced by the code §4 of the adoption plan rewrites, so re-read the expected strings after that lands. |
 
@@ -285,13 +287,11 @@ loop against the tracker, appending to it rather than to this file.
 
 Stated so it is checkable rather than merely persuasive:
 
-- ~~If §3.1's T6 comparison across a reindex holds for every height, `CtamChainRebuild` is
-  state-identical and the largest suspicion here is retired.~~ **Run, and the premise was wrong**
-  — §2.1. The comparison cannot work, because a rebuild batches its commits and `trunk_hash`
-  chains per commit. The suspicion is neither confirmed nor retired: it is **not currently
-  checkable by any available observation**, which is a more useful thing to know than either
-  answer would have been. Whether that gap is worth closing — and it would need a trunk-bits
-  digest CTAM deliberately does not expose — is now the open question.
+- If the T6 comparison across a reindex holds at the tip, `CtamChainRebuild` reaches the identity
+  the mined chain reached and the largest suspicion here is retired. **Run, and it holds** — but
+  only after the rebuild's cadence was changed to match the tip's (§2.1). The first run found it
+  failing, which is what the experiment was for; the value of the check was in the answer being
+  wrong, not in it being available.
 - If category **S**'s third restart shows a `trunk_hash` matching the recorded one for height 217,
   then the wrong-parent-state hypothesis in O-09 is wrong and the bug is elsewhere.
 - If the seed-blob digest pinned in `chainparams` (adoption plan §3.2) turns out to differ from

@@ -33,13 +33,11 @@ tree does that today.
 `CtamRestClient::ReplayAndCommitRun` (`src/crypto/ctam_client.cpp`) is the fast-forward. Its
 shape is exactly what a rebuild wants:
 
-- the run is cut into context-homogeneous segments of at most `MAX_REPLAY_SEGMENT_BLOCKS` (16),
-  with the final 16 blocks left one commit each so near-tip rewinds keep block granularity;
-- inside a segment **one overlay branch advances**:
-  `PostCtaSha256Message(work, difficulty, keep_branch=true, clone_from=branch_key)` followed by
-  `DeleteBranch(previous)`. The first step of a segment passes no `clone_from` and starts fresh
-  off the trunk;
-- each segment ends in one `CommitBranch(branch_key, bng_height, bng_block_hash)`.
+- one step at a time, oldest-first, each on its own overlay:
+  `PostCtaSha256Message(work, difficulty, keep_branch=true)` over the trunk the previous step
+  committed;
+- each step ends in its own `CommitBranch(branch_key, bng_height, bng_block_hash)`
+  ([`16-trunk-hash-and-overlays.md`](16-trunk-hash-and-overlays.md) §6).
 
 Callers: `EnsureCtamAlignedTo`'s rewind-and-replay and reset-and-replay paths
 (`src/node/ctam_sync.cpp`), the single-block commit on connect, and `-ctamverifychain`
@@ -57,13 +55,13 @@ id is the output.**
 
 ## 3. The rebuild procedure
 
-A sibling of `ReplayAndCommitRun`, in the same file, sharing its segmentation and resize
-handling. Same one-branch advance, same commit cadence. Two differences:
+A sibling of `ReplayAndCommitRun`, in the same file, sharing its resize handling and its commit
+cadence — one hash, one commit. Two differences:
 
-1. the digest each step produces is handed **out**, and becomes that block's id and that
-   segment's checkpoint hash;
-2. the per-step callback may **reject**. If the caller's `CheckHeaderProofOfWork` or `AcceptBlock`
-   refuses the block, the run stops there and the segment is not committed. `observe_step` cannot
+1. the digest each step produces is handed **out**, and becomes that block's id and its own
+   checkpoint hash;
+2. the caller may **reject** what a step produced. If its `CheckHeaderProofOfWork` or `AcceptBlock`
+   refuses the block, the overlay is discarded and the trunk does not move. `observe_step` cannot
    express this — it only observes.
 
 The base is **genesis**. A rebuild that starts from nothing does
@@ -71,20 +69,20 @@ The base is **genesis**. A rebuild that starts from nothing does
 the committed block is null and the checkpoint metadata is void — and then commits genesis onto it.
 The base is therefore a committed block with a real `(height, hash)` checkpoint like any other. 
 
-**No new CTAM server primitives.** `POST /crypto/cta_sha256` with `clone_from` + `keep_branch`,
-and `POST /branches/{key}/commit`, are the entire API surface this needs.
+**No new CTAM server primitives.** `POST /crypto/cta_sha256` with `keep_branch`, and
+`POST /branches/{key}/commit`, are the entire API surface this needs.
 
 ### Constraints it must respect
 
 Each is a CTAM architecture invariant, not an inference — see
 [`10-trunk-and-branches.md`](10-trunk-and-branches.md):
 
-- **Any trunk change clears `machine.branches` wholesale.** The working branch dies at every
-  commit, so each segment starts fresh off the trunk. `ReplayAndCommitRun` already does this;
+- **Any trunk change clears `machine.branches` wholesale.** The working overlay dies at every
+  commit, so each block starts fresh off the trunk. `ReplayAndCommitRun` already does this;
   creating a branch is O(1), so it costs nothing.
-- **`context_size_difficulty` must equal the live `context_size`,** so a segment is
-  context-homogeneous. Reuse the existing segmentation and `AdminResizeContext` handling rather
-  than reimplementing it.
+- **`context_size_difficulty` must equal the live `context_size`.** Reuse the existing
+  `AdminResizeContext` handling rather than reimplementing it: the resize is applied to the live
+  trunk immediately before the block that needs it and consumed by that block's commit.
 - **Difficulty comes from the trusted period requirement, never the header's own claims.**
   `ExpectedWorkRequirements(pindexPrev, header, params)`; the parent `CBlockIndex` exists because
   blocks are accepted in order. Same rule `-ctamverifychain` follows.
@@ -171,16 +169,17 @@ test fails. It is not evidence about this path in either direction.
 client-side state machine over a documented REST surface, and it is cheaper and sharper to pin at
 that level than through a node restart. At minimum:
 
-- a run whose digests define the checkpoints converges to the same trunk as an equivalent
-  `ReplayAndCommitRun` over the same headers with their ids supplied;
-- a rejecting per-step callback stops the run and leaves the segment uncommitted;
-- the branch is not retained across a commit, and the next segment starts from the trunk;
-- a run crossing a context-size transition segments at the boundary;
+- a run whose digests define the checkpoints converges to the same trunk — and the same
+  `trunk_hash` — as an equivalent `ReplayAndCommitRun` over the same headers with their ids
+  supplied;
+- a block the caller declines leaves the tip where it was, and is never committed;
+- the overlay is not retained across a commit, and the next block starts from the trunk;
+- a block that changes the context size has the resize consumed by its own commit;
 - the parent→child pre-pass linearises an out-of-order file, and refuses one with a cycle or a
   missing parent.
 
-Then the functional side: a rebuilt chain comes back at full height with the trunk on its tip,
-and the rebuild commits strictly fewer times than it replays blocks.
+Then the functional side: a rebuilt chain comes back at full height with the trunk on its tip, and
+reports the identity a mined chain reported.
 
 ## 7. Cost
 
@@ -229,13 +228,16 @@ the guarantee is checked rather than assumed: `Advance` declines any block that 
 own tip, and the caller falls back. `feature_reindex.out_of_order()` — which swaps two blocks on
 disk on purpose — passes on this path.
 
-### 8.3 The granular tail cannot be reproduced
+### 8.3 A session does not have to know which block is its last
 
-`ReplayAndCommitRun` leaves its final `MAX_REPLAY_SEGMENT_BLOCKS` blocks at one commit each, so
-near-tip rewinds keep block granularity. A session cannot: it never knows which block is its last.
-The last commit therefore spans up to a full segment. That is the same shape `EnsureCtamAlignedTo`
-already walks back through when a rewind target lands inside a fast-forward segment
-(`ctam_sync.cpp`), so nothing new had to learn about it.
+Under a batched cadence it would: the tail of a run needs block-granular commits for near-tip
+rewinds, and a session driven one block at a time cannot tell the tail from the middle.
+
+The question dissolved when the cadence did. Every `Accept()` commits
+([`16-trunk-hash-and-overlays.md`](16-trunk-hash-and-overlays.md) §6), so there is no accumulated
+run for a final commit to span, every block gets its own rewind operand wherever it falls, and
+`Finish()` has nothing to flush — it drops a block that was hashed and never adopted, and ends the
+session.
 
 ### 8.4 "The importer owns the trunk", instead of moving construction earlier
 

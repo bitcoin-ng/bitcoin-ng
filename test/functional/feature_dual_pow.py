@@ -354,7 +354,7 @@ class Gip0003DualPowTest(CtamMiningFlowsTest):
         node = self.nodes[0]
 
         # The audit really did destroy and rebuild: save, durable reset, and a
-        # checkpoint per committed segment all bump the persisted generation.
+        # checkpoint per committed block all bump the persisted generation.
         assert_greater_than(ctam.request("GET", "admin/state")["generation"], generation_before + 2)
 
         status = ctam.status()

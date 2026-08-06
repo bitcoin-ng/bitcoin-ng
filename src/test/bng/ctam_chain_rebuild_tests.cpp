@@ -17,6 +17,7 @@
 #include <common/args.h>
 #include <crypto/ctam_client.h>
 #include <crypto/ctam_mining.h>
+#include <crypto/ctam_trunk_identity.h>
 #include <primitives/block.h>
 #include <test/util/setup_common.h>
 #include <uint256.h>
@@ -93,7 +94,6 @@ uint32_t ResetAndCommitBase(const CtamRestClient& client, uint32_t context_size)
         .difficulty = TestDifficulty(context_size),
         .bng_height = 0,
         .bng_block_hash = BaseId().ToString(),
-        .starts_new_epoch = true,
     };
     client.ReplayAndCommitRun(std::span{&step, 1});
     return client.Status().context_size;
@@ -128,8 +128,7 @@ struct RebuiltBlock {
 //! Drive a session across `count` blocks chained off `base`, deriving each id
 //! as it goes -- the whole point of the procedure.
 std::vector<RebuiltBlock> RebuildChain(CtamChainRebuild& session, const uint256& base,
-                                       uint32_t first_height, size_t count, uint32_t context_size,
-                                       uint32_t epoch_length = 0)
+                                       uint32_t first_height, size_t count, uint32_t context_size)
 {
     std::vector<RebuiltBlock> rebuilt;
     uint256 parent{base};
@@ -141,7 +140,6 @@ std::vector<RebuiltBlock> RebuildChain(CtamChainRebuild& session, const uint256&
             .work_bytes = work.work_bytes,
             .difficulty = TestDifficulty(context_size),
             .bng_height = height,
-            .starts_new_epoch = epoch_length != 0 && height % epoch_length == 0,
         };
         const auto digest{session.Advance(step, parent.ToString())};
         BOOST_REQUIRE_MESSAGE(digest.has_value(), "session refused a block extending its own tip");
@@ -156,7 +154,7 @@ std::vector<RebuiltBlock> RebuildChain(CtamChainRebuild& session, const uint256&
 //! The counterpart run through the fast-forward, with every id supplied up
 //! front -- which is exactly what a rebuild does not have.
 void FastForwardChain(const CtamRestClient& client, const std::vector<RebuiltBlock>& blocks,
-                      uint32_t context_size, uint32_t epoch_length = 0)
+                      uint32_t context_size)
 {
     std::vector<CtamHeaderMiningWork> works;
     std::vector<CtamRestClient::CtamReplayStep> steps;
@@ -169,7 +167,6 @@ void FastForwardChain(const CtamRestClient& client, const std::vector<RebuiltBlo
             .difficulty = TestDifficulty(context_size),
             .bng_height = block.header.nHeight,
             .bng_block_hash = block.id.ToString(),
-            .starts_new_epoch = epoch_length != 0 && block.header.nHeight % epoch_length == 0,
         });
     }
     client.ReplayAndCommitRun(steps);
@@ -183,6 +180,11 @@ BOOST_FIXTURE_TEST_SUITE(ctam_chain_rebuild_tests, BasicTestingSetup)
 //! land on the same state as a fast-forward that was handed those ids -- and
 //! "same state" means it computes the same thing, not that it reports the same
 //! labels.
+//!
+//! It must also land on the same *identity*. Both paths commit one block at a
+//! time, so both fold the same number of links over the same per-block deltas:
+//! trunk_hash is reproducible across them, which is what lets a reindexed node
+//! and a synced node be compared (architecture/16-trunk-hash-and-overlays.md).
 BOOST_AUTO_TEST_CASE(rebuild_converges_with_fast_forward)
 {
     CtamRestClient client{GetCTAMClientOptions()};
@@ -190,7 +192,7 @@ BOOST_AUTO_TEST_CASE(rebuild_converges_with_fast_forward)
     if (!ContextIsUsable(context_size)) return;
 
     const uint256 genesis{BaseId()};
-    constexpr size_t BLOCKS{20}; // spans more than one MAX_REPLAY_SEGMENT_BLOCKS segment
+    constexpr size_t BLOCKS{20};
 
     ResetAndCommitBase(client, context_size);
     std::vector<RebuiltBlock> rebuilt;
@@ -205,9 +207,8 @@ BOOST_AUTO_TEST_CASE(rebuild_converges_with_fast_forward)
     const auto rebuilt_status{client.Status()};
     const std::string rebuilt_fingerprint{TrunkFingerprint(client, context_size)};
 
-    // What the cadence is for: far fewer trunk commits than blocks replayed.
-    BOOST_CHECK_LT(commits, BLOCKS);
-    BOOST_CHECK_GT(commits, 0U);
+    // The cadence: one accepted block, one trunk commit.
+    BOOST_CHECK_EQUAL(commits, BLOCKS);
     BOOST_REQUIRE(rebuilt_status.bng_height.has_value());
     BOOST_CHECK_EQUAL(*rebuilt_status.bng_height, BLOCKS);
     BOOST_REQUIRE(rebuilt_status.bng_block_hash.has_value());
@@ -222,6 +223,8 @@ BOOST_AUTO_TEST_CASE(rebuild_converges_with_fast_forward)
     BOOST_REQUIRE(replayed_status.bng_height.has_value());
     BOOST_CHECK_EQUAL(*replayed_status.bng_height, *rebuilt_status.bng_height);
     BOOST_CHECK_EQUAL(*replayed_status.bng_block_hash, *rebuilt_status.bng_block_hash);
+    BOOST_CHECK_EQUAL(CtamTrunkHashToHex(replayed_status.trunk_hash),
+                      CtamTrunkHashToHex(rebuilt_status.trunk_hash));
 
     ResetAndCommitBase(client, context_size);
 }
@@ -289,10 +292,11 @@ BOOST_AUTO_TEST_CASE(discarded_block_does_not_move_the_tip)
     ResetAndCommitBase(client, context_size);
 }
 
-//! An unfinished session must not commit. What it already committed is a
-//! shorter prefix of the same chain, which ordinary reconciliation replays
-//! forward -- a half-written trunk would not be.
-BOOST_AUTO_TEST_CASE(abandoned_session_commits_nothing_extra)
+//! An abandoned session leaves the trunk on the last block the caller
+//! *accepted*, and never on one it did not. That prefix is a shorter prefix of
+//! the same chain, which ordinary reconciliation replays forward -- a trunk
+//! carrying a block nobody adopted would not be.
+BOOST_AUTO_TEST_CASE(abandoned_session_keeps_only_what_was_accepted)
 {
     CtamRestClient client{GetCTAMClientOptions()};
     const uint32_t context_size{client.Status().context_size};
@@ -301,22 +305,29 @@ BOOST_AUTO_TEST_CASE(abandoned_session_commits_nothing_extra)
     const uint256 genesis{BaseId()};
     ResetAndCommitBase(client, context_size);
 
+    std::vector<RebuiltBlock> accepted;
     {
-        // Fewer than MAX_REPLAY_SEGMENT_BLOCKS, so nothing has reached a
-        // commit boundary when the session goes away.
         CtamChainRebuild session{client, /*base_height=*/0, genesis.ToString()};
-        RebuildChain(session, genesis, /*first_height=*/1, 3, context_size);
-        BOOST_CHECK_EQUAL(session.Commits(), 0U);
+        accepted = RebuildChain(session, genesis, /*first_height=*/1, 3, context_size);
+        BOOST_CHECK_EQUAL(session.Commits(), 3U);
+
+        // Hashed but never accepted, and then the session goes away.
+        const CBlockHeader unadopted{TestHeader(accepted.back().id, 4, context_size)};
+        const CtamHeaderMiningWork work{BuildCtamHeaderMiningWork(unadopted)};
+        const CtamChainRebuild::Step step{
+            .work_bytes = work.work_bytes,
+            .difficulty = TestDifficulty(context_size),
+            .bng_height = 4,
+        };
+        BOOST_REQUIRE(session.Advance(step, accepted.back().id.ToString()).has_value());
     }
 
-    // The trunk is still on the session's base: three blocks were advanced on
-    // an overlay and none of them reached a commit.
     const auto status{client.Status()};
     BOOST_REQUIRE(status.bng_height.has_value());
-    BOOST_CHECK_EQUAL(*status.bng_height, 0U);
+    BOOST_CHECK_EQUAL(*status.bng_height, 3U);
     BOOST_REQUIRE(status.bng_block_hash.has_value());
-    BOOST_CHECK_EQUAL(*status.bng_block_hash, genesis.ToString());
-    // The abandoned branches are released, not leaked.
+    BOOST_CHECK_EQUAL(*status.bng_block_hash, accepted.back().id.ToString());
+    // The overlay carrying the unadopted block is released, not leaked.
     BOOST_CHECK_EQUAL(status.branch_count, 0U);
 
     ResetAndCommitBase(client, context_size);
@@ -377,11 +388,12 @@ BOOST_AUTO_TEST_CASE(session_refuses_a_height_gap)
     ResetAndCommitBase(client, context_size);
 }
 
-//! A marked epoch boundary must close the segment it ends, so the checkpoint
-//! the boundary block lands on is its own. GIP-0003 changes a work dial only
-//! at such a boundary, and a commit that straddled one could not be rewound to
-//! the state either dial setting applies to.
-BOOST_AUTO_TEST_CASE(epoch_boundary_ends_a_segment)
+//! Every block lands on its own checkpoint as the session goes, rather than at
+//! some later boundary. GIP-0003 changes a work dial only at an epoch boundary,
+//! and a commit that straddled one could not be rewound to the state either
+//! dial setting applies to; per-block commits make that impossible to get
+//! wrong, and give the rewind journal one operand per block.
+BOOST_AUTO_TEST_CASE(every_accepted_block_gets_its_own_checkpoint)
 {
     CtamRestClient client{GetCTAMClientOptions()};
     const uint32_t context_size{client.Status().context_size};
@@ -390,26 +402,27 @@ BOOST_AUTO_TEST_CASE(epoch_boundary_ends_a_segment)
     const uint256 genesis{BaseId()};
     ResetAndCommitBase(client, context_size);
 
-    constexpr uint32_t EPOCH{4};
     CtamChainRebuild session{client, /*base_height=*/0, genesis.ToString()};
-    // Heights 1..6 with a 4-block epoch: the boundary at height 4 closes the
-    // segment carrying heights 1..3, well short of MAX_REPLAY_SEGMENT_BLOCKS.
-    const auto rebuilt{RebuildChain(session, genesis, /*first_height=*/1, 6, context_size, EPOCH)};
-    BOOST_CHECK_EQUAL(session.Commits(), 1U);
+    const auto first{RebuildChain(session, genesis, /*first_height=*/1, 3, context_size)};
+    BOOST_CHECK_EQUAL(session.Commits(), 3U);
     {
+        // Mid-run, with no Finish() yet: the trunk already names the third
+        // block, because accepting it committed it.
         const auto mid{client.Status()};
         BOOST_REQUIRE(mid.bng_height.has_value());
         BOOST_CHECK_EQUAL(*mid.bng_height, 3U);
         BOOST_REQUIRE(mid.bng_block_hash.has_value());
-        BOOST_CHECK_EQUAL(*mid.bng_block_hash, rebuilt[2].id.ToString());
+        BOOST_CHECK_EQUAL(*mid.bng_block_hash, first.back().id.ToString());
     }
 
+    const auto rest{RebuildChain(session, first.back().id, /*first_height=*/4, 3, context_size)};
     session.Finish();
-    BOOST_CHECK_EQUAL(session.Commits(), 2U);
+    BOOST_CHECK_EQUAL(session.Commits(), 6U);
+    BOOST_CHECK_EQUAL(session.BlocksAdvanced(), 6U);
     const auto status{client.Status()};
     BOOST_REQUIRE(status.bng_height.has_value());
     BOOST_CHECK_EQUAL(*status.bng_height, 6U);
-    BOOST_CHECK_EQUAL(*status.bng_block_hash, rebuilt.back().id.ToString());
+    BOOST_CHECK_EQUAL(*status.bng_block_hash, rest.back().id.ToString());
 
     ResetAndCommitBase(client, context_size);
 }

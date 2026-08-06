@@ -4969,8 +4969,8 @@ RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, i
 namespace {
 //! How many headers the full-chain replay pulls out of the block index under
 //! one cs_main acquisition and hands to the daemon as one run. This bounds the
-//! driver's own memory only; which commits CTAM checkpoints is decided per
-//! segment inside ReplayAndCommitRun and is unaffected by this.
+//! driver's own memory only: ReplayAndCommitRun commits one block at a time
+//! whatever size the run is, so chunking changes no trunk state.
 constexpr int CHAIN_REPLAY_CHUNK_BLOCKS{4096};
 
 //! How many divergent heights are named individually before reporting collapses
@@ -4993,10 +4993,6 @@ ChainReplayVerifyResult VerifyCtamChainByReplay(ChainstateManager& chainman)
     }
     const int tip_height{tip->nHeight};
     const Consensus::Params& consensusParams{chainman.GetConsensus()};
-    const int epoch_length{static_cast<int>(consensusParams.DifficultyAdjustmentInterval())};
-    if (epoch_length <= 0) {
-        return {ChainReplayVerifyStatus::INCOMPLETE, 0, 0, -1, "consensus difficulty epoch length is not positive"};
-    }
 
     // Held for the whole run, like every other trunk-mutating sequence
     // (node/ctam_miner.h). Nothing else should be running this early in
@@ -5090,7 +5086,6 @@ ChainReplayVerifyResult VerifyCtamChainByReplay(ChainstateManager& chainman)
                         .difficulty = node::BuildCtamDifficulty(expectations.back()),
                         .bng_height = static_cast<uint64_t>(height),
                         .bng_block_hash = pindex->GetBlockHash().ToString(),
-                        .starts_new_epoch = height % epoch_length == 0,
                     });
                 }
             }
@@ -5517,9 +5512,9 @@ void ChainstateManager::LoadExternalBlockFile(
 
     // Rebuilding the block index means re-deriving every block's id, because a
     // BNG id is a CTA-SHA256 digest against its parent's CTAM state and is not
-    // in the bytes on disk. This session is what derives them: one CTAM overlay
-    // branch advancing oldest-first, committed on a segment cadence. It owns
-    // the trunk until this file is done.
+    // in the bytes on disk. This session is what derives them: oldest-first,
+    // one overlay and one commit per block. It owns the trunk until this file
+    // is done.
     //
     // The order it needs is the order the deferral machinery below already
     // produces. A block is only handed to AcceptBlock once its parent is in the
@@ -5530,7 +5525,6 @@ void ChainstateManager::LoadExternalBlockFile(
     // branch's own chain (a genuine fork in the file) is declined by Advance()
     // and falls back to the ordinary per-header path.
     node::CtamChainRebuildSession rebuild{*this};
-    const int64_t epoch_length{params.GetConsensus().DifficultyAdjustmentInterval()};
 
     //! Derive `block`'s id on the rebuild branch and accept it under that id.
     //! Takes cs_main around each half: the CTAM round-trip in the middle must
@@ -5564,7 +5558,6 @@ void ChainstateManager::LoadExternalBlockFile(
                         // makes those the same thing.
                         .difficulty = node::BuildCtamDifficulty(*expected),
                         .bng_height = height,
-                        .starts_new_epoch = epoch_length > 0 && height % static_cast<uint64_t>(epoch_length) == 0,
                     };
                     if (const auto digest{rebuild->Advance(step, header.hashPrevBlock.ToString())}) {
                         derived_id = uint256{*digest};
@@ -5585,8 +5578,7 @@ void ChainstateManager::LoadExternalBlockFile(
         if (derived_id) {
             // Adopt only what the block index adopted, so the branch tip and
             // the index never disagree about what the chain is. Outside
-            // cs_main: adopting can close a segment, and closing a segment is
-            // a commit round-trip.
+            // cs_main: adopting commits, and a commit is a daemon round-trip.
             try {
                 if (accepted && *ppindex != nullptr) {
                     rebuild->Accept(derived_id->ToString());
@@ -5813,22 +5805,20 @@ void ChainstateManager::LoadExternalBlockFile(
         GetNotifications().fatalError(strprintf(_("System error while loading external block file: %s"), e.what()));
     }
 
-    // Commit the segment still in flight. Without this the trunk stays on the
-    // last checkpoint the cadence happened to reach, up to a full segment
-    // short of what the index now holds.
+    // End the session: every adopted block committed as it was adopted, so this
+    // only releases an overlay for a block that was hashed and never accepted.
     if (rebuild) {
         const uint64_t advanced{rebuild->BlocksAdvanced()};
-        const uint64_t commits{rebuild->Commits()};
         try {
             const auto status{rebuild->Finish()};
-            LogInfo("Rebuilt %u block id(s) on a CTAM overlay branch in %u trunk commit(s); trunk at BNG height %s",
-                    advanced, rebuild->Commits(),
+            LogInfo("Rebuilt %u block id(s) through CTAM, one commit each; trunk at BNG height %s",
+                    advanced,
                     status.bng_height ? util::ToString(*status.bng_height) : "none");
         } catch (const std::exception& e) {
             // The trunk keeps the prefix it did commit, which is a shorter
             // prefix of this same chain; reconciliation replays it forward.
-            LogError("CTAM chain rebuild could not commit its final segment after %u block(s) and %u commit(s): %s\n",
-                     advanced, commits, e.what());
+            LogError("CTAM chain rebuild could not end its session after %u block(s): %s\n",
+                     advanced, e.what());
         }
     }
 

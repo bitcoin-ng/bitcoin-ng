@@ -54,7 +54,8 @@ from ctam_server_bootstrap import (  # noqa: E402
 )
 from test_framework.ctam_trunk_identity import (  # noqa: E402
     compute_ctam_s0,
-    status_is_initial_state,
+    ctam_status_network_matches,
+    ctam_status_s0,
 )
 
 
@@ -591,13 +592,47 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         the same S0. It is a statement about state, never about history.
         """
         status = self.ctam_status(node_index)
-        assert status_is_initial_state(status), (
+        assert ctam_status_s0(status), (
             f"node{node_index}'s CTAM server is not at the initial trunk state: "
             f"trunk_hash={status.get('trunk_hash')} "
             f"expected={compute_ctam_s0(status['resize_seed_blob_sha256'], status['seed_empty_trunk'])} "
             f"bng_height={status.get('bng_height')} "
             f"bng_block_hash={status.get('bng_block_hash')}"
         )
+
+    def assert_ctam_at_genesis(self, node_index: int):
+        """Assert node_index's CTAM server holds S1: genesis committed, nothing else.
+
+        This is the precondition a *started* node satisfies, not
+        assert_ctam_initial_state(). Genesis is an ordinary block -- mined,
+        CTA-hashed and committed like every other block
+        (spec/08-genesis-and-height-zero.md §7) -- so connecting it moves the
+        trunk one commit off S0 before any test has run a line.
+
+        S1's value cannot be computed here: it chains over a digest of the delta
+        genesis's commit applied. What is assertable is the pair that names the
+        state -- this network's S0 as the origin the chain started from, and a
+        checkpoint at genesis -- plus the fact that the identity did move, which
+        is what says genesis was committed rather than merely connected.
+        """
+        status = self.ctam_status(node_index)
+        assert ctam_status_network_matches(status), (
+            f"node{node_index}'s CTAM server is not on this network: "
+            f"network_s0_hash={status.get('network_s0_hash')} "
+            f"expected={compute_ctam_s0()}"
+        )
+        genesis_hash = self.nodes[node_index].getblockhash(0)
+        assert (status.get("bng_height"), status.get("bng_block_hash")) == (0, genesis_hash), (
+            f"node{node_index}'s CTAM server is not checkpointed at genesis: "
+            f"bng_height={status.get('bng_height')} "
+            f"bng_block_hash={status.get('bng_block_hash')} expected {genesis_hash}"
+        )
+        assert status["trunk_hash"] != status["network_s0_hash"], (
+            f"node{node_index}'s CTAM server carries a genesis checkpoint but still reports "
+            "the network identity as its position, so genesis's commit did not chain the "
+            "trunk identity"
+        )
+        return status
 
     def _provision_ctam_server(self, node_index: int, *, state_dir=None) -> str:
         """Return the -ctamresturl value for node_index, spawning a per-node

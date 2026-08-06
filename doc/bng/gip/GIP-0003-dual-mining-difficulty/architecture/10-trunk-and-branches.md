@@ -151,8 +151,9 @@ Three findings:
   X-04).
 - **The side-file write is not a blocker.** Linear in depth because the rewrite is full, but 10 ms
   against a 600-second block interval is a 0.002% duty cycle. Where it *does* show up is a long
-  replay: 288 commits at ~10 ms is ~3 s of side-file writes on top of hashing, which is the cost
-  X-01 weighs.
+  replay: 288 commits at ~10 ms is ~3 s of side-file writes on top of hashing. Since a replay now
+  commits per block (§6), that write is once per block, which is what
+  [`../STATUS.md`](../STATUS.md) X-10 has to price and X-11 would remove.
 - **Hashing is unaffected**, 1.0 ms at both depths. The journal is written and read, never searched,
   on the commit path.
 
@@ -213,20 +214,21 @@ Setting it to 0 is recommended and **not taken**: it trades the shrink lag for a
 at every shrink boundary, and the bounded fallback that would make that reset cheap does not exist.
 The two settle together ([`../STATUS.md`](../STATUS.md) X-02, X-03).
 
-## 6. Replay segmentation
+## 6. Replay cadence: one hash, one commit
 
-`ReplayAndCommitRun` chains retained branches with `clone_from` and commits only at the end of each
-segment. Segments are capped at `MAX_REPLAY_SEGMENT_BLOCKS = 16`; every epoch boundary and every
-context transition terminates a segment, and the resize is applied immediately before that segment's
-first checkpoint. The final 16 blocks are committed one-by-one, handing the near-tip runway back to
-ordinary connect granularity.
+`ReplayAndCommitRun` walks its run a block at a time. Each step is hashed on an overlay created
+straight over the trunk — no `clone_from`, because the previous step already committed and the
+trunk *is* this block's parent state — and committed under that block's own
+`(bng_height, bng_block_hash)`. A context transition is applied to the live trunk immediately
+before the step that needs it and consumed by that step's commit.
 
-The cost is granularity: inside a segment there is no rewind target, so a disconnect landing
-mid-segment rewinds the whole 16 and replays the prefix. Acceptable precisely because fast-forward
-is catch-up work far from the tip, where reorgs do not reach — and it is why fast-forward must
-**stop short of the tip and hand over to per-block connect**.
+That is the same cadence the tip moves at when it mines or connects a block, which is the point:
+the trunk's identity is a fold over commits, so a replayed chain and a mined chain report the same
+`trunk_hash` only if they commit the same number of times over the same deltas. See
+[`16-trunk-hash-and-overlays.md`](16-trunk-hash-and-overlays.md).
 
-One constant is doing two jobs here — how much replay to batch into a commit, and how far back the
-journal stays block-granular — and since the window moved to 288 they no longer coincide. A
-288-entry window whose last 272 entries are coarse 16-block segments is not really a 288-block
-window. Open: [`../STATUS.md`](../STATUS.md) X-01.
+Two things follow. Every committed block has its own rewind operand, so a disconnect can name any
+height inside the window and a 288-entry journal is a 288-*block* journal. And the cost is one
+side-file write per block rather than one per sixteen — unmeasured under this cadence, and the
+subject of [`../STATUS.md`](../STATUS.md) X-10, with X-11 the CTAM-side way to get it back without
+touching the commit count.

@@ -31,6 +31,24 @@ MAX_NONCE = 0xFFFFFFFF
 BASE_ATTEMPTS = 4
 UNAVAILABLE_PARENT_STATUSES = frozenset({404, 409, 422})
 
+# How many solved-block branches to keep alive on one CTAM server at a time.
+#
+# A solved block is speculative, so its winning branch is retained for its
+# children to clone. Nothing ever asked the server to drop them again, so a test
+# that mines N blocks in Python without submitting them left N branches resident
+# -- and each is an overlay cloned from the last, so replay cost grows with the
+# stack. Measured on feature_assumevalid, which chains 2100 such blocks: at
+# depth ~1015 the daemon's own log shows a single-nonce job slowing from 14.4 to
+# 5.5 attempts/second between two consecutive blocks, and the server closes the
+# connection before the chain is built.
+#
+# Eviction is safe rather than merely cheap: an evicted parent is rebuilt on
+# demand by _materialize_parent(), from the node's index or from this solver's
+# own _solved records. The cap is least-recently-used, so the frontier of a
+# chain being extended block by block is never the thing evicted, and a test
+# that forks keeps every branch it is actually working across.
+RETAINED_BRANCHES_PER_URL = 64
+
 
 class _ParentNotFound(Exception):
     """A parent header is known neither to the node nor to this solver."""
@@ -222,7 +240,28 @@ class CtamBlockSolver:
 
     def _remember_branch(self, url, block_hash, branch_key):
         branch = self._request(url, "GET", f"branches/{branch_key}")
-        self._branches[(url, block_hash)] = (branch_key, branch)
+        location = (url, block_hash)
+        self._branches.pop(location, None)
+        self._branches[location] = (branch_key, branch)
+        self._evict_branches(url)
+
+    def _evict_branches(self, url):
+        """Drop this URL's oldest retained branches down to the cap.
+
+        Insertion order is least-recently-used order: _remember_branch() and
+        _branch_is_current() both re-insert on touch, so what falls off the
+        front is what no recent solve has cloned from.
+        """
+        held = [location for location in self._branches if location[0] == url]
+        for location in held[:max(0, len(held) - RETAINED_BRANCHES_PER_URL)]:
+            branch_key, _ = self._branches.pop(location)
+            try:
+                self._request(url, "DELETE", f"branches/{branch_key}")
+            except HTTPError as error:
+                # Already gone -- committed, orphaned by a commit, or dropped
+                # when the trunk moved. Nothing to release.
+                if error.code != 404:
+                    raise
 
     def _branch_is_current(self, url, branch_key, expected):
         try:
@@ -399,9 +438,12 @@ class CtamBlockSolver:
             retained = self._branches.get((url, parent_hash))
             if retained is not None:
                 branch_key, expected = retained
-                if self._branch_is_current(url, branch_key, expected):
-                    return url, branch_key, status
                 del self._branches[(url, parent_hash)]
+                if self._branch_is_current(url, branch_key, expected):
+                    # Re-insert at the back: this branch is in use, so it is the
+                    # last thing the cap should evict.
+                    self._branches[(url, parent_hash)] = retained
+                    return url, branch_key, status
 
             if status.get("bng_block_hash") is None:
                 declined[node.index] = "daemon trunk is unlabelled and the node is past genesis"
