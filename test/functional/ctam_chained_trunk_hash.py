@@ -49,7 +49,7 @@ from urllib.error import HTTPError
 
 from test_framework.ctam_trunk_identity import (
     BNG_RESIZE_SEED_BLOB_SHA256,
-    BNG_SEED_EMPTY_TRUNK,
+    BNG_INIT_B0_WITH_RANDOM_BLOB_SEED,
     CTAM_TRUNK_S0_TAG_V1,
     compute_ctam_s0,
     ctam_status_s0,
@@ -95,14 +95,14 @@ REPLAY_DIVERGED_LOG = "CTAM full-chain replay diverged"
 
 def compute_network_s0_hash(context_size=BNG_FLOOR_CONTEXT_SIZE,
                             resize_seed_blob_sha256=BNG_RESIZE_SEED_BLOB_SHA256,
-                            seed_empty_trunk=BNG_SEED_EMPTY_TRUNK,
+                            init_b0_with_random_blob_seed=BNG_INIT_B0_WITH_RANDOM_BLOB_SEED,
                             tag=CTAM_TRUNK_S0_TAG_V1):
     """S0's hash for this network, from configuration alone. Callable with no arguments.
 
     The arguments exist so case 2 can perturb one input at a time.
     """
     return compute_ctam_s0(resize_seed_blob_sha256=resize_seed_blob_sha256,
-                           seed_empty_trunk=seed_empty_trunk, tag=tag,
+                           init_b0_with_random_blob_seed=init_b0_with_random_blob_seed, tag=tag,
                            floor_context_size=context_size)
 
 
@@ -194,7 +194,7 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
         # Checked first so a failure names the config field to edit. The
         # identity comparison below does not depend on them.
         assert_equal(status["resize_seed_blob_sha256"], BNG_RESIZE_SEED_BLOB_SHA256)
-        assert_equal(status["seed_empty_trunk"], BNG_SEED_EMPTY_TRUNK)
+        assert_equal(status["init_b0_with_random_blob_seed"], BNG_INIT_B0_WITH_RANDOM_BLOB_SEED)
         assert_equal(status["min_context_size"], BNG_FLOOR_CONTEXT_SIZE)
 
         assert_equal(status["network_s0_hash"], expected_s0_hash)
@@ -206,7 +206,7 @@ class CtamChainedTrunkHashTest(BitcoinTestFramework):
             ("seed blob digest",
              compute_network_s0_hash(resize_seed_blob_sha256="00" * 32)),
             ("blob-vs-zeros fill",
-             compute_network_s0_hash(seed_empty_trunk=not BNG_SEED_EMPTY_TRUNK)),
+             compute_network_s0_hash(init_b0_with_random_blob_seed=not BNG_INIT_B0_WITH_RANDOM_BLOB_SEED)),
             ("domain tag",
              compute_network_s0_hash(tag=b"BNG/CTAM/TrunkS0/2")),
         ):

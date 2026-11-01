@@ -113,14 +113,13 @@ std::shared_ptr<CBlock> MinerTestingSetup::Block(const uint256& prev_hash)
     return pblock;
 }
 
-//! Reconcile CTAM's trunk with the header-chain state at `target`, which may
-//! sit on any branch of the block tree. Thin wrapper over the shared
-//! orchestrator (node::EnsureCtamAlignedTo, node/ctam_sync.h).
+//! Connect on the CTAM server every block up to `target` it does not hold.
+//! `target` may sit on any branch of the block tree; the server keeps them all.
 void MinerTestingSetup::SyncCtamToHeaderChain(const CBlockIndex* target)
 {
     BOOST_REQUIRE(target != nullptr);
-    LOCK(node::GetCtamTrunkMutex());
-    node::EnsureCtamAlignedTo(*m_node.chainman, target, *Assert(m_node.ctam_mining)->SharedClient());
+    CtamRestClient& client{*Assert(m_node.ctam_mining)->SharedClient()};
+    node::ConnectCtamBlocks(client, node::CtamMissingLineage(client, target));
 }
 
 std::shared_ptr<CBlock> MinerTestingSetup::FinalizeBlock(std::shared_ptr<CBlock> pblock)
@@ -130,20 +129,17 @@ std::shared_ptr<CBlock> MinerTestingSetup::FinalizeBlock(std::shared_ptr<CBlock>
 
     pblock->hashMerkleRoot = BlockMerkleRoot(*pblock);
 
-    // CTAM proof-of-work is solved against the trunk state at the block's
-    // parent, which may be on any branch of the tree this suite builds.
+    // CTAM proof-of-work is solved against the state of the block's parent,
+    // which may be on any branch of the tree this suite builds.
     SyncCtamToHeaderChain(prev_block);
     uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
     uint256 pow_hash;
-    BOOST_REQUIRE(Assert(m_node.ctam_mining)->SolveHeader(m_node.chainman->m_interrupt, *pblock, max_tries,
-                                                          prev_block->nHeight, prev_block->GetBlockHash(), &pow_hash));
+    BOOST_REQUIRE(Assert(m_node.ctam_mining)->SolveHeader(m_node.chainman->m_interrupt, *pblock, max_tries, &pow_hash));
 
     // submit block header, so that miner can get the block height from the
-    // global state and the node has the topology of the chain. Solving just
-    // moved CTAM's trunk onto this block, so its parent's state -- the state
-    // the CTA-SHA256 id is derived from -- is gone; hand validation the digest
-    // the miner already proved instead of asking it to derive one it can no
-    // longer anchor.
+    // global state and the node has the topology of the chain. Solving
+    // connected this block on the CTAM server; hand validation the digest the
+    // miner already proved so it is not hashed again.
     BlockValidationState ignored;
     const HashedHeader hashed{pblock->GetBlockHeader(), pow_hash};
     BOOST_CHECK(Assert(m_node.chainman)->ProcessNewHashedHeaders({{hashed}}, true, ignored));

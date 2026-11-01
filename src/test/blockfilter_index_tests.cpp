@@ -9,10 +9,10 @@
 #include <consensus/merkle.h>
 #include <consensus/validation.h>
 #include <crypto/ctam_client.h>
-#include <crypto/ctam_mining.h>
 #include <index/blockfilterindex.h>
 #include <interfaces/chain.h>
 #include <node/ctam_miner.h>
+#include <node/ctam_sync.h>
 #include <node/miner.h>
 #include <pow.h>
 #include <test/util/blockfilter.h>
@@ -71,48 +71,10 @@ static bool CheckFilterLookups(BlockFilterIndex& filter_index, const CBlockIndex
 
 bool BuildChainTestingSetup::EnsureCtamAt(const CBlockIndex* pindex)
 {
-    LOCK(node::GetCtamTrunkMutex());
-    const uint64_t expected_height{static_cast<uint64_t>(pindex->nHeight)};
-    const std::string expected_hash{pindex->GetBlockHash().ToString()};
+    // A fork point is connected on the CTAM server already, or its lineage is
+    // connected now; the server keeps every branch, so nothing is rewound.
     CtamRestClient& client{*Assert(m_node.ctam_mining)->SharedClient()};
-    const auto status{client.Status()};
-    if (status.bng_height == expected_height && status.bng_block_hash == expected_hash) {
-        return true;
-    }
-
-    const auto reset{client.AdminReset(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT)};
-    if (reset.status != "reset") {
-        BOOST_ERROR("CTAM reset failed while preparing blockfilter fork");
-        return false;
-    }
-
-    const CChain& active_chain = WITH_LOCK(cs_main, return m_node.chainman->ActiveChain());
-    if (!active_chain.Contains(pindex)) {
-        BOOST_ERROR("Cannot replay CTAM state to a non-active-chain fork point");
-        return false;
-    }
-
-    for (int height{1}; height <= pindex->nHeight; ++height) {
-        const CBlockIndex* replay_index{active_chain[height]};
-        CBlock block;
-        if (!m_node.chainman->m_blockman.ReadBlock(block, *replay_index)) {
-            BOOST_ERROR("Failed to read block while replaying CTAM state");
-            return false;
-        }
-        const CBlockHeader header{block.GetBlockHeader()};
-        const CtamHeaderMiningWork work{BuildCtamHeaderMiningWork(header)};
-        const auto branch{client.PostCtaSha256Message(work.work_bytes, node::BuildCtamDifficulty(header), /*keep_branch=*/true)};
-        if (!branch.branch_kept) {
-            BOOST_ERROR("CTAM did not keep replay branch");
-            return false;
-        }
-        const auto commit{client.CommitBranch(branch.branch_key, static_cast<uint64_t>(height), replay_index->GetBlockHash().ToString())};
-        if (commit.status != "committed") {
-            BOOST_ERROR("CTAM replay branch commit failed");
-            return false;
-        }
-    }
-
+    node::ConnectCtamBlocks(client, node::CtamMissingLineage(client, pindex));
     return true;
 }
 
@@ -164,14 +126,12 @@ bool BuildChainTestingSetup::BuildChain(const CBlockIndex* pindex,
         block = std::make_shared<CBlock>(CreateBlock(pindex, no_txns, coinbase_script_pub_key));
         uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
         uint256 pow_hash;
-        if (!Assert(m_node.ctam_mining)->SolveHeader(m_interrupt, *block, max_tries, pindex->nHeight, pindex->GetBlockHash(), &pow_hash)) {
+        if (!Assert(m_node.ctam_mining)->SolveHeader(m_interrupt, *block, max_tries, &pow_hash)) {
             return false;
         }
 
-        // Solving just moved CTAM's trunk onto this block, so the parent state
-        // its CTA-SHA256 id is derived from is gone; hand validation the digest
-        // the miner already proved rather than asking it to derive one it can
-        // no longer anchor.
+        // Solving connected this block on the CTAM server; hand validation the
+        // digest the miner already proved so it is not hashed again.
         BlockValidationState state;
         const HashedHeader hashed{block->GetBlockHeader(), pow_hash};
         if (!Assert(m_node.chainman)->ProcessNewHashedHeaders({{hashed}}, true, state, &pindex)) {

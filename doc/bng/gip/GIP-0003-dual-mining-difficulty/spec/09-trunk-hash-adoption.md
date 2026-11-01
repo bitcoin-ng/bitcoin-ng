@@ -182,10 +182,10 @@ defined for whatever size it currently holds):
 //! derived from. A CTAM server reporting a different digest is not this
 //! network's server, whatever its chain says.
 uint256 ctamResizeSeedBlobSha256;
-//! Whether a fresh trunk is filled from that blob (true) or zeroed (false);
-//! `always_preseed_random_state` on the server. An S0 input, so it is a
-//! consensus parameter here rather than an operator preference.
-bool ctam_seed_empty_trunk;
+//! Whether B_0 is initialized from that blob (true) or zeroed (false). An S0
+//! input, so it is a consensus parameter here rather than an operator
+//! preference. True on every network: B_0 is the blob.
+bool ctam_init_b0_with_random_blob_seed;
 //! Domain-separation tag for the S0 tagged hash. Here rather than hardcoded
 //! because it carries a version; see above.
 std::string ctam_trunk_s0_tag{"BNG/CTAM/TrunkS0/1"};
@@ -202,34 +202,19 @@ is the one the current test blob produces; **confirm it against the shipped `min
 before pinning it**, because the fixtures were written by hand and have never been checked against
 a running server.
 
-**Answered, by observation.** `always_preseed_random_state` defaults to `false` in the server's
-code and is set `true` in the shipped `config.toml`, so reading the config file would have given
-the wrong answer and made the S0 comparison reject every correctly-configured node. A 0.7.0 server
-was built and started the way `ctam_server_bootstrap.py` starts one — **no `--config`** — and asked:
-
-```
-$ curl -s http://127.0.0.1:PORT/status | jq '.trunk_hash, .seed_empty_trunk, .resize_seed_blob_sha256'
-"c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9"
-false
-"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1"
-```
-
-So **`seed_empty_trunk = false`**, and the blob digest is the shipped `minrndseed.blob`
-(`shasum -a 256` agrees, and it is the value the pre-existing unit-test fixtures already carried).
-`ComputeCtamS0("BNG/CTAM/TrunkS0/1", 27, b3f09ab7…, false)` reproduces `c5a1b4c3…` exactly, so this
-is pinned against a live server rather than against a config file.
-
-A deployment that *does* start CTAM with the shipped `config.toml` is therefore **not** running
-this network's server, and now says so at startup instead of deriving different block ids in
-silence. That is the whole point of the check, and it is worth knowing it fires on a plausible
-one-line misconfiguration rather than an exotic one.
+**B_0 is the seed blob.** Every network pins `ctam_init_b0_with_random_blob_seed = true`: the
+initial state in memory is random, never zeros. With the shipped `minrndseed.blob`
+(`b3f09ab7…63e1`), `ComputeCtamS0("BNG/CTAM/TrunkS0/1", 27, b3f09ab7…, true)` is
+`d0b3eb3254f24b7f2854fe9c63614f8bf08009f825f48ab7c5462f9f36034ac7`, the value the CTAM server
+reports as `network_s0_hash`. A server started from a zero-filled state reports another value and
+is refused at startup.
 
 ### 3.3 Acceptance
 
 - Unit test reproduces both S0 fixed vectors from CTAM-0008 §9
   (`6b0b2e81…` for the flag false, `4454e501…` for true, at `context_size 27` with an all-zero
   blob digest). These are the cross-repo contract; if they fail, nothing downstream is meaningful.
-- A test that flipping `seed_empty_trunk` changes the result, so the input cannot be dropped by a
+- A test that flipping `init_b0_with_random_blob_seed` changes the result, so the input cannot be dropped by a
   later "simplification". Likewise for the tag, the context size and the blob.
 - A test that the hex is **not** reversed, pinned with an asymmetric value so a `uint256`-style
   reversal cannot pass.

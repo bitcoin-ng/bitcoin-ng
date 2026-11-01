@@ -47,10 +47,10 @@ const char* const BNG_BLOB{"b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb
 BOOST_AUTO_TEST_CASE(s0_matches_ctam_fixed_vectors)
 {
     BOOST_CHECK_EQUAL(
-        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, ZERO_BLOB, /*seed_empty_trunk=*/false)),
+        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, ZERO_BLOB, /*init_b0_with_random_blob_seed=*/false)),
         "6b0b2e812900329e7d5b3dc7f6549e23df9562584044e46b6210763662f3145c");
     BOOST_CHECK_EQUAL(
-        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, ZERO_BLOB, /*seed_empty_trunk=*/true)),
+        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, ZERO_BLOB, /*init_b0_with_random_blob_seed=*/true)),
         "4454e501b10b6e7e0d9b342ea6deea4da13bdf708267c8b6e25e672411fe4e7f");
 }
 
@@ -68,19 +68,19 @@ BOOST_AUTO_TEST_CASE(s0_matches_ctam_fixed_vectors)
 BOOST_AUTO_TEST_CASE(s0_matches_the_shipped_blob_network_identities)
 {
     BOOST_CHECK_EQUAL(
-        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, Blob(BNG_BLOB), /*seed_empty_trunk=*/false)),
+        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, Blob(BNG_BLOB), /*init_b0_with_random_blob_seed=*/false)),
         "c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9");
     BOOST_CHECK_EQUAL(
-        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, Blob(BNG_BLOB), /*seed_empty_trunk=*/true)),
+        CtamTrunkHashToHex(ComputeCtamS0(CTAM_TRUNK_S0_TAG_V1, Blob(BNG_BLOB), /*init_b0_with_random_blob_seed=*/true)),
         "d0b3eb3254f24b7f2854fe9c63614f8bf08009f825f48ab7c5462f9f36034ac7");
 }
 
 /**
  * Discrimination: every input must change the output.
  *
- * `seed_empty_trunk` is the one that bites. It selects whether a fresh trunk is
- * blob-filled or zeroed, so two nodes differing only in it hold materially
- * different initial trunks while deriving different block ids. This is the test
+ * `init_b0_with_random_blob_seed` is the one that bites. It selects whether B_0
+ * is the blob or zeros, so two nodes differing only in it hold materially
+ * different B_0 while deriving different block ids. This is the test
  * that fails if someone later decides the flag is redundant.
  *
  * The context size is **not** on this list, and that is deliberate: it is pinned
@@ -107,7 +107,6 @@ BOOST_AUTO_TEST_CASE(every_s0_input_is_covered)
  */
 BOOST_AUTO_TEST_CASE(s0_is_pinned_at_the_floor_context_size)
 {
-    BOOST_CHECK_EQUAL(CTAM_S0_FLOOR_CONTEXT_SIZE, CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE);
     // Genesis is mined at the floor on every network, which is why the reset
     // origin the node cares about coincides with the network identity.
     BOOST_CHECK_EQUAL(CTAM_S0_FLOOR_CONTEXT_SIZE, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);

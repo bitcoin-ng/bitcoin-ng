@@ -41,7 +41,7 @@ is the modern form of the height mistake:
 ```
 network_s0_hash = TaggedHash("BNG/CTAM/TrunkS0/1",
                              CTAM_S0_FLOOR_CONTEXT_SIZE:u64le
-                             ‖ resize_seed_blob_sha256[32] ‖ seed_empty_trunk:u8)
+                             ‖ resize_seed_blob_sha256[32] ‖ init_b0_with_random_blob_seed:u8)
 ```
 
 **The floor context size is pinned, not read live.** GIP-0003 retargets the memory dial, so a value

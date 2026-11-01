@@ -6,18 +6,11 @@
 #ifndef BITCOIN_CRYPTO_CTAM_MINING_H
 #define BITCOIN_CRYPTO_CTAM_MINING_H
 
-#include <span.h>
-
-#include <cstdint>
 #include <vector>
 
 class CBlockHeader;
 
-struct CtamHeaderMiningWork {
-    std::vector<unsigned char> work_bytes;
-    uint32_t nonce_offset;
-};
-
-CtamHeaderMiningWork BuildCtamHeaderMiningWork(const CBlockHeader& header);
+//! The 119 bytes the CTAM server hashes: the header as it is serialized.
+std::vector<unsigned char> SerializeCtamHeader(const CBlockHeader& header);
 
 #endif // BITCOIN_CRYPTO_CTAM_MINING_H

@@ -16,7 +16,7 @@
 #include <cstdint>
 
 static constexpr size_t BNG_HEADER_V2_SIZE = 119;
-static constexpr size_t BNG_HEADER_V2_NONCE_OFFSET = 115;
+static constexpr size_t BNG_HEADER_V2_NONCE_OFFSET = 0;
 //! Consensus floor for the memory dial, and the chainwork normalisation base
 //! used by GetBlockProof().
 static constexpr uint16_t BNG_MAJOR_WORK_CTX_SIZE_DEFAULT = 27;
@@ -72,13 +72,11 @@ public:
         SetNull();
     }
 
-    // nHeight sits after the work fields and before nNonce so the nonce stays
-    // the trailing 4 bytes of the payload: CTAM mining mutates a 4-byte window
-    // at nonce_offset, and keeping that window trailing means the daemon side
-    // changes by exactly one number it is already given.
+    // nNonce comes first so that every CTA-XOR call of the proof of work
+    // depends on it (ctam CTAM-0010).
     SERIALIZE_METHODS(CBlockHeader, obj)
     {
-        READWRITE(obj.nVersion, obj.hashPrevBlock, obj.hashMerkleRoot, obj.hashHistoryMMRRoot, obj.nTime, obj.nBits, obj.nMajorWorkCtxSize, obj.nMinorWorkRounds, obj.nHeight, obj.nNonce);
+        READWRITE(obj.nNonce, obj.nVersion, obj.hashPrevBlock, obj.hashMerkleRoot, obj.hashHistoryMMRRoot, obj.nTime, obj.nBits, obj.nMajorWorkCtxSize, obj.nMinorWorkRounds, obj.nHeight);
     }
 
     void SetNull()

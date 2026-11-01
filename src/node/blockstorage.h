@@ -267,24 +267,6 @@ public:
     std::atomic<bool> m_importing{false};
 
     /**
-     * Whether the pending block import will rebuild block identity -- a
-     * `-reindex`, or any `-loadblock` file. A BNG block's id is a CTA-SHA256
-     * digest against its parent's CTAM state, so re-reading blocks from disk
-     * means re-deriving every id (see the GIP-0003 chain-rebuild architecture
-     * note). While this is set the import owns the CTAM trunk: the
-     * tip-movement hooks in node/ctam_sync.h stand down, the startup reconcile
-     * and proof checks defer, and FinishCtamChainImport hands the trunk back
-     * aligned when the import ends.
-     *
-     * Deliberately not `m_importing || !m_blockfiles_indexed`: ImportBlocks
-     * runs on every startup, and on an ordinary one it imports nothing.
-     * Treating that as "the importer owns the trunk" would let the main thread
-     * skip the startup reconcile for a rebuild that never happens. Set before
-     * the import thread starts, so the main thread cannot observe it late.
-     */
-    std::atomic<bool> m_ctam_rebuild_in_progress{false};
-
-    /**
      * Whether all blockfiles have been added to the block tree database.
      * Normally true, but set to false when a reindex is requested and the
      * database is wiped. The value is persisted in the database across restarts

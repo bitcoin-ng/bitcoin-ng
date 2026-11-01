@@ -595,7 +595,7 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         assert ctam_status_s0(status), (
             f"node{node_index}'s CTAM server is not at the initial trunk state: "
             f"trunk_hash={status.get('trunk_hash')} "
-            f"expected={compute_ctam_s0(status['resize_seed_blob_sha256'], status['seed_empty_trunk'])} "
+            f"expected={compute_ctam_s0(status['resize_seed_blob_sha256'], status['init_b0_with_random_blob_seed'])} "
             f"bng_height={status.get('bng_height')} "
             f"bng_block_hash={status.get('bng_block_hash')}"
         )

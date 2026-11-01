@@ -18,7 +18,6 @@
 #include <kernel/messagestartchars.h>
 #include <kernel/notifications_interface.h>
 #include <logging.h>
-#include <node/ctam_sync.h>
 #include <pow.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -1276,20 +1275,9 @@ public:
     }
 };
 
-//! Clears the trunk-ownership flag however ImportBlocks leaves -- including
-//! the interrupt and fatal-error paths, which must not strand the node with
-//! its CTAM tip-movement hooks permanently stood down.
-struct RebuildOwnershipUntilScopeEnd {
-    std::atomic<bool>& m_flag;
-    const bool m_owned;
-    explicit RebuildOwnershipUntilScopeEnd(std::atomic<bool>& flag) : m_flag{flag}, m_owned{flag.load()} {}
-    ~RebuildOwnershipUntilScopeEnd() { m_flag = false; }
-};
-
 void ImportBlocks(ChainstateManager& chainman, std::span<const fs::path> import_paths)
 {
     ImportingNow imp{chainman.m_blockman.m_importing};
-    const RebuildOwnershipUntilScopeEnd rebuild_owner{chainman.m_blockman.m_ctam_rebuild_in_progress};
 
     // -reindex
     if (!chainman.m_blockman.m_blockfiles_indexed) {
@@ -1349,12 +1337,6 @@ void ImportBlocks(ChainstateManager& chainman, std::span<const fs::path> import_
         }
     }
 
-    // The import owned the CTAM trunk throughout: LoadExternalBlockFile drove
-    // it directly through a chain rebuild, and CtamNodeSync's tip-movement
-    // hooks stood down for the duration. Hand it back, aligned to the chain
-    // this import produced. Skipped when there was no rebuild to hand back --
-    // the startup reconcile did its own alignment in that case.
-    if (rebuild_owner.m_owned) FinishCtamChainImport(chainman);
     // End scope of ImportingNow
 }
 

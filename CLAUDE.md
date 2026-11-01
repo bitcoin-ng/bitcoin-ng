@@ -155,6 +155,14 @@ connecting to nothing we hold, height and boundary ancestry are unknown and CTAM
 (`BRANCH_STATE_MISMATCH`), not *invalid*, and `Misbehaving()` on a cannot-tell would let an
 attacker get honest peers banned.
 
+## B_0 is the seed blob, never zeros
+
+The state genesis is hashed against, B_0, is the 2^27-bit seed blob (`minrndseed.blob`, SHA-256 in
+`ctam_resize_seed_blob_sha256`) on every network, regtest and tests included. This is production
+behaviour: the CTAM server's initial state in memory is random, not structured, and a zero-filled
+one is not a mode BNG runs in. Every network pins `ctam_init_b0_with_random_blob_seed = true`, which
+puts `0x01` into the network identity S0 (`d0b3eb32…` for the shipped blob).
+
 ## Claims about cost must be measured
 
 Do not assert that a verification path is too expensive without benchmarking it. The

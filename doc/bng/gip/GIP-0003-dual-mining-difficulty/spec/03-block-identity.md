@@ -92,8 +92,9 @@ Rules — all must be true:
   header's `nBits`, `nMajorWorkCtxSize` and `nMinorWorkRounds` are peer claims.
   `CheckHeaderProofOfWork` ([`pow.h:113`](../../../../../src/pow.h)) checks the
   claims against `expected` first, before any CTAM call.
-- **Genesis** (`hashPrevBlock` is null) hashes from CTAM's zero state. Once, at
-  startup. It also checks that our CTAM daemon is the right one.
+- **Genesis** (`hashPrevBlock` is null) hashes against B_0, the seed blob. The
+  CTAM server derives it at startup, and the node checks the result against
+  `hashGenesisBlock` in the handshake, which also proves the server is the right one.
 - **Do not cache the digest inside `CBlockHeader`.** No `m_hash` field, no lazy
   memo on the struct: the digest is only meaningful against a parent, and the
   struct does not carry one. A computed block id may still be stored in

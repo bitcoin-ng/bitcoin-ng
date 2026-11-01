@@ -184,8 +184,8 @@ struct TestChain100Setup : public TestingSetup {
     //! Mine a series of new blocks on the active chain.
     void mineBlocks(int num_blocks);
 
-    //! Reconcile CTAM's trunk to the active-chain prefix through pindex
-    //! (node::EnsureCtamAlignedTo, node/ctam_sync.h). pindex must be on the
+    //! Connect on the CTAM server every block up to pindex it does not hold
+    //! (node::ConnectCtamBlocks, node/ctam_sync.h). pindex must be on the
     //! active chain.
     void SyncCtamToActiveChain(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(!cs_main);
 

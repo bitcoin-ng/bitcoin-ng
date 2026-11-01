@@ -109,33 +109,26 @@ void ResetCtamStateForTest()
 {
     const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
     CtamRestClient client{options.client_options};
-    const auto reset = client.AdminReset(BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
-    // Two separate assertions, deliberately not folded together.
-    //
-    // That the reset landed on the initial state is `trunk_hash ==
-    // network_s0_hash`: the reset is at the floor size, where the reset origin
-    // and the network identity coincide.
-    //
-    // That the server is *this network's* is the handshake, and it is checked
-    // here because the unit suite has no init.cpp to run it in -- a foreign
-    // server would otherwise derive different block ids for the whole run and
-    // fail somewhere far from the cause.
+    // A CTAM server without a data directory forgets every block but genesis.
+    client.AdminReset();
+    // The handshake, checked here because the unit suite has no init.cpp to
+    // run it in -- a foreign server would otherwise derive different block ids
+    // for the whole run and fail somewhere far from the cause.
     const auto& params{Params().GetConsensus()};
-    const auto status{client.Status()};
-    if (!node::CheckCtamNetworkIdentity(status, params)) {
-        throw std::runtime_error(node::CtamNetworkIdentityMismatchMessage(status, params));
+    const auto info{client.Info()};
+    if (!node::CheckCtamNetworkIdentity(info, params)) {
+        throw std::runtime_error(node::CtamNetworkIdentityMismatchMessage(info, params));
     }
-    if (reset.status != "reset" || reset.context_size != BNG_MAJOR_WORK_CTX_SIZE_DEFAULT ||
-        reset.trunk_hash != status.network_s0_hash ||
-        reset.bng_height || reset.bng_block_hash || reset.branch_count != 0) {
-        throw std::runtime_error("CTAM admin reset did not return the expected initial trunk state");
+    // The suite's CTAM server is a regtest server. Fixtures on other chains
+    // never mine through it, and their genesis has not been re-mined for it.
+    if (Params().GetChainType() == ChainType::REGTEST && !node::CheckCtamGenesis(info, params)) {
+        throw std::runtime_error(strprintf("CTAM server derived genesis %s, expected %s",
+                                           info.genesis, params.hashGenesisBlock.ToString()));
     }
-
-    // Genesis is an ordinary block and is committed like one, which a real node
-    // does when it reconciles the trunk to its tip at startup. The unit suite
-    // has no init.cpp to do that, so every fixture would otherwise start on a
-    // trunk that names no block at all.
-    node::CommitCtamGenesis(client, Params());
+    if (info.blocks != 1) {
+        throw std::runtime_error(strprintf("CTAM server holds %u blocks after a reset; start it without a data directory",
+                                           info.blocks));
+    }
 }
 
 void SetupCommonTestArgs(ArgsManager& argsman)
@@ -427,15 +420,15 @@ TestChain100Setup::TestChain100Setup(
         LOCK(::cs_main);
         // Deterministic tip of the CTAM-mined 100-block regtest chain: the
         // CTA-SHA256 digest the CTAM server computed for the height-100 header
-        // against its parent's trunk state. The whole chain is a sequence of
-        // such digests rooted at genesis's committed state, so this one value
-        // pins every block under it.
+        // against its parent's state. The whole chain is a sequence of such
+        // digests rooted at genesis, so this one value pins every block under it.
         //
         // Stable across runs and machines because CTAM mining scans nonces
         // deterministically from 0 (see harden-ctam-mining.md).
-        assert(
-            m_node.chainman->ActiveChain().Tip()->GetBlockHash().ToString() ==
-            "15189fa457c57e526c0e6438ba9b390e11802164c0df0fd154eef28d83643dfa");
+        const std::string tip{m_node.chainman->ActiveChain().Tip()->GetBlockHash().ToString()};
+        if (tip != "3c88ce6449caff3f6a70e9006fe315c28dd31b130f1eabc092222a4898cdf59f") {
+            throw std::runtime_error(strprintf("TestChain100Setup tip is %s, not the pinned one", tip));
+        }
     }
 }
 
@@ -466,11 +459,9 @@ CBlock TestChain100Setup::CreateBlock(
     }
     RegenerateCommitments(block, *Assert(m_node.chainman));
 
-    // A previous CreateAndProcessBlock may have committed a branch to CTAM
-    // for a block that BNG consensus then rejected, leaving CTAM's trunk
-    // ahead of the active tip. Reconcile CTAM to the active tip (rewinding
-    // when possible) before solving so SolveHeader's trunk-state
-    // precondition holds.
+    // The tip a test built may never have been connected on the CTAM server
+    // (a block processed with a known hash, a chainstate loaded from disk), and
+    // mining hashes against the parent's state there, so connect it first.
     const CBlockIndex* tip{WITH_LOCK(::cs_main, return Assert(m_node.chainman)->ActiveChain().Tip())};
     SyncCtamToActiveChain(tip);
     uint64_t max_tries{std::numeric_limits<uint32_t>::max()};
@@ -490,8 +481,8 @@ void TestChain100Setup::SyncCtamToActiveChain(const CBlockIndex* pindex)
         throw std::runtime_error("Cannot sync CTAM to a non-active-chain index");
     }
 
-    LOCK(node::GetCtamTrunkMutex());
-    node::EnsureCtamAlignedTo(*m_node.chainman, pindex, *Assert(m_node.ctam_mining)->SharedClient());
+    CtamRestClient& client{*Assert(m_node.ctam_mining)->SharedClient()};
+    node::ConnectCtamBlocks(client, node::CtamMissingLineage(client, pindex));
 }
 
 CBlock TestChain100Setup::CreateAndProcessBlock(
@@ -503,9 +494,8 @@ CBlock TestChain100Setup::CreateAndProcessBlock(
         chainstate = &Assert(m_node.chainman)->ActiveChainstate();
     }
 
-    // Mining just moved CTAM's trunk onto this block, so its parent's state is
-    // gone; hand validation the digest the miner already proved instead of
-    // asking it to recompute one it can no longer anchor.
+    // Mining connected this block on the CTAM server; hand validation the
+    // digest the miner already proved so it is not hashed again.
     uint256 pow_hash;
     CBlock block = this->CreateBlock(txns, scriptPubKey, *chainstate, &pow_hash);
     std::shared_ptr<const CBlock> shared_pblock = std::make_shared<const CBlock>(block);

@@ -41,8 +41,6 @@ class SignalInterrupt;
 
 namespace node {
 class CtamMiningBackend;
-class CtamNodeSync;
-class CtamChainNotifications;
 class KernelNotifications;
 class Warnings;
 
@@ -92,12 +90,6 @@ struct NodeContext {
     std::unique_ptr<KernelNotifications> notifications;
     //! Issues calls about blocks and transactions
     std::unique_ptr<ValidationSignals> validation_signals;
-    //! Node-scoped owner of the CTAM trunk client used by the startup
-    //! reconcile and the tip-movement hooks below.
-    std::unique_ptr<node::CtamNodeSync> ctam_sync;
-    //! Registered with validation_signals to commit/rewind ctam_sync's trunk
-    //! on every block connect/disconnect.
-    std::unique_ptr<node::CtamChainNotifications> ctam_notifications;
     std::atomic<int> exit_status{EXIT_SUCCESS};
     //! Manages all the node warnings
     std::unique_ptr<node::Warnings> warnings;

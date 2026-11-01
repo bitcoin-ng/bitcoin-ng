@@ -147,13 +147,7 @@ node::CtamPowHashResult CheckCtamProofOfWork(const CBlockHeader& block,
             .detail = "node-scoped CTAM backend is not initialized",
         };
     }
-    return backend->GetPowHash(block, expected,
-                               {.height = pindexPrev->nHeight,
-                                .hash = pindexPrev->GetBlockHash(),
-                                .context_size = pindexPrev->nMajorWorkCtxSize,
-                                .index = pindexPrev,
-                                .active_tip = chainman.ActiveChain().Tip()},
-                               chainman.GetConsensus());
+    return backend->GetPowHash(block, expected, pindexPrev, chainman.GetConsensus());
 }
 
 } // namespace
@@ -4342,10 +4336,6 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
             LogWarning("CTAM proof-of-work validation state mismatch (code=%s): %s\n",
                        ctam_result.problem_code, ctam_result.detail);
             return state.Error("ctam-state-mismatch: " + ctam_result.detail);
-        case node::CtamVerificationStatus::TRUNK_MOVED:
-            LogWarning("CTAM proof-of-work validation trunk moved after retry (code=%s): %s\n",
-                       ctam_result.problem_code, ctam_result.detail);
-            return state.Error("ctam-trunk-moved: " + ctam_result.detail);
         case node::CtamVerificationStatus::BACKEND_UNAVAILABLE:
             LogWarning("CTAM proof-of-work validation backend unavailable (code=%s): %s\n",
                        ctam_result.problem_code, ctam_result.detail);
@@ -4872,17 +4862,6 @@ RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, i
         return {RecentProofRecheckStatus::CANNOT_TELL, 0, "node-scoped CTAM backend is not initialized"};
     }
 
-    // One /status read, outside cs_main, to learn how far back the daemon can
-    // actually rewind. Asking for more than the runway allows would produce a
-    // "cannot tell" we could have predicted, so bound the depth instead.
-    uint64_t rewind_runway{0};
-    try {
-        rewind_runway = backend->SharedClient()->Status().rewind_usable_depth;
-    } catch (const std::exception& e) {
-        return {RecentProofRecheckStatus::CANNOT_TELL, 0,
-                strprintf("could not read CTAM status: %s", e.what())};
-    }
-
     LOCK(cs_main);
 
     const CBlockIndex* tip{chainman.ActiveChain().Tip()};
@@ -4892,21 +4871,10 @@ RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, i
 
     // Genesis has no parent, so it has no period requirement to be checked
     // against; the deepest checkable block is height 1.
-    int depth{nblocks <= 0 ? tip->nHeight : std::min(nblocks, tip->nHeight)};
-    std::string bound_note;
-    if (static_cast<uint64_t>(depth) > rewind_runway + 1) {
-        // Verifying the tip itself is a rewind of zero blocks, so a runway of
-        // `d` reaches `d + 1` blocks back from the tip.
-        depth = static_cast<int>(rewind_runway) + 1;
-        bound_note = strprintf(" (bounded by CTAM rewind runway of %u)", rewind_runway);
-    }
-    if (depth <= 0) {
-        return {RecentProofRecheckStatus::CANNOT_TELL, 0, "CTAM has no live rewind runway"};
-    }
+    const int depth{nblocks <= 0 ? tip->nHeight : std::min(nblocks, tip->nHeight)};
 
-    // Oldest-first: each header's verification branch becomes the next one's
-    // clone source, so this is one branch extended `depth` times rather than
-    // `depth` independent replays of the ancestry.
+    // Oldest-first, so a server that lacks the oldest one's lineage connects
+    // it once and every later header finds its parent.
     std::vector<const CBlockIndex*> to_check;
     to_check.reserve(depth);
     for (const CBlockIndex* walk{tip}; walk != nullptr && std::ssize(to_check) < depth; walk = walk->pprev) {
@@ -4930,14 +4898,9 @@ RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, i
                               pindex->GetBlockHash().ToString(), pindex->nHeight)};
         }
 
-        const node::CtamPowHashResult result{
-            backend->GetPowHash(header, expected,
-                                {.height = pindexPrev->nHeight,
-                                 .hash = pindexPrev->GetBlockHash(),
-                                 .context_size = pindexPrev->nMajorWorkCtxSize,
-                                 .index = pindexPrev,
-                                 .active_tip = tip},
-                                consensusParams)};
+        // Connecting a block the server holds answers with the hash it was
+        // connected under, so this is a recheck of the stored id either way.
+        const node::CtamPowHashResult result{backend->GetPowHash(header, expected, pindexPrev, consensusParams)};
         switch (result.status) {
         case node::CtamVerificationStatus::VALID:
             if (result.pow_hash != pindex->GetBlockHash()) {
@@ -4952,7 +4915,6 @@ RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, i
                     strprintf("block %s at height %d: %s",
                               pindex->GetBlockHash().ToString(), pindex->nHeight, result.detail)};
         case node::CtamVerificationStatus::BRANCH_STATE_MISMATCH:
-        case node::CtamVerificationStatus::TRUNK_MOVED:
         case node::CtamVerificationStatus::BACKEND_UNAVAILABLE:
             // Cannot tell. The taxonomy exists precisely so this is not
             // reported as corruption, and startup does not abort on it.
@@ -4963,14 +4925,12 @@ RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, i
         }
     }
 
-    return {RecentProofRecheckStatus::OK, checked, bound_note};
+    return {RecentProofRecheckStatus::OK, checked, {}};
 }
 
 namespace {
 //! How many headers the full-chain replay pulls out of the block index under
-//! one cs_main acquisition and hands to the daemon as one run. This bounds the
-//! driver's own memory only: ReplayAndCommitRun commits one block at a time
-//! whatever size the run is, so chunking changes no trunk state.
+//! one cs_main acquisition. This bounds the driver's own memory only.
 constexpr int CHAIN_REPLAY_CHUNK_BLOCKS{4096};
 
 //! How many divergent heights are named individually before reporting collapses
@@ -4994,65 +4954,17 @@ ChainReplayVerifyResult VerifyCtamChainByReplay(ChainstateManager& chainman)
     const int tip_height{tip->nHeight};
     const Consensus::Params& consensusParams{chainman.GetConsensus()};
 
-    // Held for the whole run, like every other trunk-mutating sequence
-    // (node/ctam_miner.h). Nothing else should be running this early in
-    // startup, but the run is long and the discipline is cheap to keep.
-    LOCK(node::GetCtamTrunkMutex());
-
     ChainReplayVerifyResult result;
     try {
-        const auto before{client.Status()};
-
-        // Checkpoint the live trunk before anything is destroyed. Its real
-        // value is the failure it can still report: an unwritable state
-        // directory is discovered here, with the trunk intact, instead of
-        // after the reset.
-        const auto saved{client.AdminSaveState(/*fsync=*/true)};
-        if (saved.status != "saved") {
-            return {ChainReplayVerifyStatus::INCOMPLETE, 0, 0, -1,
-                    "CTAM refused to checkpoint the pre-replay trunk"};
-        }
-        LogInfo("CTAM full-chain replay: checkpointed the pre-replay trunk at height=%s (generation %u); "
-                "rebuilding and re-proving %d block(s) from S0. The node cannot mine or "
-                "verify inbound headers until this completes.",
-                before.bng_height ? util::ToString(*before.bng_height) : "none",
-                saved.generation, tip_height);
-
-        // persist=true, so a crash part-way through cannot bring the daemon
-        // back on the very trunk this run set out to rebuild.
-        const auto reset{client.AdminReset(CTAMDifficultyTriple::DEFAULT_MAJOR_CONTEXT_SIZE, /*persist=*/true)};
-        if (reset.status != "reset" || !reset.persisted || !reset.state_in_sync) {
-            return {ChainReplayVerifyStatus::INCOMPLETE, 0, 0, -1,
-                    "CTAM durable reset failed at the start of the full-chain replay"};
-        }
-        node::InvalidateCtamVerificationBranches(backend->Endpoint());
-
-        // The reset leaves the trunk at S0, and height 1 was proved against the
-        // state genesis's commit produced, not against S0. Genesis is an
-        // ordinary block: mine it, prove it and commit it, exactly as the other
-        // rebuild paths do, so the replay below starts where height 1's parent
-        // really was. Its id is configuration, so CommitCtamGenesis checks the
-        // derived digest against chainparams rather than re-proving it here.
-        try {
-            node::CommitCtamGenesis(client, chainman.GetParams());
-        } catch (const std::exception& e) {
-            return {ChainReplayVerifyStatus::INCOMPLETE, 0, 0, -1,
-                    strprintf("CTAM could not commit genesis onto the reset trunk: %s", e.what())};
-        }
+        LogInfo("CTAM full-chain replay: resetting the CTAM server and reconnecting %d block(s). The node "
+                "cannot mine or verify inbound headers until this completes.", tip_height);
+        client.AdminReset();
 
         for (int base_height{0}; base_height < tip_height; base_height += CHAIN_REPLAY_CHUNK_BLOCKS) {
             const int chunk_end{std::min(tip_height, base_height + CHAIN_REPLAY_CHUNK_BLOCKS)};
-            const size_t chunk_size{static_cast<size_t>(chunk_end - base_height)};
 
-            std::vector<CBlockHeader> headers;
+            std::vector<const CBlockIndex*> blocks;
             std::vector<WorkRequirements> expectations;
-            std::vector<CtamHeaderMiningWork> works;
-            std::vector<CtamRestClient::CtamReplayStep> steps;
-            headers.reserve(chunk_size);
-            expectations.reserve(chunk_size);
-            works.reserve(chunk_size);
-            steps.reserve(chunk_size);
-
             {
                 LOCK(::cs_main);
                 const CChain& chain{chainman.ActiveChain()};
@@ -5062,79 +4974,46 @@ ChainReplayVerifyResult VerifyCtamChainByReplay(ChainstateManager& chainman)
                         return {ChainReplayVerifyStatus::INCOMPLETE, result.blocks_replayed, 0, -1,
                                 strprintf("active chain has no block index at height %d", height)};
                     }
-                    headers.push_back(pindex->GetBlockHeader());
-                    const CBlockHeader& header{headers.back()};
+                    const CBlockHeader header{pindex->GetBlockHeader()};
                     expectations.push_back(ExpectedWorkRequirements(pindex->pprev, header, consensusParams));
 
                     // The pure half of the rule, ahead of the replay: it needs
-                    // no daemon and no state, so a failure here is block-index
-                    // corruption outright, not something a replay could weigh
-                    // in on. Reject the whole run rather than rebuild a trunk
-                    // on top of a header that contradicts its own schedule.
+                    // no server and no state, so a failure here is block-index
+                    // corruption outright.
                     if (!CheckHeaderProofOfWork(header, expectations.back(), consensusParams)) {
                         return {ChainReplayVerifyStatus::INDEX_CORRUPT, result.blocks_replayed, 0, -1,
                                 strprintf("block %s at height %d does not match its period's work requirement",
                                           pindex->GetBlockHash().ToString(), height)};
                     }
-
-                    works.push_back(BuildCtamHeaderMiningWork(header));
-                    steps.push_back(CtamRestClient::CtamReplayStep{
-                        .work_bytes = works.back().work_bytes,
-                        // From the trusted period requirement, never the
-                        // header's own claims -- the equality check just above
-                        // is what makes those the same thing.
-                        .difficulty = node::BuildCtamDifficulty(expectations.back()),
-                        .bng_height = static_cast<uint64_t>(height),
-                        .bng_block_hash = pindex->GetBlockHash().ToString(),
-                    });
+                    blocks.push_back(pindex);
                 }
             }
 
-            // The whole point of the operation: every header is re-proved
-            // against the state this rebuild produced for its parent, at the
-            // moment that state exists. A divergence is recorded, never thrown
-            // -- the state transition does not depend on the digest, so the
-            // replay carries on to the tip and leaves the node with an aligned
-            // trunk instead of a stump.
-            const auto observe_step =
-                [&](const CtamRestClient::CtamReplayStep& step,
-                    const std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>& digest) {
-                    const size_t idx{static_cast<size_t>(step.bng_height) - static_cast<size_t>(base_height) - 1};
-                    if (CheckHeaderProofOfWork(headers[idx], expectations[idx], uint256{digest}, consensusParams)) {
-                        return;
-                    }
-                    ++result.divergences;
-                    if (result.first_divergent_height < 0) {
-                        result.first_divergent_height = static_cast<int>(step.bng_height);
-                    }
-                    if (result.divergences <= CHAIN_REPLAY_MAX_LOGGED_DIVERGENCES) {
-                        LogWarning("CTAM full-chain replay diverged at height %u (%s): rebuilt state yields "
-                                   "digest=%s, which does not meet the period's required nBits=%08x. The "
-                                   "rebuilt state is authoritative -- headers are, and the trunk is derived "
-                                   "from them -- but this is either a replay-determinism bug or a trunk that "
-                                   "was wrong.\n",
-                                   step.bng_height, step.bng_block_hash, HexStr(digest),
-                                   expectations[idx].nBits);
-                    }
-                };
-
-            client.ReplayAndCommitRun(steps, observe_step);
-            result.blocks_replayed = chunk_end;
-            LogInfo("CTAM full-chain replay: rebuilt %d/%d block(s)", chunk_end, tip_height);
+            // Every header is connected against the state the server holds for
+            // its parent. A divergence is recorded, never thrown, so the run
+            // carries on to the tip.
+            for (size_t i{0}; i < blocks.size(); ++i) {
+                const CBlockIndex* pindex{blocks[i]};
+                const CBlockHeader header{pindex->GetBlockHeader()};
+                const node::CtamPowHashResult proof{backend->GetPowHash(header, expectations[i], pindex->pprev, consensusParams)};
+                if (proof.status == node::CtamVerificationStatus::BRANCH_STATE_MISMATCH ||
+                    proof.status == node::CtamVerificationStatus::BACKEND_UNAVAILABLE) {
+                    throw std::runtime_error(strprintf("height %d: %s", pindex->nHeight, proof.detail));
+                }
+                result.blocks_replayed = pindex->nHeight;
+                if (proof.status == node::CtamVerificationStatus::VALID && proof.pow_hash == pindex->GetBlockHash()) continue;
+                ++result.divergences;
+                if (result.first_divergent_height < 0) result.first_divergent_height = pindex->nHeight;
+                if (result.divergences <= CHAIN_REPLAY_MAX_LOGGED_DIVERGENCES) {
+                    LogWarning("CTAM full-chain replay diverged at height %d (%s): the CTAM server hashes it to %s "
+                               "against the nBits=%08x requirement (%s).\n",
+                               pindex->nHeight, pindex->GetBlockHash().ToString(), proof.pow_hash.ToString(),
+                               expectations[i].nBits, proof.detail);
+                }
+            }
+            LogInfo("CTAM full-chain replay: reconnected %d/%d block(s)", chunk_end, tip_height);
         }
-
-        const auto after{client.Status()};
-        if (!after.bng_height || *after.bng_height != static_cast<uint64_t>(tip_height) ||
-            !after.bng_block_hash || *after.bng_block_hash != tip->GetBlockHash().ToString()) {
-            return {ChainReplayVerifyStatus::INCOMPLETE, result.blocks_replayed, result.divergences,
-                    result.first_divergent_height,
-                    "the rebuilt CTAM trunk did not come to rest on the active tip"};
-        }
-        node::InvalidateCtamVerificationBranches(backend->Endpoint());
     } catch (const std::exception& e) {
-        // Nothing to unwind. The trunk is derived, and what the reset and the
-        // committed chunks left behind is a shorter prefix of this same chain,
-        // which EnsureCtamAlignedTo completes by replaying forward.
         return {ChainReplayVerifyStatus::INCOMPLETE, result.blocks_replayed, result.divergences,
                 result.first_divergent_height,
                 strprintf("CTAM full-chain replay stopped after %d block(s): %s", result.blocks_replayed, e.what())};
@@ -5512,21 +5391,16 @@ void ChainstateManager::LoadExternalBlockFile(
 
     // Rebuilding the block index means re-deriving every block's id, because a
     // BNG id is a CTA-SHA256 digest against its parent's CTAM state and is not
-    // in the bytes on disk. This session is what derives them: oldest-first,
-    // one overlay and one commit per block. It owns the trunk until this file
-    // is done.
+    // in the bytes on disk. Each block is connected on the CTAM server as any
+    // header is verified, and its digest is the id it is accepted under.
     //
-    // The order it needs is the order the deferral machinery below already
-    // produces. A block is only handed to AcceptBlock once its parent is in the
-    // index -- out-of-order records wait in blocks_with_unknown_parent or
+    // A block is only handed to AcceptBlock once its parent is in the index --
+    // out-of-order records wait in blocks_with_unknown_parent or
     // memory_unknown_parents and are drained after their parent lands -- so the
-    // acceptance sequence is parent-before-child, which for a single chain is
-    // exactly the linear run the branch requires. A record that is not on the
-    // branch's own chain (a genuine fork in the file) is declined by Advance()
-    // and falls back to the ordinary per-header path.
-    node::CtamChainRebuildSession rebuild{*this};
+    // server always has the parent too.
+    node::CtamMiningBackend* const ctam{GetCtamMiningBackend()};
 
-    //! Derive `block`'s id on the rebuild branch and accept it under that id.
+    //! Derive `block`'s id on the CTAM server and accept it under that id.
     //! Takes cs_main around each half: the CTAM round-trip in the middle must
     //! not run under it, and AcceptBlock requires it.
     const auto accept_imported_block = [&](const std::shared_ptr<const CBlock>& block,
@@ -5535,63 +5409,38 @@ void ChainstateManager::LoadExternalBlockFile(
                                            const FlatFilePos* pos) {
         const CBlockHeader header{block->GetBlockHeader()};
         std::optional<uint256> derived_id;
-        if (rebuild) {
+        if (ctam != nullptr) {
             std::optional<WorkRequirements> expected;
-            uint64_t height{0};
+            const CBlockIndex* prev{nullptr};
             {
                 LOCK(cs_main);
-                if (const CBlockIndex* prev{m_blockman.LookupBlockIndex(header.hashPrevBlock)}) {
-                    expected = ExpectedWorkRequirements(prev, header, params.GetConsensus());
-                    height = static_cast<uint64_t>(prev->nHeight) + 1;
-                }
+                prev = m_blockman.LookupBlockIndex(header.hashPrevBlock);
+                if (prev != nullptr) expected = ExpectedWorkRequirements(prev, header, params.GetConsensus());
             }
             // The pure half of the rule first. A header that contradicts its own
-            // period's schedule is rejected without a daemon round-trip, and
-            // without moving the branch: AcceptBlock will say the same thing.
+            // period's schedule is rejected without a CTAM round-trip:
+            // AcceptBlock will say the same thing.
             if (expected && CheckHeaderProofOfWork(header, *expected, params.GetConsensus())) {
-                try {
-                    const CtamHeaderMiningWork work{BuildCtamHeaderMiningWork(header)};
-                    const CtamChainRebuild::Step step{
-                        .work_bytes = work.work_bytes,
-                        // From the trusted period requirement, never the
-                        // header's own claims -- the check just above is what
-                        // makes those the same thing.
-                        .difficulty = node::BuildCtamDifficulty(*expected),
-                        .bng_height = height,
-                    };
-                    if (const auto digest{rebuild->Advance(step, header.hashPrevBlock.ToString())}) {
-                        derived_id = uint256{*digest};
-                    }
-                } catch (const std::exception& e) {
-                    // A daemon failure mid-rebuild is not "this block is bad".
+                const node::CtamPowHashResult proof{ctam->GetPowHash(header, *expected, prev, params.GetConsensus())};
+                switch (proof.status) {
+                case node::CtamVerificationStatus::VALID:
+                    derived_id = proof.pow_hash;
+                    break;
+                case node::CtamVerificationStatus::INVALID_HEADER:
+                    break;
+                case node::CtamVerificationStatus::BRANCH_STATE_MISMATCH:
+                case node::CtamVerificationStatus::BACKEND_UNAVAILABLE:
+                    // A CTAM failure mid-import is not "this block is bad".
                     // Surface it as an error state so the import stops loudly
                     // instead of reporting a truncated chain as finished.
-                    rebuild.Abandon();
-                    state.Error(strprintf("ctam-rebuild-failed: %s", e.what()));
+                    state.Error(strprintf("ctam-rebuild-failed: %s", proof.detail));
                     return false;
                 }
             }
         }
 
-        const bool accepted{WITH_LOCK(cs_main, return AcceptBlock(block, state, ppindex, true, pos, nullptr, true,
-                                                                 derived_id ? &*derived_id : nullptr))};
-        if (derived_id) {
-            // Adopt only what the block index adopted, so the branch tip and
-            // the index never disagree about what the chain is. Outside
-            // cs_main: adopting commits, and a commit is a daemon round-trip.
-            try {
-                if (accepted && *ppindex != nullptr) {
-                    rebuild->Accept(derived_id->ToString());
-                } else {
-                    rebuild->Discard();
-                }
-            } catch (const std::exception& e) {
-                rebuild.Abandon();
-                state.Error(strprintf("ctam-rebuild-failed: %s", e.what()));
-                return false;
-            }
-        }
-        return accepted;
+        return WITH_LOCK(cs_main, return AcceptBlock(block, state, ppindex, true, pos, nullptr, true,
+                                                    derived_id ? &*derived_id : nullptr));
     };
 
     try {
@@ -5600,9 +5449,6 @@ void ChainstateManager::LoadExternalBlockFile(
         // such as a block fails to deserialize.
         uint64_t nRewind = blkdat.GetPos();
         while (!blkdat.eof()) {
-            // break, not return: the rebuild below still commits what it has,
-            // so an interrupted reindex resumes from a trunk that matches the
-            // prefix the block index kept.
             if (m_interrupt) break;
 
             blkdat.SetPos(nRewind);
@@ -5803,23 +5649,6 @@ void ChainstateManager::LoadExternalBlockFile(
         }
     } catch (const std::runtime_error& e) {
         GetNotifications().fatalError(strprintf(_("System error while loading external block file: %s"), e.what()));
-    }
-
-    // End the session: every adopted block committed as it was adopted, so this
-    // only releases an overlay for a block that was hashed and never accepted.
-    if (rebuild) {
-        const uint64_t advanced{rebuild->BlocksAdvanced()};
-        try {
-            const auto status{rebuild->Finish()};
-            LogInfo("Rebuilt %u block id(s) through CTAM, one commit each; trunk at BNG height %s",
-                    advanced,
-                    status.bng_height ? util::ToString(*status.bng_height) : "none");
-        } catch (const std::exception& e) {
-            // The trunk keeps the prefix it did commit, which is a shorter
-            // prefix of this same chain; reconciliation replays it forward.
-            LogError("CTAM chain rebuild could not end its session after %u block(s): %s\n",
-                     advanced, e.what());
-        }
     }
 
     LogInfo("Loaded %i blocks from external file in %dms", nLoaded, Ticks<std::chrono::milliseconds>(SteadyClock::now() - start));

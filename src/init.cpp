@@ -317,7 +317,6 @@ void Shutdown(NodeContext& node)
     // Because these depend on each-other, we make sure that neither can be
     // using the other before destroying them.
     if (node.peerman && node.validation_signals) node.validation_signals->UnregisterValidationInterface(node.peerman.get());
-    if (node.ctam_notifications && node.validation_signals) node.validation_signals->UnregisterValidationInterface(node.ctam_notifications.get());
     if (node.connman) node.connman->Stop();
 
     StopTorControl();
@@ -335,8 +334,6 @@ void Shutdown(NodeContext& node)
     node.banman.reset();
     node.addrman.reset();
     node.netgroupman.reset();
-    node.ctam_notifications.reset();
-    node.ctam_sync.reset();
 
     if (node.mempool && node.mempool->GetLoadTried() && ShouldPersistMempool(*node.args)) {
         DumpMempool(*node.mempool, MempoolPath(*node.args));
@@ -529,7 +526,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
             "(default: 0 = disable pruning blocks, 1 = allow manual pruning via RPC, >=%u = automatically prune block files to stay under the specified target size in MiB)", MIN_DISK_SPACE_FOR_BLOCK_FILES / 1024 / 1024), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-reindex", "If enabled, wipe chain state and block index, and rebuild them from blk*.dat files on disk. Also wipe and rebuild other optional indexes that are active. If an assumeutxo snapshot was loaded, its chainstate will be wiped as well. The snapshot can then be reloaded via RPC.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-reindex-chainstate", "If enabled, wipe chain state, and rebuild it from blk*.dat files on disk. If an assumeutxo snapshot was loaded, its chainstate will be wiped as well. The snapshot can then be reloaded via RPC.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
-    argsman.AddArg("-ctamverifychain", "If enabled, reset the CTAM trunk to the zero state at startup and rebuild it by replaying the whole active chain, re-proving every block against the state the rebuild produces. This is a cache-integrity check on derived CTAM state, not a re-validation of the blocks themselves, so it is for operator demand, a crash that left CTAM persistence known-dirty, or suspected corruption -- not for routine startup. Takes time proportional to the chain length, during which the node can neither mine nor verify inbound headers.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
+    argsman.AddArg("-ctamverifychain", "If enabled, reset the CTAM server at startup and reconnect the whole active chain, re-proving every block. This is a cache-integrity check on derived CTAM state, not a re-validation of the blocks themselves, so it is for operator demand, a crash that left CTAM persistence known-dirty, or suspected corruption -- not for routine startup. Takes time proportional to the chain length, during which the node can neither mine nor verify inbound headers.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
     argsman.AddArg("-settings=<file>", strprintf("Specify path to dynamic settings data file. Can be disabled with -nosettings. File is written at runtime and not meant to be edited by users (use %s instead for custom settings). Relative paths will be prefixed by datadir location. (default: %s)", BITCOIN_CONF_FILENAME, BITCOIN_SETTINGS_FILENAME), ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
 #if HAVE_SYSTEM
     argsman.AddArg("-startupnotify=<cmd>", "Execute command on startup.", ArgsManager::ALLOW_ANY, OptionsCategory::OPTIONS);
@@ -686,7 +683,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-blockreservedweight=<n>", strprintf("Reserve space for the fixed-size block header plus the largest coinbase transaction the mining software may add to the block. (default: %d).", DEFAULT_BLOCK_RESERVED_WEIGHT), ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-blockmintxfee=<amt>", strprintf("Set lowest fee rate (in %s/kvB) for transactions to be included in block creation. (default: %s)", CURRENCY_UNIT, FormatMoney(DEFAULT_BLOCK_MIN_TX_FEE)), ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-blockversion=<n>", "Override block version to test forking scenarios", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::BLOCK_CREATION);
-    argsman.AddArg("-ctamresturl=<url>", "Base URL for the local CTAM REST daemon used by CTAM-backed mining (default: http://127.0.0.1:8080/).", ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
+    argsman.AddArg("-ctamresturl=<url>", "Base URL of the CTAM server used to verify and mine headers (default: http://127.0.0.1:8080/).", ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
     argsman.AddArg("-ctamtimeoutms=<ms>", "Timeout in milliseconds for CTAM REST mining requests (default: 5000).", ArgsManager::ALLOW_ANY, OptionsCategory::BLOCK_CREATION);
 
     argsman.AddArg("-rest", strprintf("Accept public REST requests (default: %u)", DEFAULT_REST_ENABLE), ArgsManager::ALLOW_ANY, OptionsCategory::RPC);
@@ -1316,12 +1313,13 @@ static ChainstateLoadResult InitAndLoadChainstate(
 
     // The CTAM server handshake, before anything else touches the server.
     //
-    // Every block id on this chain is a CTA-SHA256 digest taken against a trunk
+    // Every block id on this chain is a CTA-SHA256 digest taken against a state
     // descended from this network's S0, so a server configured for another
     // network derives different ids from the same headers with nothing to say
     // so. `network_s0_hash` is that constant, and both sides derive it
     // independently -- this node's from chainparams, before the connection
-    // exists. See doc/ctam/api/03-admin.md, "Network identity handshake".
+    // exists. The server also derives genesis from S0, and its answer must be
+    // this network's hashGenesisBlock.
     //
     // Three outcomes, and no answer is not a wrong answer: a match proceeds, a
     // mismatch is fatal and never retried, and a transport failure is neither --
@@ -1331,11 +1329,11 @@ static ChainstateLoadResult InitAndLoadChainstate(
         constexpr int handshake_attempts{30};
         constexpr auto handshake_retry_delay{std::chrono::milliseconds{500}};
         std::string transport_error;
-        std::optional<CtamRestClient::StatusResult> status;
+        std::optional<CtamRestClient::InfoResult> status;
         for (int attempt{0}; attempt < handshake_attempts; ++attempt) {
             if (chainman.m_interrupt) return {ChainstateLoadStatus::INTERRUPTED, {}};
             try {
-                status = node.ctam_mining->SharedClient()->Status();
+                status = node.ctam_mining->SharedClient()->Info();
                 break;
             } catch (const std::exception& e) {
                 transport_error = e.what();
@@ -1355,8 +1353,14 @@ static ChainstateLoadResult InitAndLoadChainstate(
                     Untranslated(node::CtamNetworkIdentityMismatchMessage(
                         *status, chainman.GetConsensus()))};
         }
-        LogInfo("CTAM server at %s is on this network (network_s0_hash %s)",
-                node.ctam_mining->Endpoint(), CtamTrunkHashToHex(status->network_s0_hash));
+        if (!node::CheckCtamGenesis(*status, chainman.GetConsensus())) {
+            return {ChainstateLoadStatus::FAILURE_FATAL,
+                    Untranslated(strprintf("CTAM genesis check failed: the CTAM server derived %s, expected %s",
+                                           status->genesis, chainman.GetConsensus().hashGenesisBlock.ToString()))};
+        }
+        LogInfo("CTAM server %s at %s is on this network (network_s0_hash %s, genesis %s)",
+                status->ctam_version, node.ctam_mining->Endpoint(),
+                CtamTrunkHashToHex(status->network_s0_hash), status->genesis);
     }
 
     // This is defined and set here instead of inline in validation.h to avoid a hard
@@ -1978,12 +1982,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         vImportFiles.push_back(fs::PathFromString(strFile));
     }
 
-    // Claim the CTAM trunk for the import before the thread that performs it
-    // exists, so the main thread below cannot reach Step 12 and start its own
-    // reconcile against a chain the rebuild is still building. ImportBlocks
-    // releases the claim however it ends.
-    chainman.m_blockman.m_ctam_rebuild_in_progress =
-        !chainman.m_blockman.m_blockfiles_indexed || !vImportFiles.empty();
+    // A reindex or -loadblock connects every block it imports on the CTAM
+    // server itself, so the startup steps below leave the server to it.
+    const bool importing_blocks{!chainman.m_blockman.m_blockfiles_indexed || !vImportFiles.empty()};
 
     node.background_init_thread = std::thread(&util::TraceThread, "initload", [=, &chainman, &args, &node] {
         ScheduleBatchPriority();
@@ -2054,122 +2055,63 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     LogInfo("nBestHeight = %d", chain_active_height);
     if (node.peerman) node.peerman->SetBestBlock(chain_active_height, std::chrono::seconds{best_block_time});
 
-    // CTAM trunk reconciliation: one-time startup align to the settled
-    // active tip. Must run here -- after chainstate load, before
-    // connman->Start() below makes inbound P2P blocks possible -- and
-    // without cs_main held (see node/ctam_sync.h). CTAM is mandatory on
-    // every path (harden-ctam-mining.md), so a reconcile failure here is a
-    // hard init error rather than starting in a silently misaligned state.
-    //
-    // The one exception is a block import still running on the initload
-    // thread. The main thread gets here as soon as genesis activates, which
-    // during -reindex happens inside LoadExternalBlockFile with the rebuild
-    // barely started -- reconciling to a height-0 tip then would reset the
-    // rebuild out from under itself. The importer owns the trunk while it
-    // runs and aligns it when it finishes (FinishCtamChainImport), so the
-    // reconcile is that call rather than this one.
-    node.ctam_sync = std::make_unique<node::CtamNodeSync>(
-        chainman, node.ctam_mining->SharedClient(), node.ctam_mining->Endpoint());
-
-    // Every CTAM startup step below reads or moves the trunk, and each one
-    // assumes a settled chain to weigh it against. None of that holds while an
-    // import is running: the chain is still being built, and the rebuild that
-    // is building it owns the trunk. Each step would block on the trunk mutex
-    // until the import released it -- turning startup into a synchronous wait
-    // on a reindex -- and then measure a chain that had moved underneath it.
-    const bool importing_blocks{chainman.m_blockman.m_ctam_rebuild_in_progress};
+    // CTAM startup reconciliation: connect every block of the active chain the
+    // server does not have, from its highest tip on that chain. Must run here --
+    // after chainstate load, before connman->Start() below makes inbound P2P
+    // blocks possible. CTAM is mandatory, so a failure here is a hard init
+    // error. Skipped while a block import is running: the chain is still being
+    // built, and the import connects each block as it accepts it.
     if (importing_blocks) {
-        LogInfo("Block import in progress: deferring CTAM trunk reconciliation and startup proof checks to it");
-    }
-
-    if (!importing_blocks) {
-        if (const CBlockIndex* ctam_target = WITH_LOCK(chainman.GetMutex(), return chainman.ActiveTip())) {
-            try {
-                node.ctam_sync->EnsureAlignedTo(chainman, ctam_target);
-            } catch (const std::exception& e) {
-                return InitError(Untranslated(strprintf("Failed to align CTAM trunk state to the active chain: %s", e.what())));
-            }
-        }
-    }
-
-    // Block identity starts at the zero-state CTA-SHA256 of genesis. Derive it
-    // once at startup so a wrong daemon implementation or stale chain constant
-    // cannot silently create a different network. The backend preserves the
-    // just-aligned live trunk around this check.
-    //
-    // An import makes the same statement in a stronger form: it rebuilds from
-    // the zero state, so a daemon that derived a different genesis derives a
-    // different block 1 and the import fails outright.
-    if (!importing_blocks) {
+        LogInfo("Block import in progress: it connects the imported blocks on the CTAM server; "
+                "skipping startup reconciliation and proof checks");
+    } else {
         try {
-            const uint256 derived_genesis_hash{
-                node.ctam_mining->GetGenesisPowHash(chainman.GetParams().GenesisBlock())};
-            if (derived_genesis_hash != chainman.GetConsensus().hashGenesisBlock) {
-                return InitError(Untranslated(strprintf(
-                    "CTAM genesis self-check failed: daemon derived %s, expected %s",
-                    derived_genesis_hash.ToString(),
-                    chainman.GetConsensus().hashGenesisBlock.ToString())));
-            }
-            LogInfo("CTAM genesis self-check matched %s", derived_genesis_hash.ToString());
+            const size_t connected{node::ConnectCtamToActiveTip(chainman, *node.ctam_mining->SharedClient())};
+            LogInfo("Connected %u block(s) the CTAM server did not have", connected);
         } catch (const std::exception& e) {
-            return InitError(Untranslated(strprintf("Failed to derive genesis from CTAM zero state: %s", e.what())));
+            return InitError(Untranslated(strprintf("Failed to connect the active chain on the CTAM server: %s", e.what())));
         }
     }
 
-    // Operator-demanded full-chain CTAM audit: save, reset, replay, and
-    // re-prove every block against the rebuilt state. Deliberately here --
-    // after the reconcile above, so the checkpoint it saves is one the node has
-    // just declared aligned, and before connman->Start() below, since the trunk
-    // is away from the tip for the whole run and no consensus service can be
-    // offered while it is. See fast-forward-vs-rewind-of-ctam-overlay.md §8.7.
+    // Operator-demanded full-chain CTAM audit: reset the server and re-prove
+    // every block. Before connman->Start() below, since no consensus service
+    // can be offered while it runs.
     if (args.GetBoolArg("-ctamverifychain", false) && importing_blocks) {
-        // Auditing the trunk against the chain requires a chain to audit. The
-        // import is still producing one, and the audit's own save/reset/replay
-        // would fight the rebuild for the trunk.
+        // Auditing the chain requires a chain to audit; the import is still
+        // producing one.
         LogWarning("-ctamverifychain was skipped: a block import was still running at startup. "
                    "Restart once it has finished to run the audit.\n");
     } else if (args.GetBoolArg("-ctamverifychain", false)) {
         const ChainReplayVerifyResult replay{VerifyCtamChainByReplay(chainman)};
         switch (replay.status) {
         case ChainReplayVerifyStatus::OK:
-            LogInfo("CTAM full-chain replay verified the trunk against the active chain: %s", replay.detail);
+            LogInfo("CTAM full-chain replay re-proved the active chain: %s", replay.detail);
             break;
         case ChainReplayVerifyStatus::DIVERGED:
-            // The rebuilt trunk is kept and is now what the node runs on --
-            // headers are the authority and the trunk is derived from them.
-            // Startup still stops: the operator asked for this audit, and the
-            // remaining explanations (a replay-determinism bug, or a trunk that
-            // had been wrong) both want a human before the node serves peers.
+            // Startup stops: the operator asked for this audit, and a server
+            // that hashes a stored header to another id wants a human before
+            // the node serves peers.
             return InitError(Untranslated(strprintf(
-                "CTAM full-chain replay diverged from the accepted chain: %s. The rebuilt trunk has been "
-                "kept. This is not evidence that any block is invalid; report it, and restart without "
-                "-ctamverifychain to continue on the rebuilt state.", replay.detail)));
+                "CTAM full-chain replay diverged from the accepted chain: %s. This is not evidence that "
+                "any block is invalid; report it.", replay.detail)));
         case ChainReplayVerifyStatus::INDEX_CORRUPT:
             return InitError(Untranslated(strprintf(
                 "Block index corruption: %s. Restart with -reindex to recover.", replay.detail)));
         case ChainReplayVerifyStatus::INCOMPLETE:
             return InitError(Untranslated(strprintf(
-                "CTAM full-chain replay could not be completed: %s. The CTAM trunk now holds a prefix of "
-                "the active chain; an ordinary restart replays it forward from there.", replay.detail)));
+                "CTAM full-chain replay could not be completed: %s. An ordinary restart connects the "
+                "rest of the active chain.", replay.detail)));
         }
     }
 
     // Re-verify the work proof of the most recent blocks in the index. This
     // replaces the stateless nBits recheck Core runs inside
     // BlockTreeDB::LoadBlockIndexGuts, which BNG cannot do there: the proof is
-    // a CTA-SHA256 replay against CTAM state.
-    //
-    // Deliberately *after* the reconcile above: the trunk then sits at the
-    // active tip, so every check is a rewind from a state the node has just
-    // declared aligned. Running before it would start from whatever persisted,
-    // and a failure could not be told apart from a stale trunk -- which is the
-    // one distinction this check exists to make.
+    // a CTA-SHA256 hash against CTAM state. After the reconciliation above, so
+    // the server holds every block it checks.
     //
     // A "cannot tell" result is not a corrupt index and must not abort startup.
-    //
-    // Skipped during an import for the same reason as the steps above: the
-    // "most recent blocks" are still arriving, and the trunk they would be
-    // checked against belongs to the rebuild until it finishes.
+    // Skipped during an import: the "most recent blocks" are still arriving.
     if (!importing_blocks) {
         const RecentProofRecheckResult recheck{
             RecheckRecentBlockProofs(chainman, args.GetIntArg("-checkblocks", DEFAULT_CHECKBLOCKS))};
@@ -2187,9 +2129,6 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                 "Block index corruption: %s. Restart with -reindex to recover.", recheck.detail)));
         }
     }
-
-    node.ctam_notifications = std::make_unique<node::CtamChainNotifications>(*node.ctam_sync);
-    validation_signals.RegisterValidationInterface(node.ctam_notifications.get());
 
     // Map ports with NAT-PMP
     StartMapPort(args.GetBoolArg("-natpmp", DEFAULT_NATPMP));

@@ -69,12 +69,9 @@ CTAM_S0_FLOOR_CONTEXT_SIZE = 27
 #: to (``Consensus::Params::ctam_resize_seed_blob_sha256``).
 BNG_RESIZE_SEED_BLOB_SHA256 = "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1"
 
-#: Whether a fresh trunk is filled from that blob rather than zeroed
-#: (``always_preseed_random_state`` on the server). ``False`` because the
-#: harness starts CTAM with **no config file**, and the server's own default is
-#: ``False`` -- the shipped ``config.toml`` sets it ``True``, so a server started
-#: with that config is not this network's server.
-BNG_SEED_EMPTY_TRUNK = False
+#: Whether B_0, the state genesis is hashed against, is initialized from that
+#: blob rather than zeroed. It is, on every BNG network.
+BNG_INIT_B0_WITH_RANDOM_BLOB_SEED = True
 
 
 def tagged_hash(tag, msg):
@@ -84,7 +81,7 @@ def tagged_hash(tag, msg):
 
 
 def compute_ctam_s0(resize_seed_blob_sha256=BNG_RESIZE_SEED_BLOB_SHA256,
-                    seed_empty_trunk=BNG_SEED_EMPTY_TRUNK, tag=CTAM_TRUNK_S0_TAG_V1,
+                    init_b0_with_random_blob_seed=BNG_INIT_B0_WITH_RANDOM_BLOB_SEED, tag=CTAM_TRUNK_S0_TAG_V1,
                     floor_context_size=CTAM_S0_FLOOR_CONTEXT_SIZE):
     """This network's ``network_s0_hash``, as 64-character lowercase hex.
 
@@ -98,13 +95,14 @@ def compute_ctam_s0(resize_seed_blob_sha256=BNG_RESIZE_SEED_BLOB_SHA256,
     only so a test can perturb it; production code on both sides pins it, and a
     live context size must never be passed here.
 
-    ``seed_empty_trunk`` is not decorative -- two servers with the same blob and
-    opposite settings hold materially different initial trunks, and without this
-    input they would compute an identical S0 while deriving different block ids.
+    ``init_b0_with_random_blob_seed`` is not decorative -- two servers with the
+    same blob and opposite settings hold materially different B_0, and without
+    this input they would compute an identical S0 while deriving different block
+    ids.
     """
     msg = (struct.pack("<Q", floor_context_size)
            + bytes.fromhex(resize_seed_blob_sha256)
-           + bytes([1 if seed_empty_trunk else 0]))
+           + bytes([1 if init_b0_with_random_blob_seed else 0]))
     return tagged_hash(tag, msg).hex()
 
 
@@ -157,14 +155,12 @@ def _self_check():
         "6b0b2e812900329e7d5b3dc7f6549e23df9562584044e46b6210763662f3145c"
     assert compute_ctam_s0(zero_blob, True) == \
         "4454e501b10b6e7e0d9b342ea6deea4da13bdf708267c8b6e25e672411fe4e7f"
-    # The two real network identities for the shipped blob. The first is what a
-    # server started the way the harness starts one reports; the second is what
-    # the shipped config.toml would produce, and is here so the pair stays
-    # distinguishable.
+    # The network identity for the shipped blob, B_0 the blob; and with B_0
+    # zeroed, so the pair stays distinguishable.
     assert compute_ctam_s0() == \
-        "c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9"
-    assert compute_ctam_s0(seed_empty_trunk=True) == \
         "d0b3eb3254f24b7f2854fe9c63614f8bf08009f825f48ab7c5462f9f36034ac7"
+    assert compute_ctam_s0(init_b0_with_random_blob_seed=False) == \
+        "c5a1b4c390b9a2a4ea261c1f77e236fea035c7cb5ac5cd57323891fb84dc0ad9"
 
 
 _self_check()

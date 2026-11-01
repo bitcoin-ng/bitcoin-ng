@@ -91,6 +91,12 @@ Regtest caches under `build_all_test/test/cache`, persisted CTAM state directori
 hard-coded block hash in the functional suite. Prerequisite for T-01; the same five-group pattern as
 every prior header change ([`tests/header-change-playbook-aka-broken-tests.md`](tests/header-change-playbook-aka-broken-tests.md)).
 
+### H-04 The nonce comes first in the header
+`nNonce` moves to bytes 0–3 of `CBlockHeader`, ctam's CTAM-0010, so that every CTA-XOR call
+depends on the nonce, and the proof of work is `cta_sha256d`. Regtest's genesis is re-mined and its
+hash replaced in `src/kernel/chainparams.cpp`; the other networks wait for the Rust server. Every
+`nonce_offset` use goes. Step 2 of [`architecture/17-ctam-1-client.md`](architecture/17-ctam-1-client.md).
+
 ## X — CTAM architecture
 
 ### X-02 Bounded reset fallback
@@ -130,7 +136,7 @@ is a fail-closed consensus precondition and the name invites sending it wrong or
 ### X-07 Adopt CTAM 0.7.0's `trunk_hash`
 CTAM-0008 replaced the inferred `trunk_key: u64` with a chained 32-byte `trunk_hash`, and made the
 initial state **S0** computable by BNG from `context_size`, `resize_seed_blob_sha256` and
-`seed_empty_trunk`. The plan is [`spec/09-trunk-hash-adoption.md`](spec/09-trunk-hash-adoption.md):
+`init_b0_with_random_blob_seed`. The plan is [`spec/09-trunk-hash-adoption.md`](spec/09-trunk-hash-adoption.md):
 wire type, `ComputeCtamS0`, one `CtamIsAtInitialState()` behind a header, the collapsed cache match,
 and the fixtures. Coupled upgrade — a 0.7.0 server does not interoperate with a node built against
 0.6.0, and pre-v6 state directories are refused.
@@ -141,9 +147,8 @@ cross-repo S0 fixed vectors asserted in the C++ suite.
 `resize_seed_blob_sha256` is parsed off `/status` (`src/crypto/ctam_client.cpp:382`) and compared
 against nothing. Two nodes with different blobs derive different block ids from the same headers
 and nothing says so. X-07 makes the check free — the digest is an S0 input — but the constant still
-has to be chosen, and `always_preseed_random_state` (which defaults `false` in code and `true` in
-the shipped `config.toml`) has to be established per network **by observation, not by reading the
-config file**.
+has to be chosen per network. B_0 is the blob on every network
+(`ctam_init_b0_with_random_blob_seed = true`; see `CLAUDE.md`, "B_0 is the seed blob, never zeros").
 *Done when:* `Consensus::Params` carries both values for every network, sourced from a running
 0.7.0 server against the real blob, and a mismatch is a startup error.
 
@@ -207,6 +212,19 @@ differs: N commits with one save means a crash mid-run loses the tail, which is 
 *Done when:* either the endpoint exists upstream and `ReplayAndCommitRun` uses it for runs above
 some length, or X-10's measurement shows the per-block cost is affordable and this is closed as
 unnecessary.
+
+### X-12 The bootstrap starts the ctam 1.0 prototype
+`test/ctam/ctam_server_bootstrap.py` launches `python3 -m ctam_proto.server` from
+`CTAM_REPO_ROOT` with `--n 27`, `--blob` and regtest's `--genesis-header`, instead of building
+Rust. Step 1 of [`architecture/17-ctam-1-client.md`](architecture/17-ctam-1-client.md); lands with H-04.
+
+### X-13 `CtamRestClient` on the seven routes
+The client type shrinks to `Info`, `Blocks`, `Context`, `Connect`, `Mine`, `AdminReset`, and
+dispatches on the API's eight error codes. Step 3 of [`architecture/17-ctam-1-client.md`](architecture/17-ctam-1-client.md).
+
+### X-14 One epoch length on every network
+Retarget interval 1008 everywhere, regtest timespan one week, retargeting off by default on
+regtest, no resize call. Step 5 of [`architecture/17-ctam-1-client.md`](architecture/17-ctam-1-client.md).
 
 ## O — Orchestration
 
@@ -350,6 +368,19 @@ The first situation is unexplained, and it is the one that says a node cannot ve
 has just produced.
 *Done when:* `submitheader` accepts a header the same node just mined, and the two situations above
 are distinguished in the error rather than sharing one message.
+
+### O-11 Verify a header by connecting it
+`GetPowHash` becomes `POST /blocks/connect` with lineage repair on `parent-not-connected`; the
+branch cache, the retry on `TRUNK_MOVED`, and the rewind and clone paths go. Step 4 of [`architecture/17-ctam-1-client.md`](architecture/17-ctam-1-client.md).
+
+### O-12 Mine by nonce ranges
+`SolveHeader` and `bitcoin-util grind` become a loop of `POST /mine` ranges, then a connect; the
+job calls and `EnsureCtamProducerReady` go. Step 4 of [`architecture/17-ctam-1-client.md`](architecture/17-ctam-1-client.md).
+
+### O-13 Start by connecting what the CTAM server lacks
+`EnsureCtamAlignedTo` becomes: from the highest tip of `GET /blocks` on the active chain, connect
+every header after it. The chain-following hooks, the trunk mutex and `g_ctam_tip_generation` go.
+Step 4 of [`architecture/17-ctam-1-client.md`](architecture/17-ctam-1-client.md).
 
 ## L — Locking
 
@@ -535,6 +566,10 @@ can be "fixed" by regenerating its fixture with nothing to object.
 *Done when:* the runner consults a test→category map and reports `EXPECTED FAIL` and, crucially,
 `UNEXPECTED PASS`.
 
+### T-13 The functional suite against the CTAM server 1.0
+Rewritten per ctam's CTAM-0009 test plan, with bng-proto's tests mapped in [`architecture/17-ctam-1-client.md`](architecture/17-ctam-1-client.md). The first full run
+is recorded and closes T-01. Step 6.
+
 ## D — Documentation
 
 ### D-01 Cross-reference sweep after the 2026-08-03 restructure
@@ -550,6 +585,10 @@ false in the tree. Marked stale in-page with the counter-evidence; needs a row-b
 ### D-03 Status lines in `doc/ctam/`
 The *Today:* notes in `lifecycle.md` and its diagram deck, and the status column in the
 orchestration index, predate this work.
+
+### D-04 `doc/ctam/` and `CLAUDE.md` follow ctam 1.0
+The 0.7.2 API copy is replaced by ctam 1.0's, the orchestration records are archived, and the
+trunk vocabulary in `CLAUDE.md` is retired with the code that used it. Step 7 of [`architecture/17-ctam-1-client.md`](architecture/17-ctam-1-client.md).
 
 ---
 

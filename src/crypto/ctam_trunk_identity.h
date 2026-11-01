@@ -71,8 +71,8 @@ CtamTrunkHash CtamTaggedHash(std::string_view tag, std::span<const unsigned char
  * and could not identify a network -- the handshake would pass at startup and
  * begin failing at the first retarget between two correctly configured peers.
  *
- * `CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE` is the same number reached
- * from the difficulty side, and ctam_client.h static_asserts that the two agree
+ * `BNG_MAJOR_WORK_CTX_SIZE_DEFAULT` is the same number reached from the
+ * consensus side, and node/ctam_miner.cpp static_asserts that the two agree
  * so a drift is a compile error rather than a handshake failure.
  */
 inline constexpr uint32_t CTAM_S0_FLOOR_CONTEXT_SIZE{27};
@@ -83,7 +83,7 @@ inline constexpr uint32_t CTAM_S0_FLOOR_CONTEXT_SIZE{27};
  *
  *   TaggedHash("BNG/CTAM/TrunkS0/1",
  *              CTAM_S0_FLOOR_CONTEXT_SIZE:u64le || resize_seed_blob_sha256[32]
- *              || seed_empty_trunk:u8)
+ *              || init_b0_with_random_blob_seed:u8)
  *
  * Every input is a per-network constant, which is what makes the result an
  * identity: BNG derives it from chain parameters before it has spoken to any
@@ -94,16 +94,15 @@ inline constexpr uint32_t CTAM_S0_FLOOR_CONTEXT_SIZE{27};
  * context sizes as uint32_t: the preimage width is fixed by the contract, not
  * by the local field type.
  *
- * `seed_empty_trunk` is not decorative. It selects whether a fresh trunk is
- * filled from the seed blob or zeroed (`always_preseed_random_state` on the
- * server), so two nodes with the same blob and opposite settings hold
- * materially different initial trunks. Without this input they would compute an
- * identical S0 and the divergence would stay silent -- which is the exact bug
- * this identity exists to catch.
+ * `init_b0_with_random_blob_seed` is not decorative. It says whether B_0, the
+ * state genesis is hashed against, is the seed blob or zeros, so two nodes with
+ * the same blob and opposite settings hold materially different B_0. Without
+ * this input they would compute an identical S0 and the divergence would stay
+ * silent -- which is the exact bug this identity exists to catch.
  */
 CtamTrunkHash ComputeCtamS0(std::string_view tag,
                             const CtamTrunkHash& resize_seed_blob_sha256,
-                            bool seed_empty_trunk);
+                            bool init_b0_with_random_blob_seed);
 
 //! The domain tag the CTAM server uses. Chain parameters carry their own copy
 //! (`Consensus::Params::ctam_trunk_s0_tag`); this is the default they are

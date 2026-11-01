@@ -740,6 +740,7 @@ class CBlockHeader:
         self.nNonce = 0
 
     def deserialize(self, f):
+        self.nNonce = int.from_bytes(f.read(4), "little")
         self.nVersion = int.from_bytes(f.read(4), "little", signed=True)
         self.hashPrevBlock = deser_uint256(f)
         self.hashMerkleRoot = deser_uint256(f)
@@ -749,13 +750,13 @@ class CBlockHeader:
         self.nMajorWorkCtxSize = int.from_bytes(f.read(2), "little")
         self.nMinorWorkRounds = int.from_bytes(f.read(1), "little")
         self.nHeight = int.from_bytes(f.read(4), "little")
-        self.nNonce = int.from_bytes(f.read(4), "little")
 
     def serialize(self):
         return self._serialize_header()
 
     def _serialize_header(self):
         r = b""
+        r += self.nNonce.to_bytes(4, "little")
         r += self.nVersion.to_bytes(4, "little", signed=True)
         r += ser_uint256(self.hashPrevBlock)
         r += ser_uint256(self.hashMerkleRoot)
@@ -765,7 +766,6 @@ class CBlockHeader:
         r += self.nMajorWorkCtxSize.to_bytes(2, "little")
         r += self.nMinorWorkRounds.to_bytes(1, "little")
         r += self.nHeight.to_bytes(4, "little")
-        r += self.nNonce.to_bytes(4, "little")
         return r
 
     @property

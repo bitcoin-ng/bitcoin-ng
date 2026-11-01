@@ -27,7 +27,7 @@ network while the trunk still sits at its initial, uncommitted state.
 
 ## How `S0` is computed
 
-    S0 = SHA256(SHA256(tag) || SHA256(tag) || floor_context_size:u64le || blob[32] || seed_empty_trunk:u8)
+    S0 = SHA256(SHA256(tag) || SHA256(tag) || floor_context_size:u64le || blob[32] || init_b0_with_random_blob_seed:u8)
 
 Four inputs, all per-network constants:
 
@@ -36,7 +36,7 @@ Four inputs, all per-network constants:
 | network tag | `params.ctam_trunk_s0_tag` | `TAG_TRUNK_S0` (`state/identity.rs`) |
 | floor context size | `CtamRestClient::MIN_MAJOR_CONTEXT_SIZE` (pinned 27) | `machine::DEFAULT_CONTEXT_SIZE` (27) |
 | seed blob digest | `params.ctam_resize_seed_blob_sha256` | `Machine::resize_seed_blob_sha256` |
-| seeding flag | `params.ctam_seed_empty_trunk` | `Machine::seed_empty_trunk` |
+| seeding flag, B_0 is the blob | `params.ctam_init_b0_with_random_blob_seed` (true) | `init_b0_with_random_blob_seed` (`ctam_proto/identity.py`) |
 
 Nothing in BNG's derivation is read from the server. That is what makes the value an identity:
 BNG computes it before the connection exists, and a server on another network cannot produce a
@@ -96,7 +96,7 @@ it is the wrong one — treat it as a mismatch, not as a missing connection.
    in `src/node/ctam_sync.{h,cpp}`, beside `CtamIsAtInitialState()`. It compares
    `status.network_s0_hash` against
    `ComputeCtamS0(params.ctam_trunk_s0_tag, CtamRestClient::MIN_MAJOR_CONTEXT_SIZE,
-   params.ctam_resize_seed_blob_sha256, params.ctam_seed_empty_trunk)`.
+   params.ctam_resize_seed_blob_sha256, params.ctam_init_b0_with_random_blob_seed)`.
 3. Call it once in `src/init.cpp`, immediately after `node.ctam_mining` is constructed
    (`CtamMiningBackend`, ~line 1309) and before anything else touches the server. One `GET /status`.
    On mismatch return `ChainstateLoadStatus::FAILURE_FATAL` with both hex values and the four

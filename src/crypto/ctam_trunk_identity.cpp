@@ -78,13 +78,13 @@ CtamTrunkHash CtamTaggedHash(std::string_view tag, std::span<const unsigned char
 
 CtamTrunkHash ComputeCtamS0(std::string_view tag,
                             const CtamTrunkHash& resize_seed_blob_sha256,
-                            bool seed_empty_trunk)
+                            bool init_b0_with_random_blob_seed)
 {
     std::vector<unsigned char> buf;
     buf.reserve(8 + 32 + 1);
     // The floor, never the live context size: see CTAM_S0_FLOOR_CONTEXT_SIZE.
     PushU64LE(buf, CTAM_S0_FLOOR_CONTEXT_SIZE);
     buf.insert(buf.end(), resize_seed_blob_sha256.begin(), resize_seed_blob_sha256.end());
-    buf.push_back(seed_empty_trunk ? 1 : 0);
+    buf.push_back(init_b0_with_random_blob_seed ? 1 : 0);
     return CtamTaggedHash(tag, buf);
 }

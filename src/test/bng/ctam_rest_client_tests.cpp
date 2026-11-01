@@ -3,28 +3,25 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
 #include <common/args.h>
-#include <common/system.h>
 #include <crypto/ctam_client.h>
 #include <crypto/ctam_mining.h>
-#include <crypto/ctam_sha256.h>
+#include <node/ctam_miner.h>
+#include <node/ctam_sync.h>
 #include <primitives/block.h>
 #include <test/util/setup_common.h>
+#include <uint256.h>
 #include <univalue.h>
 
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
-#include <array>
-#include <chrono>
 #include <cstdint>
 #include <string>
-#include <thread>
 
 namespace {
 
-constexpr unsigned int DEFAULT_ENERGY_DIFFICULTY{0x1d00ffff};
-constexpr unsigned int EASY_ENERGY_DIFFICULTY{0x207fffff};
 constexpr int DEFAULT_CTAM_TIMEOUT_MS{5000};
 
 CTAMClientOptions GetCTAMClientOptions()
@@ -35,272 +32,110 @@ CTAMClientOptions GetCTAMClientOptions()
     };
 }
 
-CTAMDifficultyTriple GetTestDifficulty(uint32_t context_size)
+//! The first block on regtest's genesis, with the nonce left for the server to find.
+CBlockHeader ChildOfGenesis()
 {
-    return {
-        .energy_difficulty = DEFAULT_ENERGY_DIFFICULTY,
-        .major_ctam_difficulty_context_size = context_size,
-        .minor_ctam_difficulty_rounds = CTAMDifficultyTriple::CONSENSUS_MINOR_ROUNDS,
-    };
+    const CBlock& genesis{Params().GenesisBlock()};
+    CBlockHeader header;
+    header.nVersion = 4;
+    header.hashPrevBlock = Params().GetConsensus().hashGenesisBlock;
+    header.hashMerkleRoot = uint256::ONE;
+    header.nTime = genesis.nTime + 600;
+    header.nBits = genesis.nBits;
+    header.nMajorWorkCtxSize = genesis.nMajorWorkCtxSize;
+    header.nMinorWorkRounds = genesis.nMinorWorkRounds;
+    header.nHeight = 1;
+    header.nNonce = 0;
+    return header;
 }
 
 } // namespace
 
-BOOST_FIXTURE_TEST_SUITE(ctam_rest_client_tests, BasicTestingSetup)
+//! Smoke tests of the seven routes against the CTAM server the suite runs with,
+//! a regtest server without a data directory.
+BOOST_FIXTURE_TEST_SUITE(ctam_rest_client_tests, RegTestingSetup)
 
-BOOST_AUTO_TEST_CASE(csha256_smoke)
+BOOST_AUTO_TEST_CASE(info_is_this_networks_server)
 {
     CtamRestClient client{GetCTAMClientOptions()};
+    BOOST_CHECK_EQUAL(client.Health()["status"].get_str(), "ok");
 
-    const UniValue health = client.Health();
-    BOOST_REQUIRE_MESSAGE(health.exists("test") && health["test"].isStr(), "CTAM health response is missing the test field");
-    BOOST_CHECK_EQUAL(health["test"].get_str(), "ok");
-    BOOST_REQUIRE_MESSAGE(health.exists("context_size") && health["context_size"].isNum(), "CTAM health response is missing the context_size field");
-    const auto context_size = static_cast<uint32_t>(health["context_size"].getInt<int64_t>());
-    if (context_size < CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: local CTAM context_size " + std::to_string(context_size) +
-                           " is below the BNG minimum of " + std::to_string(CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) +
-                           " (~16 MiB)");
-        return;
-    }
-
-    const std::string message{"ctam csha256 smoke"};
-    const auto difficulty = GetTestDifficulty(context_size);
-
-    const auto direct_digest = client.CTA_SHA256(MakeUCharSpan(message), difficulty);
-    BOOST_CHECK(std::any_of(direct_digest.begin(), direct_digest.end(), [](unsigned char byte) { return byte != 0; }));
-
-    CCTAMSHA256 csha256{client, difficulty};
-    std::array<unsigned char, CCTAMSHA256::OUTPUT_SIZE> wrapped_digest{};
-    csha256.Write(reinterpret_cast<const unsigned char*>(message.data()), message.size());
-    csha256.Finalize(wrapped_digest.data());
-
-    BOOST_CHECK(std::equal(direct_digest.begin(), direct_digest.end(), wrapped_digest.begin()));
+    const auto info{client.Info()};
+    BOOST_CHECK(node::CheckCtamNetworkIdentity(info, Params().GetConsensus()));
+    BOOST_CHECK(node::CheckCtamGenesis(info, Params().GetConsensus()));
+    BOOST_CHECK_EQUAL(info.n, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
+    BOOST_CHECK_EQUAL(info.resize_seed_blob_sha256, Params().GetConsensus().ctam_resize_seed_blob_sha256);
+    BOOST_CHECK_EQUAL(info.epoch_blocks, 1008U);
+    BOOST_CHECK_EQUAL(info.big_period_blocks, 144U);
 }
 
-BOOST_AUTO_TEST_CASE(status_and_kept_branch_commit_smoke)
+BOOST_AUTO_TEST_CASE(mine_connect_and_look_up_a_block)
 {
     CtamRestClient client{GetCTAMClientOptions()};
+    client.AdminReset();
 
-    const auto status = client.Status();
-    BOOST_CHECK_EQUAL(status.status, "running");
-    if (status.context_size < CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: local CTAM context_size " + std::to_string(status.context_size) +
-                           " is below the BNG minimum of " + std::to_string(CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) +
-                           " (~16 MiB)");
-        return;
+    const CBlockHeader header{ChildOfGenesis()};
+    const auto mined{client.Mine(SerializeCtamHeader(header), 0, 255)};
+    BOOST_REQUIRE(mined.found);
+    BOOST_CHECK(node::DigestMeetsTarget(mined.digest, header.nBits));
+    CBlockHeader solved{header};
+    solved.nNonce = mined.nonce;
+    BOOST_CHECK(mined.header == SerializeCtamHeader(solved));
+
+    // Mining stores nothing; connecting does, under the digest.
+    BOOST_CHECK(!client.Context(uint256{mined.digest}.ToString()));
+    const auto connected{client.Connect(mined.header)};
+    BOOST_CHECK(connected.digest == mined.digest);
+    BOOST_CHECK_EQUAL(connected.hash, uint256{mined.digest}.ToString());
+    BOOST_CHECK_EQUAL(connected.height, 1U);
+
+    const auto context{client.Context(connected.hash)};
+    BOOST_REQUIRE(context);
+    BOOST_CHECK_EQUAL(context->height, 1U);
+    BOOST_CHECK_EQUAL(context->e, 0U);
+    BOOST_CHECK_EQUAL(context->k, 0U);
+    BOOST_CHECK_EQUAL(context->l, 1U);
+
+    const auto blocks{client.Blocks()};
+    BOOST_CHECK_EQUAL(blocks.blocks, 2U);
+    BOOST_CHECK(std::ranges::any_of(blocks.tips, [&](const auto& tip) { return tip.hash == connected.hash && tip.height == 1; }));
+
+    // A second connect is refused, and the refusal names the block.
+    try {
+        client.Connect(mined.header);
+        BOOST_ERROR("a second connect was accepted");
+    } catch (const CtamRestError& e) {
+        BOOST_CHECK(e.IsProblem("already-connected"));
+        BOOST_CHECK_EQUAL(e.BlockHash().value_or(""), connected.hash);
     }
-
-    const std::string message{"ctam kept branch replay smoke"};
-    const auto difficulty = GetTestDifficulty(status.context_size);
-    const auto replay = client.PostCtaSha256MessageKeepBranch(MakeUCharSpan(message), difficulty);
-
-    BOOST_CHECK(std::any_of(replay.digest.begin(), replay.digest.end(), [](unsigned char byte) { return byte != 0; }));
-    BOOST_CHECK_GT(replay.branch_key, 0U);
-    BOOST_CHECK(replay.branch_kept);
-    BOOST_CHECK_EQUAL(replay.injection_rounds_difficulty, difficulty.minor_ctam_difficulty_rounds);
-
-    const auto before_commit = client.Status();
-    const auto commit = client.CommitBranch(replay.branch_key);
-    BOOST_CHECK_EQUAL(commit.status, "committed");
-
-    const auto committed_status = client.Status();
-    // The trunk identity chains from the previous identity and a digest of the
-    // committed delta. What a commit must do is *move* it, and move it off S0.
-    BOOST_CHECK(committed_status.trunk_hash != before_commit.trunk_hash);
-    BOOST_CHECK(!CtamStatusIsAtInitialState(committed_status));
-    BOOST_CHECK_EQUAL(committed_status.branch_count, 0U);
 }
 
-BOOST_AUTO_TEST_CASE(admin_context_resize_smoke)
+BOOST_AUTO_TEST_CASE(refusals_carry_their_code)
 {
     CtamRestClient client{GetCTAMClientOptions()};
+    client.AdminReset();
 
-    BOOST_CHECK_THROW(client.AdminResizeContext(CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE - 1), std::runtime_error);
-    BOOST_CHECK_THROW(client.AdminResizeContext(CTAMDifficultyTriple::MAX_MAJOR_CONTEXT_SIZE + 1), std::runtime_error);
-
-    const auto before = client.Status();
-    if (before.context_size + 2 > CTAMDifficultyTriple::MAX_MAJOR_CONTEXT_SIZE) {
-        BOOST_TEST_MESSAGE("skipping admin_context_resize_smoke: local CTAM context_size " +
-                           std::to_string(before.context_size) + " is too close to the daemon ceiling");
-        return;
-    }
-    const uint32_t grown{before.context_size + 2};
-
-    const auto grow = client.AdminResizeContext(grown);
-    BOOST_CHECK_EQUAL(grow.old_context_size, before.context_size);
-    BOOST_CHECK_EQUAL(grow.new_context_size, grown);
-
-    // Resize must be non-destructive: the BNG checkpoint survives.
-    const auto grown_status = client.Status();
-    BOOST_CHECK_EQUAL(grown_status.context_size, grown);
-    BOOST_CHECK(grown_status.bng_height == before.bng_height);
-    BOOST_CHECK(grown_status.bng_block_hash == before.bng_block_hash);
-
-    // The trunk identity behaves differently either side of the first commit,
-    // and the difference is the point rather than an inconsistency. S0 is a
-    // function of context_size, so an uncommitted machine's identity is
-    // *re-derived* by a resize; a machine with history keeps its chained
-    // identity, which names the last committed trunk and not the live size.
-    // BNG's mining bootstrap is reset-then-resize, so the first branch is the
-    // one that actually runs.
-    if (CtamStatusIsAtInitialState(before)) {
-        BOOST_CHECK(CtamStatusIsAtInitialState(grown_status));
-        BOOST_CHECK(grown_status.trunk_hash != before.trunk_hash);
-    } else {
-        BOOST_CHECK(grown_status.trunk_hash == before.trunk_hash);
+    CBlockHeader orphan{ChildOfGenesis()};
+    orphan.hashPrevBlock = uint256::ONE;
+    try {
+        client.Connect(SerializeCtamHeader(orphan));
+        BOOST_ERROR("a header without a connected parent was accepted");
+    } catch (const CtamRestError& e) {
+        BOOST_CHECK(e.IsProblem("parent-not-connected"));
+        BOOST_CHECK_EQUAL(e.HttpStatus(), 404);
     }
 
-    // EnsureContextSize: no-op at the live size, shrink back on mismatch.
-    const auto ensured_noop = client.EnsureContextSize(grown);
-    BOOST_CHECK_EQUAL(ensured_noop.context_size, grown);
-    const auto ensured_back = client.EnsureContextSize(before.context_size);
-    BOOST_CHECK_EQUAL(ensured_back.context_size, before.context_size);
-    // Back at the original size, the identity is back to what it was -- by
-    // re-derivation at S0, or by never having moved once committed.
-    BOOST_CHECK(client.Status().trunk_hash == before.trunk_hash);
-}
-
-BOOST_AUTO_TEST_CASE(csha256_mining_smoke)
-{
-    CtamRestClient client{GetCTAMClientOptions()};
-
-    const UniValue health = client.Health();
-    BOOST_REQUIRE_MESSAGE(health.exists("context_size") && health["context_size"].isNum(), "CTAM health response is missing the context_size field");
-    const auto context_size = static_cast<uint32_t>(health["context_size"].getInt<int64_t>());
-    if (context_size < CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: local CTAM context_size " + std::to_string(context_size) +
-                           " is below the BNG minimum of " + std::to_string(CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) +
-                           " (~16 MiB)");
-        return;
+    CBlockHeader wrong_height{ChildOfGenesis()};
+    wrong_height.nHeight = 7;
+    try {
+        client.Connect(SerializeCtamHeader(wrong_height));
+        BOOST_ERROR("a header at the wrong height was accepted");
+    } catch (const CtamRestError& e) {
+        BOOST_CHECK(e.IsProblem("bad-height"));
+        BOOST_CHECK_EQUAL(e.HttpStatus(), 409);
     }
 
-    const CTAMDifficultyTriple difficulty{
-        .energy_difficulty = EASY_ENERGY_DIFFICULTY,
-        .major_ctam_difficulty_context_size = context_size,
-        .minor_ctam_difficulty_rounds = CTAMDifficultyTriple::CONSENSUS_MINOR_ROUNDS,
-    };
-
-    std::array<unsigned char, 16> work_bytes{};
-    const auto result = client.MineCSHA256(work_bytes, /*nonce_offset=*/0, /*nonce_start=*/0, /*nonce_end=*/4095, difficulty);
-
-    BOOST_REQUIRE(result.found);
-    BOOST_REQUIRE(result.digest.has_value());
-    BOOST_REQUIRE(result.winning_nonce.has_value());
-    BOOST_CHECK_GE(*result.winning_nonce, 0U);
-    BOOST_CHECK_LE(*result.winning_nonce, 4095U);
-    BOOST_CHECK_EQUAL(result.nonce_start, 0U);
-    BOOST_CHECK_EQUAL(result.nonce_end, 4095U);
-    BOOST_CHECK_EQUAL(result.nonce_offset, 0U);
-    BOOST_CHECK_GT(result.attempts, 0U);
-    BOOST_CHECK_LE(result.attempts, 4096U);
-    BOOST_CHECK(std::any_of(result.digest->begin(), result.digest->end(), [](unsigned char byte) { return byte != 0; }));
-}
-
-BOOST_AUTO_TEST_CASE(csha256_header_mining_smoke)
-{
-    CtamRestClient client{GetCTAMClientOptions()};
-
-    const UniValue health = client.Health();
-    BOOST_REQUIRE_MESSAGE(health.exists("context_size") && health["context_size"].isNum(), "CTAM health response is missing the context_size field");
-    const auto context_size = static_cast<uint32_t>(health["context_size"].getInt<int64_t>());
-    if (context_size < CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: local CTAM context_size " + std::to_string(context_size) +
-                           " is below the BNG minimum of " + std::to_string(CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) +
-                           " (~16 MiB)");
-        return;
-    }
-
-    const CTAMDifficultyTriple difficulty{
-        .energy_difficulty = EASY_ENERGY_DIFFICULTY,
-        .major_ctam_difficulty_context_size = context_size,
-        .minor_ctam_difficulty_rounds = CTAMDifficultyTriple::CONSENSUS_MINOR_ROUNDS,
-    };
-
-    CBlockHeader header;
-    header.nVersion = 4;
-    header.nTime = 1'700'000'000;
-    header.nBits = difficulty.energy_difficulty;
-    header.nMajorWorkCtxSize = difficulty.major_ctam_difficulty_context_size;
-    header.nMinorWorkRounds = difficulty.minor_ctam_difficulty_rounds;
-    header.nNonce = 0;
-
-    const CtamHeaderMiningWork work = BuildCtamHeaderMiningWork(header);
-    BOOST_CHECK_EQUAL(work.work_bytes.size(), BNG_HEADER_V2_SIZE);
-    BOOST_CHECK_EQUAL(work.nonce_offset, BNG_HEADER_V2_NONCE_OFFSET);
-
-    const auto result = client.MineCSHA256(work.work_bytes,
-                                           work.nonce_offset,
-                                           /*nonce_start=*/0,
-                                           /*nonce_end=*/4095,
-                                           difficulty);
-
-    BOOST_REQUIRE(result.found);
-    BOOST_REQUIRE(result.digest.has_value());
-    BOOST_REQUIRE(result.winning_nonce.has_value());
-    BOOST_CHECK_LE(*result.winning_nonce, 4095U);
-    BOOST_CHECK_EQUAL(result.nonce_offset, BNG_HEADER_V2_NONCE_OFFSET);
-    BOOST_CHECK_GT(result.attempts, 0U);
-    BOOST_CHECK(std::any_of(result.digest->begin(), result.digest->end(), [](unsigned char byte) { return byte != 0; }));
-}
-
-BOOST_AUTO_TEST_CASE(csha256_mining_job_smoke)
-{
-    CtamRestClient client{GetCTAMClientOptions()};
-
-    const UniValue health = client.Health();
-    BOOST_REQUIRE_MESSAGE(health.exists("context_size") && health["context_size"].isNum(), "CTAM health response is missing the context_size field");
-    const auto context_size = static_cast<uint32_t>(health["context_size"].getInt<int64_t>());
-    if (context_size < CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) {
-        BOOST_TEST_MESSAGE("skipping ctam_rest_client_tests: local CTAM context_size " + std::to_string(context_size) +
-                           " is below the BNG minimum of " + std::to_string(CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE) +
-                           " (~16 MiB)");
-        return;
-    }
-
-    const CTAMDifficultyTriple difficulty{
-        .energy_difficulty = EASY_ENERGY_DIFFICULTY,
-        .major_ctam_difficulty_context_size = context_size,
-        .minor_ctam_difficulty_rounds = CTAMDifficultyTriple::CONSENSUS_MINOR_ROUNDS,
-    };
-
-    CBlockHeader header;
-    header.nVersion = 4;
-    header.nTime = 1'700'000'000;
-    header.nBits = difficulty.energy_difficulty;
-    header.nMajorWorkCtxSize = difficulty.major_ctam_difficulty_context_size;
-    header.nMinorWorkRounds = difficulty.minor_ctam_difficulty_rounds;
-    header.nNonce = 0;
-
-    const CtamHeaderMiningWork work = BuildCtamHeaderMiningWork(header);
-    const auto started = client.StartMiningJob(work.work_bytes,
-                                               work.nonce_offset,
-                                               /*nonce_start=*/0,
-                                               /*nonce_end=*/4095,
-                                               difficulty);
-
-    BOOST_CHECK(!started.job_id.empty());
-    BOOST_CHECK_EQUAL(started.status, "running");
-    BOOST_CHECK(!started.IsTerminal());
-    BOOST_CHECK_EQUAL(started.nonce_offset, work.nonce_offset);
-    BOOST_CHECK_EQUAL(started.energy_difficulty, difficulty.energy_difficulty);
-    BOOST_CHECK_EQUAL(started.major_ctam_difficulty_context_size, difficulty.major_ctam_difficulty_context_size);
-    BOOST_CHECK_EQUAL(started.minor_ctam_difficulty_rounds, difficulty.minor_ctam_difficulty_rounds);
-
-    CtamRestClient::MiningJob job = started;
-    for (int i = 0; i < 100 && !job.IsTerminal(); ++i) {
-        std::this_thread::sleep_for(std::chrono::milliseconds{10});
-        job = client.GetMiningJob(started.job_id);
-    }
-
-    BOOST_REQUIRE_EQUAL(job.status, "completed");
-    BOOST_REQUIRE(job.found);
-    BOOST_REQUIRE(job.digest.has_value());
-    BOOST_REQUIRE(job.winning_nonce.has_value());
-    BOOST_CHECK_LE(*job.winning_nonce, 4095U);
-    BOOST_CHECK_GT(job.attempts, 0U);
-    BOOST_CHECK_LE(job.attempts, 4096U);
-    BOOST_CHECK(std::any_of(job.digest->begin(), job.digest->end(), [](unsigned char byte) { return byte != 0; }));
+    BOOST_CHECK(!client.Context(std::string(64, '1')));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

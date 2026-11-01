@@ -155,17 +155,12 @@ public:
         consensus.dual_pow_epoch = 1769169600; // BNG mainnet genesis; week one adjusts energy
         consensus.dual_pow_week_seconds = 7 * 24 * 60 * 60;
         // CTAM identity inputs. Every block id on this chain is a CTA-SHA256
-        // digest taken against a trunk descended from S0, and S0 is derived
-        // from these two values (CTAM-0008). Pinning them here is what turns a
+        // digest taken against a state descended from B_0, the seed blob, and
+        // S0 is derived from these values. Pinning them here is what turns a
         // CTAM server holding a different seed blob -- which would silently
         // derive different ids from the same headers -- into a startup error.
-        //
-        // `false` matches a CTAM server started without a config file, which is
-        // what every BNG deployment and the functional harness do today; the
-        // shipped ctam config.toml sets `always_preseed_random_state = true`,
-        // so a server started with it is *not* this network's server.
         consensus.ctam_resize_seed_blob_sha256 = "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1";
-        consensus.ctam_seed_empty_trunk = false;
+        consensus.ctam_init_b0_with_random_blob_seed = true;
         consensus.ctam_trunk_s0_tag = "BNG/CTAM/TrunkS0/1";
         consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.enforce_BIP94 = false;
@@ -271,17 +266,12 @@ public:
         consensus.dual_pow_epoch = 1769169660; // BNG testnet genesis; week one adjusts energy
         consensus.dual_pow_week_seconds = 7 * 24 * 60 * 60;
         // CTAM identity inputs. Every block id on this chain is a CTA-SHA256
-        // digest taken against a trunk descended from S0, and S0 is derived
-        // from these two values (CTAM-0008). Pinning them here is what turns a
+        // digest taken against a state descended from B_0, the seed blob, and
+        // S0 is derived from these values. Pinning them here is what turns a
         // CTAM server holding a different seed blob -- which would silently
         // derive different ids from the same headers -- into a startup error.
-        //
-        // `false` matches a CTAM server started without a config file, which is
-        // what every BNG deployment and the functional harness do today; the
-        // shipped ctam config.toml sets `always_preseed_random_state = true`,
-        // so a server started with it is *not* this network's server.
         consensus.ctam_resize_seed_blob_sha256 = "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1";
-        consensus.ctam_seed_empty_trunk = false;
+        consensus.ctam_init_b0_with_random_blob_seed = true;
         consensus.ctam_trunk_s0_tag = "BNG/CTAM/TrunkS0/1";
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.enforce_BIP94 = false;
@@ -376,17 +366,12 @@ public:
         consensus.dual_pow_epoch = 1714777860; // testnet4 genesis; week one adjusts energy
         consensus.dual_pow_week_seconds = 7 * 24 * 60 * 60;
         // CTAM identity inputs. Every block id on this chain is a CTA-SHA256
-        // digest taken against a trunk descended from S0, and S0 is derived
-        // from these two values (CTAM-0008). Pinning them here is what turns a
+        // digest taken against a state descended from B_0, the seed blob, and
+        // S0 is derived from these values. Pinning them here is what turns a
         // CTAM server holding a different seed blob -- which would silently
         // derive different ids from the same headers -- into a startup error.
-        //
-        // `false` matches a CTAM server started without a config file, which is
-        // what every BNG deployment and the functional harness do today; the
-        // shipped ctam config.toml sets `always_preseed_random_state = true`,
-        // so a server started with it is *not* this network's server.
         consensus.ctam_resize_seed_blob_sha256 = "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1";
-        consensus.ctam_seed_empty_trunk = false;
+        consensus.ctam_init_b0_with_random_blob_seed = true;
         consensus.ctam_trunk_s0_tag = "BNG/CTAM/TrunkS0/1";
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.enforce_BIP94 = true;
@@ -528,17 +513,12 @@ public:
         consensus.dual_pow_epoch = 1598918400; // signet genesis; week one adjusts energy
         consensus.dual_pow_week_seconds = 7 * 24 * 60 * 60;
         // CTAM identity inputs. Every block id on this chain is a CTA-SHA256
-        // digest taken against a trunk descended from S0, and S0 is derived
-        // from these two values (CTAM-0008). Pinning them here is what turns a
+        // digest taken against a state descended from B_0, the seed blob, and
+        // S0 is derived from these values. Pinning them here is what turns a
         // CTAM server holding a different seed blob -- which would silently
         // derive different ids from the same headers -- into a startup error.
-        //
-        // `false` matches a CTAM server started without a config file, which is
-        // what every BNG deployment and the functional harness do today; the
-        // shipped ctam config.toml sets `always_preseed_random_state = true`,
-        // so a server started with it is *not* this network's server.
         consensus.ctam_resize_seed_blob_sha256 = "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1";
-        consensus.ctam_seed_empty_trunk = false;
+        consensus.ctam_init_b0_with_random_blob_seed = true;
         consensus.ctam_trunk_s0_tag = "BNG/CTAM/TrunkS0/1";
         consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.enforce_BIP94 = false;
@@ -616,22 +596,20 @@ public:
         consensus.SegwitHeight = 0; // Always active unless overridden
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
-        consensus.nPowTargetTimespan = 4 * 10 * 60; // four blocks
+        // The same one-week, 1008-block epoch as every other network: ctam's
+        // periods are fixed, and regtest is fast because retargeting is off by
+        // default and any nonce meets powLimit, not because periods are short.
+        consensus.nPowTargetTimespan = 7 * 24 * 60 * 60;
         consensus.nPowTargetSpacing = 10 * 60;
         consensus.dual_pow_epoch = 1598880000; // regtest genesis; week one adjusts energy
-        consensus.dual_pow_week_seconds = 8 * 10 * 60; // two retarget periods per week
+        consensus.dual_pow_week_seconds = 7 * 24 * 60 * 60;
         // CTAM identity inputs. Every block id on this chain is a CTA-SHA256
-        // digest taken against a trunk descended from S0, and S0 is derived
-        // from these two values (CTAM-0008). Pinning them here is what turns a
+        // digest taken against a state descended from B_0, the seed blob, and
+        // S0 is derived from these values. Pinning them here is what turns a
         // CTAM server holding a different seed blob -- which would silently
         // derive different ids from the same headers -- into a startup error.
-        //
-        // `false` matches a CTAM server started without a config file, which is
-        // what every BNG deployment and the functional harness do today; the
-        // shipped ctam config.toml sets `always_preseed_random_state = true`,
-        // so a server started with it is *not* this network's server.
         consensus.ctam_resize_seed_blob_sha256 = "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1";
-        consensus.ctam_seed_empty_trunk = false;
+        consensus.ctam_init_b0_with_random_blob_seed = true;
         consensus.ctam_trunk_s0_tag = "BNG/CTAM/TrunkS0/1";
         consensus.fPowAllowMinDifficultyBlocks = true;
         consensus.enforce_BIP94 = opts.enforce_bip94;
@@ -699,7 +677,7 @@ public:
         // Bits: 0x207fffff
         // Nonce: 0
         genesis = CreateBNGGenesisBlock(1598880000, 0, 0x207fffff, 1, 50 * COIN);
-        consensus.hashGenesisBlock = uint256{"a319cd556defd65e39d7a0bcbb5bad6091d2c916ade6ec939fb9dd140a3d490e"};
+        consensus.hashGenesisBlock = uint256{"7f4272291dbdd16ac9ec4d996ba4a5308fe5c44859f4be3933ad81578d1309ee"};
         assert(genesis.hashMerkleRoot == uint256{"d4780518dc248810a86ec85b81313256f41697b5a37929196e73aab2a164d592"});
 
         vFixedSeeds.clear(); //!< Regtest mode doesn't have any fixed seeds.

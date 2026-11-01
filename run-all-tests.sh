@@ -152,7 +152,7 @@ start_cpp_ctam_daemon() {
 	fi
 
 	echo "Starting a temporary CTAM daemon for the cpp unit test suite..."
-	bootstrap_out="$("$PYTHON_BIN" "$BNG_REPO_ROOT/test/ctam/ctam_server_bootstrap.py" --background --port "${CPP_CTAM_PORT:-8080}" 2>&1)" || {
+	bootstrap_out="$("$PYTHON_BIN" "$BNG_REPO_ROOT/test/ctam/ctam_server_bootstrap.py" --background --no-data-dir --port "${CPP_CTAM_PORT:-8080}" 2>&1)" || {
 		echo "CTAM daemon unavailable; cpp unit tests needing CTAM will fail to connect. Details: $bootstrap_out" >&2
 		return
 	}

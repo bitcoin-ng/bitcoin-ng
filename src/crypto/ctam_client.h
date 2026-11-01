@@ -12,7 +12,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -28,347 +27,99 @@ struct CTAMClientOptions {
     int timeout_ms;
 };
 
-struct CTAMDifficultyTriple {
-    static constexpr uint32_t MIN_MAJOR_CONTEXT_SIZE{27};
-    //! Daemon resize ceiling: /admin/context-size rejects context_size >= 64.
-    //! The consensus-level maximum is still an open GIP-0003 question; this
-    //! only mirrors what the daemon can physically build.
-    static constexpr uint32_t MAX_MAJOR_CONTEXT_SIZE{63};
-    static constexpr uint32_t DEFAULT_MAJOR_CONTEXT_SIZE{MIN_MAJOR_CONTEXT_SIZE};
-    static constexpr uint8_t CONSENSUS_MINOR_ROUNDS{16};
-    static constexpr uint8_t MAX_MINOR_ROUNDS{64};
-
-    unsigned int energy_difficulty;
-    uint32_t major_ctam_difficulty_context_size{DEFAULT_MAJOR_CONTEXT_SIZE};
-    uint8_t minor_ctam_difficulty_rounds{CONSENSUS_MINOR_ROUNDS};
-};
-
-//! The floor reached from the difficulty side and the floor that goes into S0
-//! are the same number. They are declared apart because they are different
-//! concepts -- one bounds a retarget, the other pins a preimage -- so bind them
-//! here rather than leaving a silent coincidence: a drift must be a compile
-//! error, not a handshake that fails against every correctly configured server.
-static_assert(CTAMDifficultyTriple::MIN_MAJOR_CONTEXT_SIZE == CTAM_S0_FLOOR_CONTEXT_SIZE,
-              "the S0 preimage must be pinned at the protocol floor context size");
-
+//! A failed call to the CTAM server: a transport failure (HttpStatus() == 0),
+//! or a refusal carrying the error `code` a client dispatches on.
 class CtamRestError : public std::runtime_error
 {
 public:
     CtamRestError(std::string message, int error);
-    CtamRestError(std::string message, int http_status, std::string problem_code);
+    CtamRestError(std::string message, int http_status, std::string problem_code,
+                  std::optional<std::string> block_hash = std::nullopt);
 
     int ErrorCode() const { return m_error; }
     int HttpStatus() const { return m_http_status; }
     const std::string& ProblemCode() const { return m_problem_code; }
     bool IsTimeout() const;
     bool IsProblem(std::string_view code) const { return m_problem_code == code; }
+    //! The block an `already-connected` refusal names.
+    const std::optional<std::string>& BlockHash() const { return m_block_hash; }
 
 private:
     int m_error{-1};
     int m_http_status{0};
     std::string m_problem_code;
+    std::optional<std::string> m_block_hash;
 };
 
+//! The client of the CTAM server 1.0: seven routes, none of which moves state
+//! other than connecting a block. Block hashes are strings as
+//! uint256::ToString() writes them; headers are the 119 serialized bytes.
 class CtamRestClient
 {
 public:
     static constexpr std::size_t OUTPUT_SIZE{32};
+    using Digest = std::array<unsigned char, OUTPUT_SIZE>;
+
+    struct InfoResult {
+        std::string ctam_version;
+        //! S0, the network identity. Compare against ComputeCtamS0() from chain
+        //! parameters; never adopt it.
+        CtamTrunkHash network_s0_hash;
+        std::string resize_seed_blob_sha256;
+        uint32_t n;
+        std::string genesis;
+        uint64_t epoch_blocks;
+        uint64_t big_period_blocks;
+        uint64_t blocks;
+        uint64_t branches;
+    };
+
+    struct Tip {
+        std::string hash;
+        uint64_t height;
+    };
+
+    struct BlocksResult {
+        uint64_t blocks;
+        uint64_t branches;
+        std::vector<Tip> tips;
+    };
+
+    struct ContextResult {
+        std::string hash;
+        uint64_t height;
+        uint64_t e;
+        uint64_t k;
+        uint64_t l;
+    };
+
+    struct ConnectResult {
+        std::string hash;
+        uint64_t height;
+        Digest digest;
+    };
 
     struct MineResult {
         bool found;
-        std::optional<std::array<unsigned char, OUTPUT_SIZE>> digest;
-        uint64_t branch_key;
-        bool branch_kept;
-        std::optional<uint32_t> winning_nonce;
-        uint32_t nonce_start;
-        uint32_t nonce_end;
-        uint32_t nonce_offset;
-        uint64_t attempts;
-        unsigned int energy_difficulty;
-        uint32_t major_ctam_difficulty_context_size;
-        uint8_t minor_ctam_difficulty_rounds;
+        uint32_t nonce;
+        std::vector<unsigned char> header;
+        Digest digest;
     };
-
-    struct MiningJob {
-        std::string job_id;
-        std::string status;
-        bool found;
-        std::optional<std::array<unsigned char, OUTPUT_SIZE>> digest;
-        std::optional<uint32_t> winning_nonce;
-        uint64_t attempts;
-        uint32_t nonce_start;
-        uint32_t nonce_end;
-        uint32_t nonce_offset;
-        uint64_t branch_key;
-        bool branch_kept;
-        unsigned int energy_difficulty;
-        uint32_t major_ctam_difficulty_context_size;
-        uint8_t minor_ctam_difficulty_rounds;
-        uint32_t injection_rounds_difficulty;
-        uint32_t rounds;
-        std::optional<std::string> error;
-
-        bool IsTerminal() const;
-    };
-
-    struct StatusResult {
-        std::string ctam_version;
-        std::string status;
-        uint32_t context_size;
-        uint32_t backing_context_size;
-        uint32_t required_backing_context_size;
-        //! Where the trunk is: a reset origin, then one chained link per commit.
-        //! Compare against `network_s0_hash` to test for the initial state;
-        //! cache and compare across calls to detect a trunk that moved. Never
-        //! derive one, and never use it to identify the network.
-        CtamTrunkHash trunk_hash;
-        //! Which network this server is configured for: S0, a per-network
-        //! constant that no chain activity moves. Required, not optional -- a
-        //! server that omits it is a pre-handshake server, which is an answer,
-        //! and the wrong one. Compare against ComputeCtamS0() from chain
-        //! parameters; never adopt it.
-        CtamTrunkHash network_s0_hash;
-        std::optional<uint64_t> bng_height;
-        std::optional<std::string> bng_block_hash;
-        uint64_t branch_count;
-        uint64_t rewind_depth;
-        uint64_t rewind_usable_depth;
-        //! Checkpoint a full-depth rewind would land on. Null for two different
-        //! reasons, and rewind_can_reach_s0 is what tells them apart: either
-        //! there is no usable history at all, or the journal runs all the way
-        //! down and the landing state is S0, which no height/hash names.
-        std::optional<uint64_t> rewind_oldest_height;
-        std::optional<std::string> rewind_oldest_block_hash;
-        std::optional<uint32_t> rewind_oldest_context_size;
-        //! True when the journal bottoms out at S0. Its last operand undoes
-        //! genesis, so every committed block is reachable, genesis included.
-        bool rewind_can_reach_s0;
-        uint64_t pending_context_resizes;
-        uint32_t min_context_size;
-        std::string resize_mode;
-        std::string resize_seed_blob_sha256;
-        //! Whether a fresh trunk is filled from the seed blob rather than
-        //! zeroed (`always_preseed_random_state` on the server). An S0 input,
-        //! so two nodes differing only in this flag hold materially different
-        //! trunks. Reported for diagnostics: it tells an operator *which* of the
-        //! four inputs a `network_s0_hash` mismatch is about.
-        bool seed_empty_trunk;
-        uint64_t resize_seed_blob_size_bytes;
-        std::optional<uint64_t> persisted_height;
-        std::optional<std::string> persisted_block_hash;
-        bool state_in_sync;
-    };
-
-    struct CtaSha256Result {
-        std::array<unsigned char, OUTPUT_SIZE> digest;
-        uint64_t branch_key;
-        bool branch_kept;
-        uint32_t injection_rounds_difficulty;
-        uint32_t rounds;
-    };
-
-    struct CommitBranchResult {
-        std::string status;
-    };
-
-    struct ResetResult {
-        std::string status;
-        uint32_t context_size;
-        //! Always S0 for `context_size` -- a reset is what produces it.
-        CtamTrunkHash trunk_hash;
-        std::optional<uint64_t> bng_height;
-        std::optional<std::string> bng_block_hash;
-        uint64_t branch_count;
-        bool persisted;
-        bool state_in_sync;
-    };
-
-    struct ResizeContextResult {
-        uint32_t old_context_size;
-        uint32_t new_context_size;
-        uint32_t old_backing_context_size;
-        uint32_t new_backing_context_size;
-    };
-
-    struct RewindBranchResult {
-        std::string status;
-        uint64_t branch_key;
-        uint64_t tip_height;
-        std::string tip_block_hash;
-        uint64_t back_to_height;
-        std::string back_to_block_hash;
-        uint64_t num_of_commits;
-        uint64_t overlay_entries;
-        uint64_t ctx_seed;
-        uint32_t context_size;
-        uint64_t rewind_depth;
-    };
-
-    struct BranchInfo {
-        uint64_t key;
-        std::optional<std::string> name;
-        //! The trunk identity this branch was forked from. Equal to the live
-        //! `trunk_hash` iff the branch is still valid against it -- which is
-        //! what `orphan` reports, and a sound check on its own.
-        CtamTrunkHash parent_trunk_hash;
-        uint32_t context_size;
-        bool orphan;
-        uint64_t cxor_count;
-        uint64_t overlay_entries;
-        std::optional<uint64_t> last_ctx_seed;
-        bool rewound;
-    };
-
-    struct DeleteBranchResult {
-        std::string status;
-        uint64_t branch_key;
-    };
-
-    struct DeleteBranchesResult {
-        std::string status;
-        uint64_t deleted;
-    };
-
-    struct SaveStateResult {
-        std::string status;
-        uint64_t generation;
-        uint32_t context_size;
-        CtamTrunkHash trunk_hash;
-        std::optional<uint64_t> checkpoint_height;
-        std::optional<std::string> checkpoint_block_hash;
-        uint64_t bytes_written;
-        bool fsync;
-    };
-
-    struct StateInfoResult {
-        bool present;
-        std::string state_path;
-        std::optional<uint64_t> format_version;
-        std::optional<uint64_t> generation;
-        std::optional<uint32_t> context_size;
-        std::optional<CtamTrunkHash> trunk_hash;
-        std::optional<uint64_t> checkpoint_height;
-        std::optional<std::string> checkpoint_block_hash;
-        std::optional<uint64_t> branch_count;
-        std::optional<uint64_t> rewind_depth;
-        uint64_t bytes_on_disk;
-        std::optional<uint64_t> modified_unix;
-        bool in_sync;
-        std::optional<std::string> last_save_error;
-    };
-
-    struct LoadStateResult {
-        std::string status;
-        std::string source_path;
-        uint32_t old_context_size;
-        uint32_t new_context_size;
-        bool context_size_changed;
-        std::optional<uint64_t> old_height;
-        std::optional<uint64_t> new_height;
-        std::optional<std::string> old_block_hash;
-        std::optional<std::string> new_block_hash;
-        CtamTrunkHash trunk_hash;
-        uint64_t branch_count;
-        uint64_t rewind_depth;
-        uint64_t generation;
-    };
-
-    //! One header to replay-and-commit as part of a ReplayAndCommitRun. The
-    //! caller owns work_bytes' backing storage (e.g. a CtamHeaderMiningWork)
-    //! for the duration of the call.
-    struct CtamReplayStep {
-        std::span<const unsigned char> work_bytes;
-        CTAMDifficultyTriple difficulty;
-        uint64_t bng_height;
-        std::string bng_block_hash;
-    };
-
-    //! Per-step hook for ReplayAndCommitRun. See that member's declaration.
-    using ReplayStepObserver =
-        std::function<void(const CtamReplayStep&, const std::array<unsigned char, OUTPUT_SIZE>&)>;
 
     explicit CtamRestClient(const CTAMClientOptions& options);
     ~CtamRestClient();
 
     UniValue Health() const;
-    StatusResult Status() const;
-    std::array<unsigned char, OUTPUT_SIZE> CTA_SHA256(std::span<const unsigned char> message, const CTAMDifficultyTriple& difficulty, bool keep_branch = false) const;
-    CtaSha256Result PostCtaSha256Message(std::span<const unsigned char> input, const CTAMDifficultyTriple& difficulty,
-                                        bool keep_branch = false, std::optional<uint64_t> clone_from = std::nullopt,
-                                        std::optional<uint64_t> expected_trunk_height = std::nullopt,
-                                        std::optional<std::string_view> expected_trunk_block_hash = std::nullopt) const;
-    CtaSha256Result PostCtaSha256MessageKeepBranch(std::span<const unsigned char> message, const CTAMDifficultyTriple& difficulty) const;
-    uint64_t CreateBranch(std::optional<uint64_t> expected_trunk_height = std::nullopt,
-                          std::optional<std::string_view> expected_trunk_block_hash = std::nullopt) const;
-    std::vector<BranchInfo> ListBranches() const;
-    BranchInfo GetBranch(uint64_t branch_key) const;
-    uint64_t CloneBranch(uint64_t branch_key, std::optional<std::string_view> name = std::nullopt) const;
-    DeleteBranchResult DeleteBranch(uint64_t branch_key) const;
-    DeleteBranchesResult DeleteBranches() const;
-    RewindBranchResult RewindBranch(uint64_t branch_key,
-                                    uint64_t tip_height, std::string_view tip_block_hash, uint32_t tip_context_size,
-                                    uint64_t back_to_height, std::string_view back_to_block_hash, uint32_t back_to_context_size,
-                                    std::optional<uint64_t> num_of_commits = std::nullopt) const;
-    CommitBranchResult CommitBranch(uint64_t branch_key) const;
-    CommitBranchResult CommitBranch(uint64_t branch_key, uint64_t bng_height, std::string_view bng_block_hash) const;
-    //! Reinitialize the daemon's trunk to an unlabelled zero state. CTAM 0.5
-    //! forbids attaching BNG checkpoint metadata to a freshly seeded trunk.
-    //! persist=true durably checkpoints the reset before a reset-and-replay.
-    ResetResult AdminReset(uint32_t context_size, bool persist = false) const;
-    //! POST /admin/context-size: non-destructive synchronous-blocking resize of
-    //! the live context (trunk key, BNG checkpoint and branches survive).
-    ResizeContextResult AdminResizeContext(uint32_t context_size) const;
-    //! Resize the daemon to context_size if its live context differs, then
-    //! return a fresh status. The daemon demands the request's
-    //! context_size_difficulty exactly equal its live context, so callers must
-    //! reconcile before solving or replaying a header.
-    StatusResult EnsureContextSize(uint32_t context_size) const;
-    RewindBranchResult Rewind(uint64_t tip_height, std::string_view tip_block_hash, uint32_t tip_context_size,
-                              uint64_t back_to_height, std::string_view back_to_block_hash, uint32_t back_to_context_size,
-                              std::optional<uint64_t> num_of_commits = std::nullopt) const;
-    StateInfoResult AdminState() const;
-    SaveStateResult AdminSaveState(bool fsync = true) const;
-    LoadStateResult AdminLoadState(std::optional<std::string_view> path = std::nullopt,
-                                   std::optional<uint64_t> expected_checkpoint_height = std::nullopt,
-                                   std::optional<std::string_view> expected_checkpoint_block_hash = std::nullopt,
-                                   bool force = false) const;
-    //! Replay and checkpoint-commit an oldest-first run of headers onto the
-    //! trunk, **one commit per header**: each step is hashed on its own overlay
-    //! over the trunk its predecessor committed, then committed under that
-    //! block's own `(height, block_hash)` checkpoint. That is the cadence the
-    //! tip already moves at, so a replayed chain and a mined chain reach the
-    //! same `trunk_hash` (architecture/16-trunk-hash-and-overlays.md).
-    //! A context transition is applied to the live trunk immediately before the
-    //! step that needs it and consumed by that step's commit.
-    //! Returns the trunk status after the last step, or the current status,
-    //! unchanged, for an empty run.
-    //!
-    //! `observe_step`, when set, sees every step together with the CTA-SHA256
-    //! digest CTAM produced for it, before that step is committed.
-    //! Throwing from it aborts the run; the in-flight branch is released first.
-    //! Ordinary reconciliation passes nothing here and discards the digests --
-    //! it is rebuilding a derived cache from headers that were already checked.
-    //! The full-chain integrity replay passes an observer that re-proves each
-    //! header against its own period requirement as the trunk is rebuilt.
-    StatusResult ReplayAndCommitRun(std::span<const CtamReplayStep> run,
-                                    const ReplayStepObserver& observe_step = {}) const;
-    StatusResult EnsureReadyForMining(const CTAMDifficultyTriple& difficulty) const;
-    MiningJob StartMiningJob(std::span<const unsigned char> work_bytes,
-                             uint32_t nonce_offset,
-                             uint32_t nonce_start,
-                             uint32_t nonce_end,
-                             const CTAMDifficultyTriple& difficulty,
-                             std::span<const unsigned char> initial_state = {},
-                             bool keep_branch = false) const;
-    MiningJob GetMiningJob(std::string_view job_id) const;
-    MiningJob StopMiningJob(std::string_view job_id) const;
-    MineResult MineCSHA256(std::span<const unsigned char> work_bytes,
-                           uint32_t nonce_offset,
-                           uint32_t nonce_start,
-                           uint32_t nonce_end,
-                           const CTAMDifficultyTriple& difficulty,
-                           std::span<const unsigned char> initial_state = {},
-                           bool keep_branch = false) const;
+    InfoResult Info() const;
+    BlocksResult Blocks() const;
+    //! GET /blocks/{hash}/context, or nullopt when the block is not connected.
+    std::optional<ContextResult> Context(std::string_view block_hash) const;
+    //! POST /blocks/connect. A refusal throws CtamRestError with its code.
+    ConnectResult Connect(std::span<const unsigned char> header) const;
+    //! POST /mine over nonces [nonce_start, nonce_end]. Stores nothing.
+    MineResult Mine(std::span<const unsigned char> header, uint32_t nonce_start, uint32_t nonce_end) const;
+    //! POST /admin/reset: the server forgets every block not on its disk.
+    void AdminReset() const;
 
 private:
     //! Reusable libevent transport state (event base + persistent HTTP/1.1
@@ -393,134 +144,9 @@ private:
     mutable std::unique_ptr<Transport> m_transport;
 };
 
-/**
- * True iff the CTAM server reports a trunk that has committed nothing since its
- * last reset.
- *
- * `trunk_hash == network_s0_hash`, read straight off one response with nothing
- * recomputed. It is not circular: `trunk_hash` is
- * *recorded state* that chains on every commit, while `network_s0_hash` is a
- * constant the server derives from its configuration, so the two agree only
- * where a reset left the trunk. (A reset explicitly requested at a size other
- * than the floor lands on a different origin and reads as "moved"; that mode is
- * a testing affordance, not something production drives.)
- *
- * It deliberately says nothing about **height** -- S0 has none -- and nothing
- * about **history**: a reset reproduces the value, so this answers "nothing
- * committed since the last reset", never "nothing ever committed".
- *
- * It also says nothing about whether the server is configured for *this
- * network*: both sides of the comparison come from the server's own answer, so
- * a server on a foreign network is entirely self-consistent here. That question
- * is node::CheckCtamNetworkIdentity(), answered once at startup.
- */
-bool CtamStatusIsAtInitialState(const CtamRestClient::StatusResult& status);
-
-//! Rebuild a chain's identity from block bytes: derive each block's id by
-//! advancing one CTAM overlay branch, oldest-first, and commit that branch onto
-//! the trunk at the cadence CtamRestClient::ReplayAndCommitRun uses.
-//!
-//! **Why this is not ReplayAndCommitRun.** CtamReplayStep takes
-//! `bng_block_hash` as an *input*. Every fast-forward caller has one, because
-//! it comes off an existing CBlockIndex. An import has no block index yet: the
-//! id is the digest the step is about to produce. A procedure that takes the id
-//! as an input cannot serve a path where the id is the output.
-//!
-//! **Why it is a session and not a run.** The order the blocks must be replayed
-//! in is only knowable one block at a time. A block's successor is the record
-//! whose hashPrevBlock is that block's id -- and that id is exactly what the
-//! step produces. The caller therefore drives, and owns the ordering:
-//!
-//!     const auto digest{session.Advance(step, parent_hash)};
-//!     ...check the proof, accept the block under uint256{*digest}...
-//!     session.Accept(id);   // adopt it, and commit it
-//!     session.Discard();    // or drop it; the session's tip does not move
-//!     ...
-//!     session.Finish();     // drop anything unadopted and end the session
-//!
-//! Advance() deliberately does not consume the step. The branch it produced is
-//! held aside until Accept(), so a block the caller rejects leaves the tip
-//! exactly where it was and the run carries on with a different block.
-//!
-//! **Ownership.** Not thread safe, and every call may mutate CTAM branch state
-//! or commit to the trunk, so the caller must own the trunk for the session's
-//! whole lifetime (node::GetCtamTrunkMutex(), plus whatever rule keeps the
-//! steady-state tip-movement hooks from mutating it concurrently).
-//!
-//! **Cadence.** Every Accept() commits, so a session is the same one-hash-one-commit
-//! cadence as ReplayAndCommitRun and as the mining path, and a rebuilt chain
-//! reaches the `trunk_hash` a mined chain reached
-//! (architecture/16-trunk-hash-and-overlays.md). This is also why a session no
-//! longer needs to know which block is its last: there is never an uncommitted
-//! run of adopted blocks for Finish() to flush.
-class CtamChainRebuild
-{
-public:
-    //! One block to rebuild. CtamRestClient::CtamReplayStep minus
-    //! bng_block_hash -- see the class comment for why that field cannot exist
-    //! here. The caller owns work_bytes' backing storage across Advance().
-    struct Step {
-        std::span<const unsigned char> work_bytes;
-        CTAMDifficultyTriple difficulty;
-        uint64_t bng_height;
-    };
-
-    //! Start a session whose tip is the block at (base_height, base_hash).
-    //! Verifies that CTAM's trunk actually sits there -- at base_height 0 that
-    //! means the zero state, whose trunk carries no BNG metadata at all, so
-    //! base_hash is the caller's genesis id and is never compared to CTAM.
-    //! Throws if the trunk is somewhere else.
-    CtamChainRebuild(const CtamRestClient& client, uint64_t base_height, std::string base_hash);
-    ~CtamChainRebuild();
-
-    CtamChainRebuild(const CtamChainRebuild&) = delete;
-    CtamChainRebuild& operator=(const CtamChainRebuild&) = delete;
-
-    //! Hash `step` against the advancing branch and hand out its digest,
-    //! without adopting it. Returns nullopt when `parent_hash` is not this
-    //! session's tip: the block belongs to a fork the linear branch is not on,
-    //! and the caller must fall back to the ordinary per-header path for it.
-    //! Throws on daemon failure, after which the session is unusable.
-    std::optional<std::array<unsigned char, CtamRestClient::OUTPUT_SIZE>>
-    Advance(const Step& step, const std::string& parent_hash);
-
-    //! Adopt the block Advance() just produced, under the id the caller
-    //! derived from its digest, and commit it under its own checkpoint.
-    void Accept(const std::string& block_hash);
-
-    //! Drop the block Advance() just produced. The tip does not move.
-    void Discard() noexcept;
-
-    //! Drop anything Advance() produced that was never adopted, and end the
-    //! session. Idempotent. Commits nothing: Accept() already did.
-    CtamRestClient::StatusResult Finish();
-
-    uint64_t TipHeight() const { return m_tip_height; }
-    const std::string& TipHash() const { return m_tip_hash; }
-    //! Blocks adopted, and trunk commits spent adopting them. The first is
-    //! what a rebuild is worth; the second is what it cost.
-    uint64_t BlocksAdvanced() const { return m_advanced; }
-    uint64_t Commits() const { return m_commits; }
-
-private:
-    void ReleaseBranches() noexcept;
-
-    const CtamRestClient& m_client;
-    uint64_t m_tip_height;
-    std::string m_tip_hash;
-    uint32_t m_live_context_size{0};
-    //! The branch Advance() produced and Accept() has not adopted yet. Zero
-    //! means "none": CTAM never hands out branch key 0.
-    uint64_t m_pending_branch{0};
-    uint64_t m_pending_height{0};
-    uint64_t m_advanced{0};
-    uint64_t m_commits{0};
-    bool m_finished{false};
-};
-
 //! Return the process-local client for one CTAM endpoint. A BNG process has
-//! one daemon per node, and all validation, mining, and synchronization paths
-//! for that endpoint must share its persistent transport and request ordering.
+//! one CTAM server per node, and all validation, mining, and synchronization
+//! paths for that endpoint share its persistent transport and request ordering.
 std::shared_ptr<CtamRestClient> GetSharedCtamRestClient(const CTAMClientOptions& options);
 
 #endif // BITCOIN_CRYPTO_CTAM_CLIENT_H

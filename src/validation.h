@@ -459,17 +459,11 @@ struct RecentProofRecheckResult {
  * that used to run inside `BlockTreeDB::LoadBlockIndexGuts`. BNG's proof is
  * CTAM-state-sensitive, so it cannot run during the leveldb iteration -- there
  * is no tip and no CTAM backend at that point. It runs once at startup instead,
- * *after* the one-time trunk reconcile, so every check is a rewind from a trunk
- * the node has already declared aligned rather than a forward replay from
- * whatever happened to persist.
+ * after the server has been given every block of the active chain.
  *
- * The blocks are checked oldest-first so CTAM's retained verification lineage
- * extends one branch `nblocks` times instead of replaying the ancestry once per
- * block. `nblocks <= 0` means the whole chain; either way the depth is bounded
- * above by CTAM's live rewind runway.
- *
- * Takes cs_main for the whole batch -- deliberately, since a trunk commit
- * between two headers would clear CTAM's branch registry mid-run.
+ * Each block is connected again, oldest first; the server answers with the hash
+ * it holds the block under, which must be the stored id. `nblocks <= 0` means
+ * the whole chain.
  */
 RecentProofRecheckResult RecheckRecentBlockProofs(ChainstateManager& chainman, int nblocks)
     LOCKS_EXCLUDED(cs_main);
@@ -497,8 +491,7 @@ enum class ChainReplayVerifyStatus {
 
 struct ChainReplayVerifyResult {
     ChainReplayVerifyStatus status{ChainReplayVerifyStatus::OK};
-    //! Blocks replayed onto the rebuilt trunk. Exact on OK; on INCOMPLETE it is
-    //! a lower bound, since the failing batch may have committed part of itself.
+    //! Blocks reconnected. Exact on OK; on INCOMPLETE, the height it stopped at.
     int blocks_replayed{0};
     //! Total headers that failed to re-prove, and the shallowest of them.
     int divergences{0};
@@ -507,32 +500,20 @@ struct ChainReplayVerifyResult {
 };
 
 /**
- * Rebuild the CTAM trunk from BNG height 0 and re-prove the whole active chain
- * against it: durably checkpoint the live trunk, reset it to the zero state,
- * then replay every header in order, checking each header's CTA-SHA256 digest
- * against its own period's requirement as the state that produced it is built.
+ * Re-prove the whole active chain on the CTAM server: reset it, then connect
+ * every header from height 1 in order, checking each digest against the stored
+ * id and its own period's requirement.
  *
  * This is a **cache-integrity** check -- the CTAM analogue of `-checklevel`, not
  * consensus re-validation. Per-block validity was settled when each block was
- * accepted and is recorded in `CBlockIndex::nStatus`; what this proves is that
- * the derived trunk matches the headers. It therefore never marks a block
- * invalid, whatever it finds.
+ * accepted and is recorded in `CBlockIndex::nStatus`. It therefore never marks a
+ * block invalid, whatever it finds.
  *
- * Destructive and `O(chain length)`. The trunk is away from the tip for the
- * whole run, so the node can neither mine nor resolve inbound header
- * verification while it proceeds -- the same trade `-reindex` makes. Call it
- * only from startup, before `connman->Start()`, and never on a reorg, on a
- * timer, or routinely.
- *
- * Nothing is destroyed until the daemon has confirmed a durable pre-replay
- * checkpoint, and an abort part-way through leaves the trunk on a shorter prefix
- * of the same chain, which the ordinary reconcile finishes forward.
+ * `O(chain length)`, and the node can neither mine nor verify inbound headers
+ * while it proceeds. Call it only from startup, before `connman->Start()`.
  *
  * Reads headers out of the block index only (`CBlockIndex::GetBlockHeader()`),
  * never a block body, so it works on a pruned node.
- *
- * See doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/
- * fast-forward-vs-rewind-of-ctam-overlay.md §8.7.
  */
 ChainReplayVerifyResult VerifyCtamChainByReplay(ChainstateManager& chainman)
     LOCKS_EXCLUDED(cs_main);

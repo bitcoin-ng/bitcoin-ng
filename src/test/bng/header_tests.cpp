@@ -50,17 +50,17 @@ BOOST_AUTO_TEST_CASE(serialized_layout)
     BOOST_CHECK_EQUAL(stream.size(), BNG_HEADER_V2_SIZE);
     BOOST_CHECK_EQUAL(::GetSerializeSize(header), BNG_HEADER_V2_SIZE);
     BOOST_CHECK_EQUAL(BNG_HEADER_V2_SIZE, 119U);
-    BOOST_CHECK_EQUAL(BNG_HEADER_V2_NONCE_OFFSET, 115U);
+    BOOST_CHECK_EQUAL(BNG_HEADER_V2_NONCE_OFFSET, 0U);
 
-    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[108])), BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
-    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[109])), 0U);
-    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[110])), BNG_MINOR_WORK_ROUNDS_FIXED);
+    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[112])), BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
+    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[113])), 0U);
+    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[114])), BNG_MINOR_WORK_ROUNDS_FIXED);
 
-    // nHeight occupies [111, 115), little-endian, keeping nNonce trailing.
-    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[111])), 0x0dU);
-    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[112])), 0x0cU);
-    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[113])), 0x0bU);
-    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[114])), 0x0aU);
+    // nHeight occupies the last four bytes, [115, 119), little-endian.
+    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[115])), 0x0dU);
+    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[116])), 0x0cU);
+    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[117])), 0x0bU);
+    BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[118])), 0x0aU);
 
     BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[BNG_HEADER_V2_NONCE_OFFSET])), 0x44U);
     BOOST_CHECK_EQUAL(static_cast<unsigned>(static_cast<unsigned char>(stream[BNG_HEADER_V2_NONCE_OFFSET + 1])), 0x33U);
