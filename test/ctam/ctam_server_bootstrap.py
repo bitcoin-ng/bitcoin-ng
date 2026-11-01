@@ -4,19 +4,22 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Shared CTAM server bootstrap.
 
-Starts the ctam 1.0 prototype server from the sibling `ctam` repo on a given
-host/port for regtest, waits for it to become healthy, and tears it down. This
-is the single place that knows how to start a CTAM server; test_framework.py
-uses it to provision one CTAM server per node.
+Starts the ctam 1.0 server from the sibling `ctam` repo on a given host/port
+for regtest, waits for it to become healthy, and tears it down. This is the
+single place that knows how to start a CTAM server; test_framework.py uses it
+to provision one CTAM server per node.
 
 It can also be run directly to start a CTAM server for manual/local use:
 
     python3 test/ctam/ctam_server_bootstrap.py --port 8080
 
-The server is `examples/ctam-proto` of the ctam repo, at the floor width
-n = 27, with the seed blob whose SHA-256 is the chain parameters'
-`ctam_resize_seed_blob_sha256`. The blob is B_0, the state genesis is hashed
-against, as the chain parameters' `ctam_init_b0_with_random_blob_seed = true` says. See
+The server is the Rust `ctam` binary, `target/release/ctam` of the ctam repo
+(`cargo build --release` there), or the one `CTAM_SERVER_BIN` names; with
+neither, the Python prototype `examples/ctam-proto` stands in. Either runs at
+the floor width n = 27 with the seed blob whose SHA-256 is the chain
+parameters' `ctam_resize_seed_blob_sha256`. The blob is B_0, the state genesis
+is hashed against, as the chain parameters' `ctam_init_b0_with_random_blob_seed
+= true` says. See
 doc/bng/gip/GIP-0003-dual-mining-difficulty/architecture/17-ctam-1-client.md.
 """
 
@@ -42,6 +45,7 @@ DEFAULT_PORT = 8080
 CTAM_REPO_ROOT_ENV = "CTAM_REPO_ROOT"
 CTAM_SEED_BLOB_ENV = "CTAM_SEED_BLOB"
 CTAM_PYTHON_ENV = "CTAM_PYTHON"
+CTAM_SERVER_BIN_ENV = "CTAM_SERVER_BIN"
 
 #: The floor width, and the only width regtest runs at.
 CTAM_N = 27
@@ -73,11 +77,21 @@ def find_seed_blob(repo: Path) -> Path:
     return Path(os.environ.get(CTAM_SEED_BLOB_ENV, repo / "minrndseed.blob"))
 
 
+def find_server_binary(repo: Path) -> Path | None:
+    """The Rust server binary: CTAM_SERVER_BIN, else the repo's release build; None when neither exists."""
+    value = os.environ.get(CTAM_SERVER_BIN_ENV)
+    binary = Path(value) if value else repo / "target" / "release" / "ctam"
+    return binary if binary.is_file() else None
+
+
 def check_ctam_available(repo: Path | None = None) -> Path:
-    """Return repo if the CTAM prototype and seed blob are usable; raise CtamUnavailable otherwise."""
+    """Return repo if a CTAM server and the seed blob are usable; raise CtamUnavailable otherwise."""
     repo = repo or find_ctam_repo()
-    if not (repo / "examples" / "ctam-proto" / "ctam_proto").is_dir():
-        raise CtamUnavailable(f"ctam-proto not found under {repo}; set {CTAM_REPO_ROOT_ENV}")
+    if find_server_binary(repo) is None and not (repo / "examples" / "ctam-proto" / "ctam_proto").is_dir():
+        raise CtamUnavailable(
+            f"neither the ctam binary (target/release/ctam, or {CTAM_SERVER_BIN_ENV}) nor ctam-proto "
+            f"found under {repo}; set {CTAM_REPO_ROOT_ENV}"
+        )
     blob = find_seed_blob(repo)
     if not blob.is_file():
         raise CtamUnavailable(f"seed blob not found at {blob}; set {CTAM_SEED_BLOB_ENV}")
@@ -95,9 +109,13 @@ def port_in_use(host: str, port: int) -> bool:
 
 
 def ctam_command(repo: Path, state_dir: str, host: str, port: int, data_dir: bool = True) -> list[str]:
-    python = os.environ.get(CTAM_PYTHON_ENV, sys.executable)
-    command = [
-        python, "-m", "ctam_proto.server",
+    binary = find_server_binary(repo)
+    if binary is not None:
+        command = [str(binary)]
+    else:
+        python = os.environ.get(CTAM_PYTHON_ENV, sys.executable)
+        command = [python, "-m", "ctam_proto.server"]
+    command += [
         "--n", str(CTAM_N),
         "--blob", str(find_seed_blob(repo)),
         "--genesis-header", REGTEST_GENESIS_HEADER,
