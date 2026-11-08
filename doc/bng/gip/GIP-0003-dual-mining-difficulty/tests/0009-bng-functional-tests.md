@@ -1,28 +1,21 @@
-# Port BNG's test suites from the archive server to ctam 1.0
+# 0009 — Port BNG's test suites from the archive server to ctam 1.0
 
-Status: doing
-Related: ctam's `doc/proposals/CTAM-0009/README.md` (its Test Plan), ctam's
-`doc/api/README.md`, [STATUS.md](../STATUS.md) T-01, H-03 and T-13,
-[the ctam 1.0 client](../architecture/17-ctam-1-client.md),
-[the functional suite tracker](functional-suite-tracker.md)
-Prompt: [ctam-1-test-port.prompt.md](ctam-1-test-port.prompt.md)
+Status: todo
+Related: [CTAM-0009](../proposals/CTAM-0009/README.md) (its Test Plan),
+[the API](../api/README.md), [issue 0004](archive/0004-bng-fit.md),
+[issue 0006](archive/0006-rust-server.md)
+Prompt: [0009-bng-functional-tests.prompt.md](0009-bng-functional-tests.prompt.md)
 
 BNG's C++ was ported to ctam 1.0 and its fourteen CTAM unit suites pass
 against the Rust server. Its Python functional suite was not ported: it still
-speaks the archive server's trunk, and it could not even start. This document
+speaks the archive server's trunk, and today it cannot even start. This issue
 ports every test that was written against the archive, deletes the ones whose
 property only existed for the trunk, and records BNG's first green functional
 run since the header change.
 
-Everything below was read from this repository at commit `aecdff113b` on
-2026-11-08; paths are relative to its root. ctam is the sibling repository
-`/Users/yy/code/bitcoin-ng/ctam`.
-
-**Progress.** `ed3fb6bc7b` ported the framework and the block solver: the
-trunk helpers are gone, `assert_ctam_at_genesis` reads `GET /info` and
-`GET /blocks`, the solver searches with `POST /mine`, and
-`ctam_trunk_identity.py` became `ctam_network_identity.py`. The framework
-imports again. The two subsections below describe the tree before it.
+Everything below was read from the BNG checkout at
+`/Users/yy/code/bitcoin-ng/bng/bng-feature-GIP-0003-2d-diff`, commit
+`aecdff113b`, on 2026-11-08. Paths are relative to it.
 
 ## Where things stand
 
@@ -120,3 +113,6 @@ solver's helpers; `tool_signet_miner.py` greps the trunk in comments only.
    extended set?
 3. `doc/ctam/**` and the trunk test designs: replace, archive with a banner,
    or leave for a later pass?
+4. Which BNG branch carries the work: on top of
+   `feat/GIP-0003-ctam-rust-bootstrap`, or a new branch from
+   `feat/GIP-0003-mem-hard-ctam1`?

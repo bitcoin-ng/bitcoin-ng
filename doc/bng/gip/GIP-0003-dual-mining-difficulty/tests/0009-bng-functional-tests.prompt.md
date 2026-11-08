@@ -1,24 +1,23 @@
-# Prompt — porting BNG's test suites to ctam 1.0
+# Prompt — issue 0009
 
-Paste the block below into a new session started in this repository, on
-`feat/GIP-0003-mem-hard-ctam1`. The agent works on its own, in a loop of
-small verified steps, until the document's "Done when" holds or it reaches a
+Paste the block below into a new session started in
+`/Users/yy/code/bitcoin-ng/ctam`. The agent works on its own, in a loop of
+small verified steps, until the issue's "Done when" holds or it reaches a
 question only the user can answer.
 
 ---
 
-Carry out [the test port](ctam-1-test-port.md): port BNG's Python
+Carry out [issue 0009](0009-bng-functional-tests.md): port BNG's Python
 functional suite, and every other BNG test still written against the archive
-ctam server, to ctam 1.0. Read this repository's `CLAUDE.md`, then the
-document, then in the sibling ctam repository (`/Users/yy/code/bitcoin-ng/ctam`)
-`doc/memory/*`, the Test Plan and sections 3 to 8 of
-`doc/proposals/CTAM-0009/README.md`, and `doc/api/README.md`.
+ctam server, to ctam 1.0. Read `doc/memory/*` first, as `CLAUDE.md` requires,
+then the issue, the Test Plan and sections 3 to 8 of
+[CTAM-0009](../proposals/CTAM-0009/README.md), and [the API](../api/README.md).
 
 ## The two programs
 
-The node is BNG's `bitcoind`, this repository. The server is ctam 1.0.0,
-the Rust binary of the sibling ctam repository (`cargo build --release`
-there gives `target/release/ctam`).
+The node is BNG's `bitcoind`, in
+`/Users/yy/code/bitcoin-ng/bng/`. The server is ctam 1.0.0, the Rust binary
+of this repository (`cargo build --release` gives `target/release/ctam`).
 The server has seven routes and never serves state; a block's hash is its
 CTA-SHA256 digest; a refusal carries a `code`. Nothing is rewound or
 committed: the archive's trunk, branches, checkpoint, rewind depth, pending
@@ -26,10 +25,9 @@ resize and mining jobs do not exist.
 
 ## Rules
 
-- **Where to work.** Commit on `feat/GIP-0003-mem-hard-ctam1` in this
-  worktree, with `git -c commit.gpgsign=false`; the signing key is the
-  user's. Do not branch off. Commit only the files you changed; leave other
-  staged or untracked work as it is.
+- **Where to work.** Never commit on the user's BNG worktrees. Create a side
+  worktree on a new branch, as the issue's last question settles, and commit
+  there with `git -c commit.gpgsign=false`. Tell the user the branch name.
 - **BNG is not inferred.** Every claim about what BNG does cites the file it
   was read from. Where BNG's code and its documents disagree, the code wins
   and the disagreement is reported. Do not cite text you wrote in the same
@@ -44,21 +42,25 @@ resize and mining jobs do not exist.
   `CTAM_SERVER_BIN`. Drop `build_all_test/test/cache` and any persisted
   `ctam_state` before the first run, as BNG's STATUS item H-03 asks.
 - **Words.** Overlay, branch, journal and snapshot have ctam's meanings
-  (ctam's `doc/memory/bng-vocabulary.md`). Trunk, commit, rewind, fast-forward,
+  (`doc/memory/bng-vocabulary.md`). Trunk, commit, rewind, fast-forward,
   trunk hash and checkpoint leave BNG's tests with the code that used them.
 - **Citations.** Name what is cited. Never use a section sign or a pilcrow.
 - No authorship or attribution line in any commit, file or comment.
 
 ## Order
 
-1. **The import** is unblocked and 2. **the block solver** ported, in
-   `ed3fb6bc7b`. Check that `test_runner.py --help` runs, then run
-   `mining_template_verification.py`, `p2p_header_height_claims.py` and
-   `feature_block.py`; a pass here is the first evidence the framework
-   works.
+1. **Unblock the import.** Remove `ctam_status`, `ctam_trunk_hash` and
+   `assert_ctam_initial_state` from `test_framework.py`; rewrite
+   `assert_ctam_at_genesis` on `GET /info` and `GET /blocks`. Check that
+   `test_runner.py --help` runs.
+2. **Port the block solver** to `POST /mine` for solving and a single-nonce
+   `POST /mine` for an id, with the nonce at offset 0. Delete the branch,
+   rewind and trunk-history code. Run `mining_template_verification.py`,
+   `p2p_header_height_claims.py` and `feature_block.py`; a pass here is the
+   first evidence the framework works.
 3. **Run the whole base suite once** and record every failure before fixing
-   any more, so the document has a baseline.
-4. **The ctam tests**, one commit each, in the document's table order of
+   any more, so the issue has a baseline.
+4. **The ctam tests**, one commit each, in the issue's table order of
    verdicts: rewrites first, then deletions. Each rewritten test states in
    its docstring the property it now pins, in 1.0 terms.
 5. **`feature_dual_pow.py`** per phase, as the user answers question 2.
@@ -73,9 +75,8 @@ resize and mining jobs do not exist.
 
 ## What to produce
 
-- The commits on `feat/GIP-0003-mem-hard-ctam1`, each with the tests it
-  changed passing.
-- In the document, a `## Findings` section: every test with its final verdict
+- The commits on the BNG side branch, each with the tests it changed passing.
+- In the issue, a `## Findings` section: every test with its final verdict
   and reason, the first full run's result and time, any node behaviour a
   test exposed (reported, not fixed), and the questions still open,
   numbered.
