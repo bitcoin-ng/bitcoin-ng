@@ -30,7 +30,7 @@ c. This results in additional orchestration steps, as the hash is stateful and p
 historical state, including its context size, without moving trunk. A later untouched commit is a
 pure pop; a mutated rewind branch committed with replacement height/hash performs a rewindable
 replacement reorg. The blocker recorded here previously — bug B2 in
-[`broken_tests.md`](../../../bng/gip/GIP-0003-dual-mining-difficulty/tests/header-change-playbook-aka-broken-tests.md) — is now entirely in BNG orchestration.
+[`broken_tests.md`](../../../gip/archived/GIP-0003-dual-mining-difficulty/tests/header-change-playbook-aka-broken-tests.md) — is now entirely in BNG orchestration.
 
 ## The call sequence
 

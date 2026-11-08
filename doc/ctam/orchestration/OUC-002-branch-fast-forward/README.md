@@ -28,7 +28,7 @@ that commit's delta. Composing N blocks into one commit produces one link over a
 the same trunk bits and the same block ids as N links would, and a different identity. A node that
 caught up this way could not be compared against a node that mined the same chain, which is the
 whole use for the value. The reasoning is in
-[16-trunk-hash-and-overlays.md](../../../bng/gip/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md);
+[16-trunk-hash-and-overlays.md](../../../gip/archived/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md);
 BNG shipped the composed shape first and found it by writing the comparison.
 
 **Commits are therefore O(blocks).** That is the cost of the property, and it is paid in
@@ -79,5 +79,5 @@ iii. **Crash mid-run — accepted as-is.** Branch state is ephemeral, so an inte
 - [`tests.md`](tests.md) — coverage and current status
 - [`../OUC-001-branch-rewinding/README.md`](../OUC-001-branch-rewinding/README.md) — the backward
   counterpart
-- [`reorg-n-ctam-orchestration.md`](../../../bng/gip/GIP-0003-dual-mining-difficulty/architecture/12-orchestration.md)
+- [`reorg-n-ctam-orchestration.md`](../../../gip/archived/GIP-0003-dual-mining-difficulty/architecture/12-orchestration.md)
   — reorg adoption is this use case preceded by a rewind to the common ancestor

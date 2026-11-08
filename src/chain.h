@@ -394,7 +394,7 @@ arith_uint256 GetBlockEnergyProof(const CBlockIndex& block);
  * cannot assume CheckBlockHeader has run. Such a
  * header scores zero, which can only under-count.
  *
- * See doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/fast-forward-vs-rewind-of-ctam-overlay.md §7.
+ * See doc/gip/accepted/GIP-0003-dual-mining-difficulty/fast-forward-vs-rewind-of-ctam-overlay.md §7.
  */
 arith_uint256 GetBlockProof(const CBlockIndex& block);
 /** Return the time it would take to redo the work difference between from and to, assuming the current hashrate corresponds to the difficulty at tip, in seconds. */

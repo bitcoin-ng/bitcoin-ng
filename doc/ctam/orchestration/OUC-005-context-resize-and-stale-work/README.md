@@ -73,7 +73,7 @@ that branch.
 ## Remaining BNG decisions
 
 i. ~~**Resize authority.**~~ **Decided 2026-07-28** — see
-   [GIP-0003 `plan.md` §5.5](../../../bng/gip/GIP-0003-dual-mining-difficulty/rationale/decisions.md).
+   [GIP-0003 `plan.md` §5.5](../../../gip/archived/GIP-0003-dual-mining-difficulty/rationale/decisions.md).
    BNG cancels the job; it never waits. A resize is needed only when the next block's difficulty
    changed, which only happens when the tip moved, so any job blocking a resize is a job whose tip
    is already gone. Ordinary miner rule, no epoch-specific case: tip moves → stop the job, set the

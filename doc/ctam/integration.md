@@ -82,7 +82,7 @@ over the trunk its predecessor committed — no `clone_from`, and no branch to d
 clears the registry — and committed under that block's own `(height, block_hash)`. That is the
 cadence the tip moves at, which is what makes a replayed chain and a mined chain report the same
 `trunk_hash`
-([16-trunk-hash-and-overlays.md](../bng/gip/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md)).
+([16-trunk-hash-and-overlays.md](../gip/archived/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md)).
 A context transition must be consumed by its own block's checkpoint commit; the post-commit status
 check enforces that.
 
@@ -105,7 +105,7 @@ check enforces that.
 
 - **Full-chain verification as save → reset → replay → restore.** Decided, not implemented; see
   the repo `TODO` and
-  [`fast-forward-vs-rewind-of-ctam-overlay.md` §8.7](../bng/gip/GIP-0003-dual-mining-difficulty/analysis/ctam-overlay-reachability.md).
+  [`fast-forward-vs-rewind-of-ctam-overlay.md` §8.7](../gip/archived/GIP-0003-dual-mining-difficulty/analysis/ctam-overlay-reachability.md).
   Gated on replay determinism (OP8) being settled first.
 - **The startup PoW recheck** deleted from `LoadBlockIndexGuts` has not been replaced. It must
   come back as the full work check over the last N blocks via `VerifyHeader()`, bounded by
@@ -136,5 +136,5 @@ check enforces that.
   The **height-zero** half of that is a node-side choice, not a server limit: since CTAM 0.7.2 the
   genesis commit is rewindable and `S0` is an addressable target (null `back_to_*`,
   `rewind_can_reach_s0`). What the node does with that is unverified against 0.7.2 and is tracked
-  in [`../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md`](../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md).
+  in [`../gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md`](../gip/archived/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md).
 - One CTAM daemon per BNG node remains the supported state-ownership model.

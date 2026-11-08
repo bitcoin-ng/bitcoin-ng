@@ -70,7 +70,7 @@ target (`0.7.2`).
 >
 > For BNG this is the release that makes genesis an ordinary block in both directions: it is mined,
 > CTA-hashed and committed like any other, and now its commit can be undone. See
-> [`../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md`](../bng/gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md).
+> [`../gip/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md`](../gip/archived/GIP-0003-dual-mining-difficulty/spec/08-genesis-and-height-zero.md).
 > Not coupled: no format bump, and the only wire changes are an added field and a widened type.
 
 ## Read this page first

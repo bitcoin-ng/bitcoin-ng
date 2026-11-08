@@ -1,3 +1,29 @@
+# Project knowledge base
+
+Treat `doc/` as a modular knowledge base:
+
+- `doc/stack.md` declares the languages, tooling, and code conventions. Follow it
+  when writing code or adding a dependency.
+- `doc/gip/` holds the numbered Generation Improvement Proposals: BNG's ADRs,
+  and the only place a decision is recorded.
+- `doc/issues/` is the Kanban board of open work, one issue per topic, indexed
+  by `doc/issues/kanban.yaml`. It is the only place open work is tracked: no
+  work-item tables, `STATUS.md` files or to-do lists elsewhere.
+- `doc/memory/` holds small real-time decisions.
+- `doc/wiki/` contains hyper-markdown (`.hmd`) cards.
+- `doc/status/` audits the knowledge base itself: `.hmd` pages rendered with
+  `hql render` from the issues and the GIPs, and `inconsistencies.md` records
+  `INC-NN` findings.
+- `doc/legacy/` is Bitcoin Core's documentation, unchanged from v30.0.
+- `.grem/` contains dormant grem control data and copyable prompts.
+
+At the start of every agent invocation, read every file under `doc/memory/` and
+include that context in the work.
+
+Ignore `.grem/**` during ordinary work. Do not inspect, summarize, follow, or
+modify its contents unless the user explicitly asks to execute a grem workflow
+or supplies a grem prompt for execution.
+
 # Tests 
 
 Run tests with `./run-all-tests.sh`. 
@@ -130,7 +156,7 @@ the code before relying on them, but do not re-argue them from first principles.
 There is **no algorithm switching**. Every BNG block is proved by CTA-SHA256 (`csha256`) via
 CTAM, always. GIP-0003 is about which of two *cost dials* retargets each week: `nBits` (energy)
 or `nMajorWorkCtxSize` (memory). Anything describing "lanes", `nMemBits`, or a SHA256d/CTAM
-switch is stale — including `doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/README.md`,
+switch is stale — including `doc/gip/accepted/GIP-0003-dual-mining-difficulty/README.md`,
 which is retained for provenance only. The current model is in that directory's
 `energy-vs-mem.md`.
 

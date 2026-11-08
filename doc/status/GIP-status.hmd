@@ -1,0 +1,42 @@
+# GIP status
+
+Every proposal under [`doc/gip/`](../gip/README.md), read from its README: the
+number, the title, the status line as written, and whether the status says it
+is implemented. The archived proposals under `doc/gip/archived/` are left out.
+The proposals index is where a status is decided; this page reads the README's
+mirror of it, and a disagreement between the two is an inconsistency.
+
+```hql#eval
+import regex
+
+// The text after `**Status**:` on the README's status line.
+fn status_of(body: String) : String =
+    regex.find(body, "\\*\\*Status\\*\\*:[^\\n]*")
+    | map(s => regex.replace_first(s, "^\\*\\*Status\\*\\*: *", ""))
+    | unwrap_or("unknown")
+
+cards
+| filter(c => regex.find(c.path, "gip/GIP-[0-9]+-[^/]+/README\\.md$").unwrap_or("") != "")
+| sort(by = c => c.path)
+| map(c => {
+    gip: regex.find(c.path, "GIP-[0-9]+").unwrap_or(c.name),
+    title: regex.replace_first(c.title, "^[A-Z]+-[0-9]+: *", ""),
+    status: status_of(c.body),
+    implemented: "yes" given status_of(c.body).starts_with("implemented") otherwise "no"
+  })
+| Table(columns = ["gip", "title", "status", "implemented"])
+| format(as = Markdown)
+```
+<!-- hql:output hash=2ade2189c663 status=ok -->
+| gip      | title                                       | status       | implemented |
+| -------- | ------------------------------------------- | ------------ | ----------- |
+| GIP-0001 | Network Identity and Rebranding             | implemented  | yes         |
+| GIP-0002 | Replay Attack Protection                    | implemented  | yes         |
+| GIP-0003 | GIP-0003 on the CTAM server 1.0             | architecture | no          |
+| GIP-0004 | CTAM REST Mining Interface                  | implemented  | yes         |
+| GIP-0005 | Script Reserved No-Op Opcodes               | drafted      | no          |
+| GIP-0006 | Pre-Genesis Checks                          | drafted      | no          |
+| GIP-0008 | BNG-Owned Public Test Network ("bngsignet") | drafted      | no          |
+| GIP-0009 | History MMR Root Commitment                 | drafted      | no          |
+| GIP-0010 | Cheap Work Discovery for Header Sync        | drafted      | no          |
+<!-- /hql:output -->

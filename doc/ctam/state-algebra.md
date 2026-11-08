@@ -253,7 +253,7 @@ counter could not:
   and that a node which was supposed to touch nothing is still at S0. Each of those was previously
   either unasserted or asserted through a proxy that could pass while wrong — which is the specific
   failure mode catalogued in
-  [`../bng/gip/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md`](../bng/gip/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md).
+  [`../gip/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md`](../gip/archived/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md).
 
 ## 7. Where the runway ends
 

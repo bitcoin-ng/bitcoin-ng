@@ -1,0 +1,15 @@
+kind: layout
+schema: 1
+# BNG adopted grem's layout by hand: it is a fork of Bitcoin Core, not made by
+# `grem init`, so there is no template or template_version and `grem upgrade`
+# does not apply. diff, sync, agent and new read only this file and the prompts.
+grem_version: 0.3.0
+variables:
+  project_name: bng
+  package_name: bng
+  proposal_prefix: GIP
+agent_instructions:
+  central: .grem/harness/README.md
+  targets:
+    - AGENTS.md
+    - CLAUDE.md

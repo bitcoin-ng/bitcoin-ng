@@ -1,0 +1,31 @@
+# HyperMarkdown vault configuration for BNG's doc/.
+#
+# This directory marks doc/ as the vault — `hmd` and `hql render` find it by
+# walking up from a card looking for `.hmd/`. Only the settings below are read;
+# every other key is ignored, so the file is safe to extend.
+
+# The namespace root, relative to doc/: doc/ itself. Every `.hmd` card beneath
+# it is a page, and links resolve within it. A query in a doc/status/ page reads
+# every card under doc/, so it sees the issues and the GIPs as well as the wiki.
+wiki = "."
+
+[namespace]
+# This tree's own name. A project's own namespace is otherwise unnamed — there
+# is nothing to tell it apart from until a second tree is in play — and naming
+# it is what lets another project bind to it and address a card as `name:card`.
+# Nothing reads this yet: binding is specified but not implemented, so today
+# the key records the intent rather than doing anything.
+name = "bng"
+
+# What provides the tree behind that name. "folder" is a local directory, this
+# one. A remote provider is reserved and not implemented.
+provider = "folder"
+
+[discovery]
+# Whether a bare [[link]] the spine walk missed falls back to a sweep of the
+# whole namespace. A card overrides this in either direction with `use`.
+autodiscovery = true
+
+# How that sweep searches once it runs: "both" covers the whole namespace,
+# "recursive" only the source card's own subtree. Not settable per card.
+mode = "both"

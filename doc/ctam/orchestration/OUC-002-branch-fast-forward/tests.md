@@ -5,7 +5,7 @@ treated as coverage.
 
 - [ ] `feature_reindex`, `feature_reindex_init`, `wallet_reindex` — rebuild the chain from disk
       with CTAM cold, which is exactly the N-blocks-no-trunk shape. All three currently fail with
-      `not(0 == N)` ([`broken_tests.md`](../../../bng/gip/GIP-0003-dual-mining-difficulty/tests/header-change-playbook-aka-broken-tests.md) bucket Z).
+      `not(0 == N)` ([`broken_tests.md`](../../../gip/archived/GIP-0003-dual-mining-difficulty/tests/header-change-playbook-aka-broken-tests.md) bucket Z).
 - [ ] `feature_assumeutxo` / `wallet_assumeutxo` — trunk has to reach a snapshot base height it
       did not walk to.
 - [ ] A direct performance test: measure `ReplayAndCommitRun` at the current segment size against

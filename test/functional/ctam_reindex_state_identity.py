@@ -25,7 +25,7 @@ The equality rests on that cadence and on nothing else, which is why this test
 asserts it rather than settling for matching block ids: folding several blocks
 into one commit reproduces the same trunk *bits* and the same ids while
 producing a different identity. See
-doc/bng/gip/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md.
+doc/gip/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md.
 """
 
 from test_framework.test_framework import BitcoinTestFramework

@@ -53,7 +53,7 @@ other way work is invalidated machine-wide, and the quieter of the two.
 ## Considered and rejected
 
 **Reorg adoption** — the headline of
-[`reorg-n-ctam-orchestration.md`](../../bng/gip/GIP-0003-dual-mining-difficulty/architecture/12-orchestration.md).
+[`reorg-n-ctam-orchestration.md`](../../gip/archived/GIP-0003-dual-mining-difficulty/architecture/12-orchestration.md).
 Rejected as derivative: it is a rewind to the common ancestor followed by a fast-forward of the
 selected chain — OUC-001 then OUC-002, with BNG's chain selection as the ordering constraint. It
 belongs as a section in one of those two, not as its own use case.

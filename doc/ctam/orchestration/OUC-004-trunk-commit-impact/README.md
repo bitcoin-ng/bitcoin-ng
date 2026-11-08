@@ -81,7 +81,7 @@ The BNG client does not send these fields yet.
 i.   **Mining is the case that hurts.** `POST /mining` starts an asynchronous job and CTAM owns
      the candidate branch for its lifetime. An ordinary block-connect commit on another code path
      destroys that branch mid-search. The rules in
-     [`impl-branch-managed-mining.md`](../../../bng/gip/GIP-0004-ctam-rest-mining-interface/impl-branch-managed-mining.md)
+     [`impl-branch-managed-mining.md`](../../../gip/GIP-0004-ctam-rest-mining-interface/impl-branch-managed-mining.md)
      § Branch Rule already say stopped, failed, stale and exhausted jobs must not commit — but
      they do not say how a job *becomes* known-stale to BNG.
 

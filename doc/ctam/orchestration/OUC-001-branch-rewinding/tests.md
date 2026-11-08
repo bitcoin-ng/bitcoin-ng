@@ -33,6 +33,6 @@ re-run, "should pass now" is a prediction, not a result. Check a box only agains
 
 ## Suspected downstream, unconfirmed
 
-Most of [`broken_tests.md`](../../../bng/gip/GIP-0003-dual-mining-difficulty/tests/header-change-playbook-aka-broken-tests.md) bucket B (44 tests, `Block sync timed
+Most of [`broken_tests.md`](../../../gip/archived/GIP-0003-dual-mining-difficulty/tests/header-change-playbook-aka-broken-tests.md) bucket B (44 tests, `Block sync timed
 out after 60s`) — a node that cannot verify a header batch never syncs, so the timeout is the
 symptom rather than the cause. Re-run the bucket after the fix to see what actually falls out.

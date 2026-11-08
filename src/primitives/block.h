@@ -28,7 +28,7 @@ static constexpr uint16_t BNG_MAJOR_WORK_CTX_SIZE_DEFAULT = 27;
 //! so the shift width — and with it the headroom of the cumulative chainwork
 //! sum — is only bounded because this maximum is enforced by every node. A
 //! bound that lived in one daemon build would not be a bound at all. See
-//! doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/fast-forward-vs-rewind-of-ctam-overlay.md
+//! doc/gip/accepted/GIP-0003-dual-mining-difficulty/fast-forward-vs-rewind-of-ctam-overlay.md
 //! §7.4.
 static constexpr uint16_t BNG_MAJOR_WORK_CTX_SIZE_MAX = 63;
 static constexpr uint8_t BNG_MINOR_WORK_ROUNDS_MAX = 64;
@@ -62,7 +62,7 @@ public:
     //! ("bad-height" in ContextualCheckBlockHeader), never used instead of it.
     //! On a header that has not connected yet the value is an unverified,
     //! attacker-chosen uint32_t. See
-    //! doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md
+    //! doc/gip/accepted/GIP-0003-dual-mining-difficulty/add-block-height-into-header.md
     //! §2.2 and §5.4 for what may and may not read it.
     uint32_t nHeight;
     uint32_t nNonce;

@@ -4273,7 +4273,7 @@ static bool ContextualCheckBlockHeader(const CBlockHeader& block, BlockValidatio
     // and then consumed by everything downstream. Nothing below may re-derive it
     // from the header being checked: nBits, nMajorWorkCtxSize and
     // nMinorWorkRounds are peer-supplied claims until the equality checks prove
-    // otherwise. See doc/bng/gip/accepted/GIP-0003-dual-mining-difficulty/unified-pow-check.md.
+    // otherwise. See doc/gip/accepted/GIP-0003-dual-mining-difficulty/unified-pow-check.md.
     const Consensus::Params& consensusParams = chainman.GetConsensus();
     const WorkRequirements expected{ExpectedWorkRequirements(pindexPrev, block, consensusParams)};
 

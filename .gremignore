@@ -1,0 +1,14 @@
+# .gremignore — paths grem upgrade must never overwrite.
+#
+# BNG's layout was adopted by hand, so every file grem could overlay is
+# project-owned. Patterns are gitignore-style, anchored at the project root.
+
+.grem/**
+.claude/**
+AGENTS.md
+CLAUDE.md
+README.md
+.gitignore
+doc/**
+src/**
+test/**

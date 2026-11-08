@@ -19,7 +19,7 @@ the floor width n = 27 with the seed blob whose SHA-256 is the chain
 parameters' `ctam_resize_seed_blob_sha256`. The blob is B_0, the state genesis
 is hashed against, as the chain parameters' `ctam_init_b0_with_random_blob_seed
 = true` says. See
-doc/bng/gip/GIP-0003-dual-mining-difficulty/architecture/17-ctam-1-client.md.
+doc/gip/GIP-0003-dual-mining-difficulty/architecture/17-ctam-1-client.md.
 """
 
 from __future__ import annotations
@@ -102,7 +102,7 @@ class CtamNoGenesis(Exception):
 
 
 #: Upstream public networks BNG keeps as Bitcoin defines them until its own
-#: public test network exists (doc/bng/gip/GIP-0008-bng-public-test-network).
+#: public test network exists (doc/gip/GIP-0008-bng-public-test-network).
 #: Their genesis is not mined for the CTA-SHA256 identity, and tests that need
 #: a server on one of them are skipped, not failed.
 DEFERRED_NETWORKS = {

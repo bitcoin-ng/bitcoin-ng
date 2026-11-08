@@ -150,7 +150,7 @@ class CtamRestartCoordinationTest(BitcoinTestFramework):
 
         This is the cadence that also makes the replayed trunk's identity equal
         the mined one's; see
-        doc/bng/gip/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md.
+        doc/gip/GIP-0003-dual-mining-difficulty/architecture/16-trunk-hash-and-overlays.md.
         """
         depth = self.rewind_depth()
         added = depth - depth_before
