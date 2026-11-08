@@ -1,134 +1,277 @@
-# CTAM REST API Documentation
+# ctam REST API
 
-**Version: CTAM 0.7.2.** This directory is a client-reference snapshot copied from the CTAM
-0.7.2 source tree. Start with the BNG integration and state-transition model in
-[`../README.md`](../README.md), then use these pages for route and DTO details. See
-[`SYNC.md`](SYNC.md) for the upstream path, local cross-reference adaptations, and refresh
-procedure.
+**Version: ctam 1.0.0.** A copy of `doc/api/` of the ctam repository, the
+contract BNG's client (`src/crypto/ctam_client.h`) is written against. Paths in
+these pages are the ctam repository's unless they name BNG's GIP-0003 branch.
+How the copy is kept in step is in [SYNC](SYNC.md); how BNG uses the routes is
+in [the client page](../README.md).
 
-> **0.7.0 is a coupled release.** `trunk_key: u64` became a chained 32-byte `trunk_hash`
-> (CTAM-0008); both the wire contract and the on-disk format changed. A 0.7.0 server does not
-> interoperate with a node built against 0.6.0, and a 0.6.0 state directory will not load — there
-> is no migration, by design.
+The REST API of the ctam server (`src/server.rs`) and of the prototype it was
+validated as (`examples/ctam-proto/ctam_proto/server.py`); both give the
+same answers.
 
-> **0.7.1 splits the two identities.** `/status` gained `network_s0_hash`, a per-network constant
-> that never moves — the handshake value. `trunk_hash` keeps only the job it can actually do:
-> naming the trunk's *position*. 0.7.0's S0 was a function of the live `context_size`, which
-> retargeting moves, so it could never have identified a network. Wire-compatible with 0.7.0 apart
-> from the added field, and no format bump. See
-> [the handshake](03-admin.md#network-identity-handshake) and
-> [Trunk identity](08-data-models.md#trunk-identity-the-cross-repo-encoding).
+ctam does two things with a block header: it **mines** it and it **connects**
+it. Both hash the header with CTA-SHA256 against its parent's context, the
+block state $b_{i-1}$ that the parent left behind. Mining keeps nothing.
+Connecting keeps the context the new block leaves, as an
+overlay (ctam's `doc/wiki/overlay.hmd`), so the block's own children can be hashed
+against it.
 
-> **0.7.2 makes `S0` a rewind target.** The first commit after a reset is now rewindable: its
-> parent is `S0`, a state rather than a block, so the target is named by **null**
-> `back_to_height`/`back_to_block_hash` and `/status` advertises it with the new
-> `rewind_can_reach_s0`. `rewind_usable_depth` is one larger wherever that operand is still
-> retained. Additive on the wire, no format bump, and a client that never sends null sees no
-> change. See [Rewinding to `S0`](04-branches.md#rewinding-to-s0).
+One server owns one `CtaMachine`: a genesis base state $B_0$ of $2^{n}$ bits,
+and an overlay for every block it has connected. The routes below check the
+server, and the [admin](admin.md) operations reset it; its base states are
+[persisted](admin.md#persistence) to disk.
 
-This directory contains comprehensive documentation for the CTAM REST API.
+**The API never serves state.** A context is $2^{n}$ bits: it grows
+exponentially with $n$ and can reach gigabytes, and only the hashing inside the
+server reads it. The reason is size, so it holds for every route, admin and test
+ones included. Routes describe a context by its block: hash, height, address.
+No route returns a bit of a state or of a delta, and none hashes anything but a
+119-byte header: a short payload of the caller's choosing, hashed with one
+CTA-XOR injection, would read the state out through the digest.
 
-## Documentation Structure
+**Answers do not change.** A block is addressed by its hash and nothing else.
+Its overlay never moves and is never written, so every answer about a block
+stays the same until the server is [reset](admin.md#post-adminreset). A fork is
+a second child of an existing block. There are no routes to rewind,
+fast-forward or commit: doing much orchestration on the client side proved a
+bad idea. Nothing takes the place of the archive's commit. BNG decides whether
+a header is valid from the digest the server returns, so connecting a block
+*is* its verification, and a refusal is a verification result; see
+[what a refusal means to BNG](blocks.md#what-a-refusal-means-to-bng).
 
-- **[Overview](01-overview.md)** — High-level introduction to the API, base URLs, and general concepts
-- **[Authentication & Errors](02-auth-errors.md)** — Error handling, status codes, and error responses
-- **[Admin Endpoints](03-admin.md)** — Status, health, context size, reset, persisted state
-- **[Branch Endpoints](04-branches.md)** — Branch lifecycle management (create, list, query, rewind, release)
-- **[Branch Operations](05-branch-operations.md)** — CXOR transformations and branch commits
-- **[Crypto Endpoints](06-crypto.md)** — CTA-SHA256 hashing with context injection
-- **[Mining Endpoints](07-mining.md)** — Job-oriented nonce search and worker control
-- **[Data Models](08-data-models.md)** — Complete reference for request/response DTOs
-- **[Examples](09-examples.md)** — Practical usage examples with curl and Python
+## Routes
 
-## Quick Links
+| Method | Path | Does |
+| --- | --- | --- |
+| GET | [`/health`](#get-health) | the server is up |
+| GET | [`/info`](#get-info) | version, network identity, $n$, genesis hash, a block and branch count |
+| POST | [`/mine`](mining.md#post-mine) | search a nonce range for a header that meets its `nBits` |
+| GET | [`/blocks`](blocks.md#get-blocks) | block count, branches, and their tips |
+| POST | [`/blocks/connect`](blocks.md#post-blocksconnect) | validate a header against its parent and connect it |
+| GET | [`/blocks/{hash}/context`](blocks.md#get-blockshashcontext) | height and address $(e, k, l)$ of the context a block leaves |
+| POST | [`/admin/reset`](admin.md#post-adminreset) | forget every block but genesis and the base states on disk |
 
-- [API Base URL](#api-base-url)
-- [Server Status](#checking-server-status)
-- [OpenAPI/Swagger](#openapi--swagger)
+One more route has no implementation yet:
+[`GET /blocks/{hash}/cells`](blocks.md#get-blockshashcells). There is no
+resize route; the header carries the new size ([resize](blocks.md#resize)).
+What the API still waits on is in [open questions](open-questions.md).
 
-### API Base URL
+## A client's calls
 
+How a client in BNG's role uses the routes. The node in
+`examples/bng-proto/` plays that role in full, with a block index, a work
+schedule, verdicts and startup reconciliation; the toy chain in
+`examples/ctam-proto/toychain/` makes the same calls for one chain.
+
+1. **Start.** `GET /info`. Check that `network_s0_hash` matches the client's
+   own, and that `n` and `genesis` are the client's chain. The toy chain checks
+   only `n` and `genesis`.
+2. **Mine.** Build a header on the parent it extends, and call
+   [`POST /mine`](mining.md#post-mine) with one nonce range after another until
+   one is found. Then connect the header it returns.
+3. **Receive.** For a header from elsewhere whose parent the client holds,
+   [`POST /blocks/connect`](blocks.md#post-blocksconnect). The `201` carries
+   the digest, which is the block's hash; the client checks it against
+   `nBits` as it would any proof of work and accepts the block under that
+   hash. A 409 for a digest that misses the target means the header is
+   invalid. A 404 means the server does not hold the parent: the client walks
+   back along its own chain until
+   [`GET /blocks/{hash}/context`](blocks.md#get-blockshashcontext) answers,
+   connects the headers from there in order, and asks again. The client never
+   sends a header whose parent it does not hold.
+4. **Fork.** Connect a header whose parent already has a child. Nothing is
+   rewound; both branches stay connected, and
+   [`GET /blocks`](blocks.md#get-blocks) lists their tips.
+5. **Catch up.** Connect the missing headers in order, each one as in step 3.
+   A mined block is connected the same way, by step 2, and is then handed to
+   the client's own block processing with its hash already known, so it is
+   not hashed twice.
+6. **Restart.** With `--data-dir`, the server comes back with genesis and the
+   base states on disk. The client reads [`GET /blocks`](blocks.md#get-blocks),
+   looks each tip up in its own chain, takes the highest tip that is an
+   ancestor of its active tip, and connects every header after it, in order;
+   with no such tip it starts after genesis. A tip that is not on the client's
+   chain is a branch the server holds and nothing more. Nothing is rewound and
+   nothing is reset. [`POST /admin/reset`](admin.md#post-adminreset) brings a
+   running server to the same starting point.
+
+## GET /health
+
+```json
+{"status": "ok"}
 ```
-http://127.0.0.1:8080
+
+Answers as soon as the server listens. It reads nothing.
+
+## GET /info
+
+The check a client makes at startup, before it sends a header.
+
+```json
+{
+  "ctam_version": "1.0.0",
+  "network_s0_hash": "<32 bytes hex>",
+  "resize_seed_blob_sha256": "<32 bytes hex>",
+  "n": 27,
+  "width": 134217728,
+  "genesis": "<genesis hash>",
+  "epoch_blocks": 1008,
+  "big_period_blocks": 144,
+  "blocks": 52,
+  "branches": 2
+}
 ```
 
-The API is currently unversioned but is planned to be organized under `/api/v1` (see [Overview](01-overview.md#versioning)).
+- `ctam_version` is the version of the server, `1.0.0` for both.
+- `network_s0_hash` is the network identity $S_0$. It is computed from
+  configuration alone, never from a state, so it never moves:
 
-### Checking Server Status
+  ```text
+  network_s0_hash = SHA256(t || t || u64le(27) || resize_seed_blob_sha256 || 0x01)
+  t               = SHA256("BNG/CTAM/TrunkS0/1")
+  ```
 
-```bash
-curl http://127.0.0.1:8080/health
+  27 is the floor of `nCtamMajorDiff`, pinned whatever the live $n$, and
+  `0x01` says that $B_0$, the state before genesis, is the blob, never all
+  zeros; BNG pins it as `ctam_init_b0_with_random_blob_seed = true`. This is
+  archive/master's derivation: with archive/master's default blob it gives
+  `d0b3eb3254f24b7f2854fe9c63614f8bf08009f825f48ab7c5462f9f36034ac7`. BNG
+  computes the same value from its chain parameters and refuses to start on a
+  mismatch.
+- `resize_seed_blob_sha256` is the SHA-256 of the $2^{n}$ bits of $B_0$,
+  whether they come from `--blob` or from `--seed`.
+- `n` and `width` describe $B_0$, the state before genesis: $2^{n}$ bits,
+  the width every chain on this server starts at. A later epoch's states
+  may be one step wider or narrower ([resize](blocks.md#resize)); what
+  `GET /info` should say about them is [open](open-questions.md#n-in-get-info-after-a-resize).
+- `genesis` is the hash of the genesis block, the digest of its header
+  against the state before it, which the server derives at startup.
+- `epoch_blocks` and `big_period_blocks` are the fixed period lengths.
+- `blocks` and `branches` count as [`GET /blocks`](blocks.md#get-blocks) does,
+  without listing the tips, which that route serves. At startup BNG reads
+  only `network_s0_hash`, and nothing more is needed here.
+
+## Conventions
+
+**Bodies.** Requests and responses are JSON objects with `Content-Type:
+application/json`. A POST without a body is read as `{}`.
+
+**Bytes.** Lowercase hex. A header is written in the order its bytes are
+serialized; a block hash is written as BNG's `uint256::ToString()` writes it.
+
+**Block hash.** The digest of the 119-byte header against its parent's
+context, CTA-SHA256 applied twice ([mining](mining.md#post-mine)): the same
+32 bytes that are the block's proof of work. BNG keys its block index by this
+digest and has no other block hash
+(`src/node/blockstorage.cpp:246-257` on its GIP-0003 branch). So a block's
+hash is known only once it has been hashed: `POST /mine` and
+`POST /blocks/connect` return it, and a header's `hashPrevBlock` holds the
+parent's digest. Two identical headers hashed against two parents are two
+blocks. The API writes a block hash as BNG renders it, `uint256::ToString()`:
+the digest's bytes reversed, so the hex reads as the number `nBits` bounds,
+leading zeros first. This holds for `{hash}` in a route path and for `hash`,
+`digest` and `genesis` in a response. Inside `header_hex`, `hashPrevBlock`
+keeps its serialized order, which is digest order. Route paths accept `[0-9A-Za-z]+`. The double SHA-256 of the header bytes is a key
+the server keeps for itself, to know a header it has already hashed; it names
+no block and is on no route.
+
+**Header.** `header_hex` is exactly 119 bytes and follows `CBlockHeader` on
+BNG's GIP-0003 branch, confirmed field for field against
+`src/primitives/block.h`, with one change: `nNonce` comes first, so that every
+CTA-XOR call depends on the nonce
+(CTAM-0010, ctam's `doc/proposals/CTAM-0010/README.md`). Integers are little-endian, fields
+in this order (`ctam_proto/header.py`):
+
+| Field | Type | Read by ctam as |
+| --- | --- | --- |
+| `nNonce` | uint32 | — |
+| `nVersion` | int32 | — |
+| `hashPrevBlock` | 32 bytes | the parent block's hash |
+| `hashMerkleRoot` | 32 bytes | — |
+| `hashHistoryMMRRoot` | 32 bytes | carried, unused |
+| `nTime` | uint32 | — |
+| `nBits` | uint32 | the proof-of-work target |
+| `nMajorWorkCtxSize` | uint16 | $n$; the parent context's $n$, or $n \pm 1$ where the parent closes an epoch ([resize](blocks.md#resize)) |
+| `nMinorWorkRounds` | uint8 | CTA-XOR injections in CTA-SHA256 |
+| `nHeight` | uint32 | must be the parent's height + 1 |
+
+## Errors
+
+An error answers `{"error": "<message>"}` with one of these statuses:
+
+| Status | When |
+| --- | --- |
+| 400 | the request cannot be read: body not JSON, a field missing or of the wrong type, hex that does not decode, a header not 119 bytes |
+| 404 | an unknown block hash, including an unknown parent; an unknown route |
+| 409 | `POST /blocks/connect` refused the header: already connected, wrong height, wrong `nMajorWorkCtxSize`, or a digest that does not meet `nBits` |
+| 501 | an HTTP method other than GET or POST; answered with an HTML page, not JSON |
+| 408, 413 | a request not read or answered within the server's timeouts, or a body over 1 MiB; the connection is closed |
+
+Every error body also carries a `code`, the word a client dispatches on,
+since the status alone does not say whether a header is invalid or whether
+the server cannot tell:
+
+| Code | Status | Means |
+| --- | --- | --- |
+| `bad-request` | 400 | the request cannot be read |
+| `not-found` | 404 | no such block, or no such route |
+| `parent-not-connected` | 404 | `hashPrevBlock` is not a connected block; the client connects the lineage first |
+| `already-connected` | 409 | the header was hashed before; `hash` in the body is the block's hash |
+| `bad-height` | 409 | `nHeight` is not the parent's height plus one |
+| `bad-width` | 409 | `nMajorWorkCtxSize` is not the parent context's $n$, nor $n \pm 1$ when the parent closes an epoch |
+| `bad-pow` | 409 | the digest does not meet `nBits`: the header is invalid |
+| `bad-delta` | 409 | an address outside the state, which only the in-process API can produce |
+| `already-mining` | 409 | a nonce search is running; the client connects, or asks again later |
+
+## Running
+
+The Rust server and the prototype take the same flags:
+
+```sh
+cargo build --release
+target/release/ctam --genesis-header <119 bytes hex> \
+  [--blob minrndseed.blob | --seed 0 [--n 27]] \
+  [--data-dir <dir>] [--host 127.0.0.1] [--port 8080] [--quiet] \
+  [--hash-threads <cores - 1>] [--read-timeout 10s] [--write-timeout 10s] \
+  [--max-connections 1024]
+
+cd examples/ctam-proto
+python3 -m ctam_proto.server --genesis-header <119 bytes hex> \
+  [--blob minrndseed.blob | --seed 0 [--n 27]] \
+  [--data-dir <dir>] [--host 127.0.0.1] [--port 8080] [--quiet]
 ```
 
-### OpenAPI & Swagger
+`--blob` loads the blob, which is the state before genesis, $B_0$, and its
+length is what fixes the initial $n$: a blob of $2^{n}$ bits. Without it, a
+random state from `--seed` stands in, and `--n` says how wide; it is 27 if
+omitted, the floor BNG starts every network at.
+Connections are kept open, HTTP/1.1, so a client sends
+every request over one. `--genesis-header` is the
+genesis block's header; the server hashes it against $B_0$, connects it, and
+serves its hash as `genesis`. `--port 0` picks a free port.
 
-- **Swagger UI:** http://127.0.0.1:8080/api/v1/docs
-- **OpenAPI JSON:** http://127.0.0.1:8080/api/v1/openapi.json
+`--data-dir` is where snapshots are written and loaded from; see
+[persistence](admin.md#persistence). Without it the server keeps everything in
+memory: a restart begins again from genesis alone, and a client restores it by
+connecting the headers again, in order.
 
-(Documentation availability depends on `config.toml` settings; see [Overview](01-overview.md#documentation-access).)
+The Rust server runs on Tokio with axum in front and bounds every request
+(CTAM-0011, ctam's `doc/proposals/CTAM-0011/README.md`). `--hash-threads` is how many
+headers `POST /blocks/connect` hashes at once, on a pool of blocking threads
+bounded by the cores and independent of the number of open connections; a
+connect waits for a permit. `--read-timeout` bounds reading a request head or
+body, and also closes a keep-alive connection that has sent nothing for that
+long, so a client that holds a connection idle reconnects, as BNG's client
+already does once on a reused connection. `--write-timeout` bounds producing
+a reply on every route but `POST /mine`. `--max-connections` caps the open
+connections; beyond it accepting waits and nothing is refused. Bodies are
+limited to 1 MiB. On `SIGINT` or `SIGTERM` the server stops accepting, lets
+in-flight requests finish, writes every snapshot still queued, and exits.
+The prototype has none of these flags and serves one thread per connection.
 
-## Key Concepts
-
-### Trunk and Branches
-
-CTAM uses a **tree-like branching model** similar to version control:
-
-- **Trunk** → The canonical state (main chain equivalent)
-- **Branches** → Temporary or experimental states derived from trunk
-- **Commit** → Promotes a branch to become the new trunk
-
-Each state is a large bitspace (`2^context_size` bits).
-
-### Context Size
-
-The **context size** is an exponent: a context of size `N` represents a bitspace of `2^N` bits.
-
-- Set at machine initialization via the `--init-cxt-size` flag (default and protocol floor: 27)
-- A persisted checkpoint's context size wins over `--init-cxt-size` on startup
-- Can be resized at runtime via the `/admin/context-size` endpoint
-- Affects all branches and CXOR operations; requests carrying a stale size are rejected with 422
-
-### CXOR (Context XOR)
-
-CXOR is a transformation primitive that:
-- Consumes hex-encoded input as one contiguous bit stream
-- Derives a context index from a sliding window over the preceding input bits
-- XORs each input bit against the state bit at that index, writing back only on a change
-- Updates the branch overlay (the trunk stays read-only) and returns the result as hex
-
-### Trunk vs. Branch Storage
-
-A branch is a **sparse overlay**, not a copy: it stores only the bits that differ from the trunk,
-and reads fall through to the trunk. Creating a branch is therefore cheap regardless of
-`context_size`. A commit folds the overlay into the trunk with XOR — which is what makes
-[branch rewind](04-branches.md#post-brancheskeyrewind) possible, since XOR is its own inverse.
-
-### CTA-SHA256
-
-A context-aware variant of SHA-256 that:
-- Accepts optional branch cloning and custom initial states
-- Injects context-derived XOR masks into SHA-256 rounds (via CXOR operations)
-- Optionally retains the created/cloned branch after hashing
-
-### Mining Worker
-
-Mining uses a start/poll/stop job API under `/mining`:
-- `POST /mining` starts a nonce search and returns a `job_id`
-- `GET /mining/{job_id}` polls progress and terminal results
-- `POST /mining/{job_id}/stop` requests cooperative stop
-
-### State Persistence
-
-CTAM checkpoints to the `--state-path` directory (`trunk.bin`, `branches.bin`,
-`committed_branches.bin`) on commit, resize, and state load. `GET /admin/state` reports
-what is on disk without loading it; `POST /admin/state/save` forces a checkpoint and surfaces
-I/O errors that the commit path can only record.
-
-## Getting Started
-
-1. Start the CTAM server: `cargo run -- --config config.toml`
-2. Verify it's running: `curl http://127.0.0.1:8080/health`
-3. Check status: `curl http://127.0.0.1:8080/status`
-4. Create a branch: `curl -X POST http://127.0.0.1:8080/branches`
-
-See [Examples](09-examples.md) for detailed workflows.
+`ctam_proto/client.py` calls every route, and `toychain/` drives a chain
+through it. `cargo run --release --example hashrate` measures hashes per
+second in-process and `cargo run --release --example connectrate` connects
+per second from 1 to 64 clients; `scripts/measure-regtest.sh` measures a BNG
+node mining against the binary.
