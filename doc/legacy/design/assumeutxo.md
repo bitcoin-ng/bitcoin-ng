@@ -1,6 +1,6 @@
 # Assumeutxo Design
 
-For notes on the usage of Assumeutxo, please refer to [the usage doc](/doc/assumeutxo.md).
+For notes on the usage of Assumeutxo, please refer to [the usage doc](/doc/legacy/assumeutxo.md).
 
 ## General background
 

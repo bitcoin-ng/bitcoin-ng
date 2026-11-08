@@ -11,7 +11,7 @@ developers" in the sense of privileged people. Open source often naturally
 revolves around a meritocracy where contributors earn trust from the developer
 community over time. Nevertheless, some hierarchy is necessary for practical
 purposes. As such, there are repository maintainers who are responsible for
-merging pull requests, the [release cycle](/doc/release-process.md), and
+merging pull requests, the [release cycle](/doc/legacy/release-process.md), and
 moderation.
 
 Getting Started
@@ -104,7 +104,7 @@ recommended to first open a pull request against the GUI repository. When there
 is agreement to proceed with the changes, a pull request with the build system
 and interfaces changes can be submitted to the node repository.
 
-The project coding conventions in the [developer notes](doc/developer-notes.md)
+The project coding conventions in the [developer notes](doc/legacy/developer-notes.md)
 must be followed.
 
 ### Committing Patches
@@ -243,7 +243,7 @@ and the resulting git tree hash must be deterministic and reproducible. The scri
 
 After a rebase, reviewers are encouraged to sign off on the force push. This should be relatively straightforward with
 the `git range-diff` tool explained in the [productivity
-notes](/doc/productivity.md#diff-the-diffs-with-git-range-diff). To avoid needless review churn, maintainers will
+notes](/doc/legacy/productivity.md#diff-the-diffs-with-git-range-diff). To avoid needless review churn, maintainers will
 generally merge pull requests that received the most review attention first.
 
 Pull Request Philosophy
@@ -307,7 +307,7 @@ In general, all pull requests must:
     the project (for example refactoring for modularisation);
   - Be well peer-reviewed;
   - Have unit tests, functional tests, and fuzz tests, where appropriate;
-  - Follow code style guidelines ([C++](doc/developer-notes.md), [functional tests](test/functional/README.md));
+  - Follow code style guidelines ([C++](doc/legacy/developer-notes.md), [functional tests](test/functional/README.md));
   - Not break the existing test suite;
   - Where bugs are fixed, where possible, there should be unit tests
     demonstrating the bug and also proving the fix. This helps prevent regression.
@@ -396,7 +396,7 @@ about:
     (because people don't assume *others* won't actually like the proposal). Don't take
     that personally, though! Instead, take another critical look at what you are suggesting
     and see if it: changes too much, is too broad, doesn't adhere to the
-    [developer notes](doc/developer-notes.md), is dangerous or insecure, is messily written, etc.
+    [developer notes](doc/legacy/developer-notes.md), is dangerous or insecure, is messily written, etc.
     Identify and address any of the issues you find. Then ask e.g. on IRC if someone could give
     their opinion on the concept itself.
   - It may be because your code is too complex for all but a few people, and those people

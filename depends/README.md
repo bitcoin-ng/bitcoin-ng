@@ -21,7 +21,7 @@ To build dependencies for the current arch+OS:
 ### macOS
 
 Install Xcode Command Line Tools and Homebrew Package Manager,
-see [build-osx.md](../doc/build-osx.md).
+see [build-osx.md](../doc/legacy/build-osx.md).
 
     brew install cmake make ninja
 

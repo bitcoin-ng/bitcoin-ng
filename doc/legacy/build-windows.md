@@ -28,7 +28,7 @@ The steps below can be performed on Ubuntu or WSL. The depends system
 will also work on other Linux distributions, however the commands for
 installing the toolchain will be different.
 
-See [README.md](../depends/README.md) in the depends directory for which
+See [README.md](../../depends/README.md) in the depends directory for which
 dependencies to install and [dependencies.md](dependencies.md) for a complete overview.
 
 If you want to build the Windows installer using the `deploy` build target, you will need [NSIS](https://nsis.sourceforge.io/Main_Page):
@@ -53,7 +53,7 @@ Build using:
 
 ## Depends system
 
-For further documentation on the depends system see [README.md](../depends/README.md) in the depends directory.
+For further documentation on the depends system see [README.md](../../depends/README.md) in the depends directory.
 
 Installation
 -------------

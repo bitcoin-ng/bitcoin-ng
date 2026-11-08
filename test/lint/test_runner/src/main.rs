@@ -1,4 +1,5 @@
 // Copyright (c) The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or https://opensource.org/license/mit/.
 
@@ -221,7 +222,7 @@ fn get_pathspecs_default_excludes() -> Vec<String> {
     get_subtrees()
         .iter()
         .chain(&[
-            "doc/release-notes/release-notes-*", // archived notes
+            "doc/legacy/release-notes/release-notes-*", // archived notes
         ])
         .map(|s| format!(":(exclude){}", s))
         .collect()
@@ -449,18 +450,18 @@ fn lint_doc_release_note_snippets() -> LintResult {
     let non_release_notes = check_output(git().args([
         "ls-files",
         "--",
-        "doc/release-notes/",
-        ":(exclude)doc/release-notes/*.*.md", // Assume that at least one dot implies a proper release note
+        "doc/legacy/release-notes/",
+        ":(exclude)doc/legacy/release-notes/*.*.md", // Assume that at least one dot implies a proper release note
     ]))?;
     if non_release_notes.is_empty() {
         Ok(())
     } else {
         println!("{non_release_notes}");
         Err(r#"
-Release note snippets and other docs must be put into the doc/ folder directly.
+Release note snippets and other docs must be put into the doc/legacy/ folder directly.
 
-The doc/release-notes/ folder is for archived release notes of previous releases only. Snippets are
-expected to follow the naming "/doc/release-notes-<PR number>.md".
+The doc/legacy/release-notes/ folder is for archived release notes of previous releases only. Snippets
+are expected to follow the naming "/doc/legacy/release-notes-<PR number>.md".
             "#
         .trim()
         .to_string())

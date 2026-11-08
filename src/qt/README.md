@@ -4,7 +4,7 @@ The current precise version for Qt is specified in [qt_details.mk](/depends/pack
 
 ## Compile and run
 
-See build instructions: [Unix](/doc/build-unix.md), [macOS](/doc/build-osx.md), [Windows](/doc/build-windows-msvc.md), [FreeBSD](/doc/build-freebsd.md), [NetBSD](/doc/build-netbsd.md), [OpenBSD](/doc/build-openbsd.md)
+See build instructions: [Unix](/doc/legacy/build-unix.md), [macOS](/doc/legacy/build-osx.md), [Windows](/doc/legacy/build-windows-msvc.md), [FreeBSD](/doc/legacy/build-freebsd.md), [NetBSD](/doc/legacy/build-netbsd.md), [OpenBSD](/doc/legacy/build-openbsd.md)
 
 When following your systems build instructions, make sure to install the `Qt` dependencies.
 
@@ -22,7 +22,7 @@ To run:
 
 #### locale/
 
-- Contains translations. They are periodically updated and an effort is made to support as many languages as possible. The process of contributing translations is described in [doc/translation_process.md](/doc/translation_process.md).
+- Contains translations. They are periodically updated and an effort is made to support as many languages as possible. The process of contributing translations is described in [doc/translation_process.md](/doc/legacy/translation_process.md).
 
 #### res/
 
@@ -72,7 +72,7 @@ To run:
 
 See [CONTRIBUTING.md](/CONTRIBUTING.md) for general guidelines.
 
-**Note:** Do not change `local/bitcoin_en.ts`. It is updated [automatically](/doc/translation_process.md#writing-code-with-translations).
+**Note:** Do not change `local/bitcoin_en.ts`. It is updated [automatically](/doc/legacy/translation_process.md#writing-code-with-translations).
 
 ## Using Qt Creator as an IDE
 

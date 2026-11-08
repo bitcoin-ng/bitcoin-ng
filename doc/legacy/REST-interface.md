@@ -9,7 +9,7 @@ port 48332 for testnet4, port 38332 for signet, and port 18443 for regtest.
 REST Interface consistency guarantees
 -------------------------------------
 
-The [same guarantees as for the RPC Interface](/doc/JSON-RPC-interface.md#rpc-consistency-guarantees)
+The [same guarantees as for the RPC Interface](/doc/legacy/JSON-RPC-interface.md#rpc-consistency-guarantees)
 apply.
 
 Limitations

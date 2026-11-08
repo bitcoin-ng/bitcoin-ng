@@ -68,7 +68,7 @@ justify the improvement.
 
 Benchmarks are ill-suited for testing denial-of-service issues as they are
 restricted to the same input set (introducing bias). [Fuzz
-tests](/doc/fuzzing.md) are better suited for this purpose, as they are
+tests](/doc/legacy/fuzzing.md) are better suited for this purpose, as they are
 specifically aimed at exploring the possible input space.
 
 Going Further

@@ -852,7 +852,7 @@ class A
 
   - *Rationale*: Compared to `Foo(const vector<int>&)` this avoids the need for a (potentially expensive)
     conversion to vector if the caller happens to have the input stored in another type of container.
-    However, be aware of the pitfalls documented in [span.h](../src/span.h).
+    However, be aware of the pitfalls documented in [span.h](../../src/span.h).
 
 ```cpp
 void Foo(std::span<const int> data);
@@ -1114,7 +1114,7 @@ to these should also be sent upstream, but bugfixes may also be prudent to PR ag
 a Bitcoin Core subtree, so that they can be integrated quickly. Cosmetic changes
 should be taken upstream.
 
-There is a tool in `test/lint/git-subtree-check.sh` ([instructions](../test/lint#git-subtree-checksh))
+There is a tool in `test/lint/git-subtree-check.sh` ([instructions](../../test/lint#git-subtree-checksh))
 to check a subtree directory for consistency with its upstream repository.
 
 The tool instructions also include a list of the subtrees managed by Bitcoin Core.
@@ -1358,15 +1358,15 @@ A few guidelines for modifying existing RPC interfaces:
 
 Internal interfaces between parts of the codebase that are meant to be
 independent (node, wallet, GUI), are defined in
-[`src/interfaces/`](../src/interfaces/). The main interface classes defined
-there are [`interfaces::Chain`](../src/interfaces/chain.h), used by wallet to
+[`src/interfaces/`](../../src/interfaces/). The main interface classes defined
+there are [`interfaces::Chain`](../../src/interfaces/chain.h), used by wallet to
 access the node's latest chain state,
-[`interfaces::Node`](../src/interfaces/node.h), used by the GUI to control the
-node, [`interfaces::Wallet`](../src/interfaces/wallet.h), used by the GUI
-to control an individual wallet and [`interfaces::Mining`](../src/interfaces/mining.h),
+[`interfaces::Node`](../../src/interfaces/node.h), used by the GUI to control the
+node, [`interfaces::Wallet`](../../src/interfaces/wallet.h), used by the GUI
+to control an individual wallet and [`interfaces::Mining`](../../src/interfaces/mining.h),
 used by RPC to generate block templates. There are also more specialized interface
-types like [`interfaces::Handler`](../src/interfaces/handler.h)
-[`interfaces::ChainClient`](../src/interfaces/chain.h) passed to and from
+types like [`interfaces::Handler`](../../src/interfaces/handler.h)
+[`interfaces::ChainClient`](../../src/interfaces/chain.h) passed to and from
 various interface methods.
 
 Interface classes are written in a particular style so node, wallet, and GUI
@@ -1382,9 +1382,9 @@ communication:
 
 - Interface method definitions should wrap existing functionality instead of
   implementing new functionality. Any substantial new node or wallet
-  functionality should be implemented in [`src/node/`](../src/node/) or
-  [`src/wallet/`](../src/wallet/) and just exposed in
-  [`src/interfaces/`](../src/interfaces/) instead of being implemented there,
+  functionality should be implemented in [`src/node/`](../../src/node/) or
+  [`src/wallet/`](../../src/wallet/) and just exposed in
+  [`src/interfaces/`](../../src/interfaces/) instead of being implemented there,
   so it can be more modular and accessible to unit tests.
 
 - Interface method parameter and return types should either be serializable or
@@ -1462,5 +1462,5 @@ communication:
   ```
 
   Note: This last convention isn't generally followed outside of
-  [`src/interfaces/`](../src/interfaces/), though it did come up for discussion
+  [`src/interfaces/`](../../src/interfaces/), though it did come up for discussion
   before in [#14635](https://github.com/bitcoin/bitcoin/pull/14635).
