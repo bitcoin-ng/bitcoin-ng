@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2022-present The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Tests around pruning rev and blk files on startup."""
@@ -61,7 +62,9 @@ class FeatureRemovePrunedFilesOnStartupTest(BitcoinTestFramework):
             ]
             return sorted(ls)
 
-        assert_equal(len(ls_files()), 4)
+        # A 298-byte block record fills a -fastprune file at about 219 blocks,
+        # so 800 blocks span blk00000..00004 and pruning to 600 keeps 2 to 4.
+        assert_equal(len(ls_files()), 6)
         self.restart_node(0, extra_args=self.extra_args[0] + ["-reindex"])
         assert_equal(self.nodes[0].getblockcount(), 0)
         self.stop_node(0)  # Stop node to flush the two newly created files

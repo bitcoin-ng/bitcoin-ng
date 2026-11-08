@@ -44,72 +44,26 @@ MIN_NO_CLEANUP_SPACE = 12 * 1024 * 1024 * 1024
 # few minutes) is never touched. 0 disables it.
 DEFAULT_TEST_TIMEOUT = 600
 
-# Tests that may share the machine with other tests.
+# Tests that must have the machine to itself; every other test runs in parallel.
 #
-# Everything not listed here runs alone. The default is sequential because in
-# BNG every node owns a CTAM daemon holding retained overlay state, so N
-# parallel tests multiply resident memory by N, and a machine under memory
-# pressure produces failures that have nothing to do with the code. The C++
-# suite hit the same wall from the other side: concurrent ctest runs against
-# CTAM yield a large, convincing and entirely spurious failure list.
-#
-# Membership is measured, not guessed: a test is listed if it has been observed
-# finishing in under 20 seconds. Duration is a proxy for CTAM footprint and a
-# decent one -- a test that finishes quickly has not mined much, so its daemons'
-# committed_branch_stack stays short and their memory with it. A test with no
-# measurement is not listed, so new tests are sequential until someone measures
-# them. Re-derive after a run rather than editing by hand; the tracker at
-# doc/bng/gip/GIP-0003-dual-mining-difficulty/tests/functional-suite-tracker.md
-# records how.
-PARALLEL_SAFE_SCRIPTS = {
-    'ctam_node_isolation.py', 'example_test.py', 'feature_addrman.py',
-    'feature_anchors.py', 'feature_asmap.py', 'feature_blocksxor.py',
-    'feature_bng_replay_protection.py', 'feature_dirsymlinks.py', 'feature_discover.py',
-    'feature_fastprune.py', 'feature_filelock.py', 'feature_framework_miniwallet.py',
-    'feature_framework_unit_tests.py', 'feature_help.py', 'feature_includeconf.py',
-    'feature_logging.py', 'feature_minchainwork.py', 'feature_nulldummy.py',
-    'feature_port.py', 'feature_posix_fs_permissions.py', 'feature_proxy.py',
-    'feature_startupnotify.py', 'feature_uacomment.py', 'feature_utxo_set_hash.py',
-    'interface_bitcoin_cli.py', 'interface_ctam_rest_mining.py', 'interface_http.py',
-    'interface_rest.py', 'mempool_accept.py', 'mempool_accept_wtxid.py',
-    'mempool_datacarrier.py', 'mempool_dust.py', 'mempool_expiry.py',
-    'mempool_package_limits.py', 'mempool_package_onemore.py', 'mempool_packages.py',
-    'mempool_reorg.py', 'mempool_resurrect.py', 'mempool_sigoplimit.py',
-    'mempool_spend_coinbase.py', 'mempool_truc.py', 'mempool_unbroadcast.py',
-    'mining_prioritisetransaction.py', 'mining_template_verification.py', 'p2p_add_connections.py',
-    'p2p_addrfetch.py', 'p2p_addrv2_relay.py', 'p2p_block_sync.py',
-    'p2p_blocksonly.py', 'p2p_compactblocks_blocksonly.py', 'p2p_disconnect_ban.py',
-    'p2p_eviction.py', 'p2p_feefilter.py', 'p2p_filter.py',
-    'p2p_fingerprint.py', 'p2p_getaddr_caching.py', 'p2p_getdata.py',
-    'p2p_i2p_ports.py', 'p2p_i2p_sessions.py', 'p2p_initial_headers_sync.py',
-    'p2p_invalid_locator.py', 'p2p_invalid_tx.py', 'p2p_leak.py',
-    'p2p_message_capture.py', 'p2p_net_deadlock.py', 'p2p_nobloomfilter_messages.py',
-    'p2p_outbound_eviction.py', 'p2p_ping.py', 'p2p_sendtxrcncl.py',
-    'p2p_timeouts.py', 'p2p_tx_privacy.py', 'p2p_v2_misbehaving.py',
-    'rpc_decodescript.py', 'rpc_deprecated.py', 'rpc_deriveaddresses.py',
-    'rpc_estimatefee.py', 'rpc_getdescriptoractivity.py', 'rpc_getdescriptorinfo.py',
-    'rpc_invalid_address_message.py', 'rpc_misc.py', 'rpc_named_arguments.py',
-    'rpc_net.py', 'rpc_orphans.py', 'rpc_scantxoutset.py',
-    'rpc_setban.py', 'rpc_signer.py', 'rpc_signmessagewithprivkey.py',
-    'rpc_signrawtransactionwithkey.py', 'rpc_uptime.py', 'rpc_users.py',
-    'rpc_validateaddress.py', 'rpc_whitelist.py', 'tool_utxo_to_sqlite.py',
-    'wallet_anchor.py', 'wallet_avoid_mixing_output_types.py', 'wallet_balance.py',
-    'wallet_blank.py', 'wallet_coinbase_category.py', 'wallet_create_tx.py',
-    'wallet_createwallet.py', 'wallet_createwalletdescriptor.py', 'wallet_crosschain.py',
-    'wallet_descriptor.py', 'wallet_disable.py', 'wallet_encryption.py',
-    'wallet_fallbackfee.py', 'wallet_fast_rescan.py', 'wallet_gethdkeys.py',
-    'wallet_importprunedfunds.py', 'wallet_keypool.py', 'wallet_listdescriptors.py',
-    'wallet_miniscript_decaying_multisig_descriptor_psbt.py', 'wallet_multisig_descriptor_psbt.py', 'wallet_rescan_unconfirmed.py',
-    'wallet_resendwallettransactions.py', 'wallet_sendall.py', 'wallet_sendmany.py',
-    'wallet_signer.py', 'wallet_signmessagewithaddress.py', 'wallet_signrawtransactionwithwallet.py',
-    'wallet_simulaterawtx.py', 'wallet_spend_unconfirmed.py', 'wallet_startup.py',
-    'wallet_timelock.py', 'wallet_txn_clone.py', 'wallet_txn_doublespend.py',
+# Each test starts its own CTAM servers, one per node, on ports in its own
+# range, and stops them when it ends, so tests share no server. A server runs
+# one nonce search at a time, a limit within one server, not across tests. An
+# idle server holds about 3 MiB, one under feature_block.py about 356 MiB. A
+# test is listed only on evidence, with its reason.
+SEQUENTIAL_SCRIPTS = {
+    # Shared server: one CTAM server serves all of the test's nodes
+    # (ctam_auto_provision = False).
+    'ctam_mining_flows.py',
+    'interface_ctam_rest_mining.py',
+    # Shared server: bitcoin-util grind searches on the node's own server.
+    'tool_signet_miner.py',
 }
 
 
 def is_sequential_script(test):
     """True if `test` must have the machine to itself."""
-    return test.split()[0] not in PARALLEL_SAFE_SCRIPTS
+    return test.split()[0] in SEQUENTIAL_SCRIPTS
 
 
 # Formatting. Default colors to empty strings.
@@ -822,9 +776,7 @@ class TestHandler:
     def get_next(self):
         while len(self.jobs) < self.num_jobs and self.test_list:
             # A test that needs the machine to itself waits for the machine to
-            # be free, and holds it: nothing starts alongside it. Each node in a
-            # BNG test owns a CTAM daemon with retained overlay state, so the
-            # heavy tests are heavy in memory as well as in CPU.
+            # be free, and holds it: nothing starts alongside it.
             if is_sequential_script(self.test_list[0]) and self.jobs:
                 break
 

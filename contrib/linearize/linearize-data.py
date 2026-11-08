@@ -3,6 +3,7 @@
 # linearize-data.py: Construct a linear, no-fork version of the chain.
 #
 # Copyright (c) 2013-2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #
@@ -209,7 +210,9 @@ class BlockDataCopier:
                     return
 
             inhdr = self.read_xored(self.inF, 8)
-            if (not inhdr or (inhdr[0] == "\0")):
+            # A short read is the end of the file. Taking it for a missed magic
+            # would seek back into the same tail and read it again forever.
+            if len(inhdr) < 8:
                 self.inF.close()
                 self.inF = None
                 self.inFn = self.inFn + 1

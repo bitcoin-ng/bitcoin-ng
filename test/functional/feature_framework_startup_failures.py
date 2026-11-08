@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2025-present The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """
@@ -84,6 +85,9 @@ class FeatureFrameworkStartupFailures(BitcoinTestFramework):
         self.nodes[0].wait_for_rpc_connection()
         node_start_duration = time.time() - node_start_time
         self.nodes[0].stop_node()
+        # The children run with this portseed and start a CTAM server on the
+        # port this one holds; free it for them.
+        self.stop_ctam_server(0)
         self.log.info(f"...measured {node_start_duration:.1f}s.")
 
         self.log.info("Verifying inability to connect to bitcoind's RPC interface due to wrong port results in one exception containing at least one OSError.")

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2021-present The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Tests related to node initialization."""
@@ -209,9 +210,10 @@ class InitTest(BitcoinTestFramework):
                 with open(target_file, "r+b") as tf:
                     # Since the genesis block is not checked by -checkblocks, the
                     # perturbation window must be chosen such that a higher block
-                    # in blk*.dat is affected.
+                    # in blk*.dat is affected. On regtest the genesis record
+                    # takes the first 355 bytes of blk00000.dat.
                     tf.seek(150)
-                    tf.write(b"1" * 200)
+                    tf.write(b"1" * 400)
 
             start_expecting_error(err_fragment, startup_args)
 
