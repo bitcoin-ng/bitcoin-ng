@@ -14,8 +14,7 @@ It can also be run directly to start a CTAM server for manual/local use:
     python3 test/ctam/ctam_server_bootstrap.py --port 8080
 
 The server is the Rust `ctam` binary, `target/release/ctam` of the ctam repo
-(`cargo build --release` there), or the one `CTAM_SERVER_BIN` names; with
-neither, the Python prototype `examples/ctam-proto` stands in. Either runs at
+(`cargo build --release` there), or the one `CTAM_SERVER_BIN` names. It runs at
 the floor width n = 27 with the seed blob whose SHA-256 is the chain
 parameters' `ctam_resize_seed_blob_sha256`. The blob is B_0, the state genesis
 is hashed against, as the chain parameters' `ctam_init_b0_with_random_blob_seed
@@ -44,7 +43,6 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8080
 CTAM_REPO_ROOT_ENV = "CTAM_REPO_ROOT"
 CTAM_SEED_BLOB_ENV = "CTAM_SEED_BLOB"
-CTAM_PYTHON_ENV = "CTAM_PYTHON"
 CTAM_SERVER_BIN_ENV = "CTAM_SERVER_BIN"
 
 #: The floor width, and the only width regtest runs at.
@@ -87,10 +85,10 @@ def find_server_binary(repo: Path) -> Path | None:
 def check_ctam_available(repo: Path | None = None) -> Path:
     """Return repo if a CTAM server and the seed blob are usable; raise CtamUnavailable otherwise."""
     repo = repo or find_ctam_repo()
-    if find_server_binary(repo) is None and not (repo / "examples" / "ctam-proto" / "ctam_proto").is_dir():
+    if find_server_binary(repo) is None:
         raise CtamUnavailable(
-            f"neither the ctam binary (target/release/ctam, or {CTAM_SERVER_BIN_ENV}) nor ctam-proto "
-            f"found under {repo}; set {CTAM_REPO_ROOT_ENV}"
+            f"the ctam binary was not found at {repo / 'target' / 'release' / 'ctam'}; build it with "
+            f"`cargo build --release` there, or set {CTAM_SERVER_BIN_ENV} or {CTAM_REPO_ROOT_ENV}"
         )
     blob = find_seed_blob(repo)
     if not blob.is_file():
@@ -110,12 +108,10 @@ def port_in_use(host: str, port: int) -> bool:
 
 def ctam_command(repo: Path, state_dir: str, host: str, port: int, data_dir: bool = True) -> list[str]:
     binary = find_server_binary(repo)
-    if binary is not None:
-        command = [str(binary)]
-    else:
-        python = os.environ.get(CTAM_PYTHON_ENV, sys.executable)
-        command = [python, "-m", "ctam_proto.server"]
-    command += [
+    if binary is None:
+        raise CtamUnavailable(f"the ctam binary was not found; set {CTAM_SERVER_BIN_ENV}")
+    command = [
+        str(binary),
         "--n", str(CTAM_N),
         "--blob", str(find_seed_blob(repo)),
         "--genesis-header", REGTEST_GENESIS_HEADER,
@@ -299,7 +295,7 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
     log_file = open(log_path, "ab")
     log_file.write(f"=== ctam server starting: {' '.join(command)}\n".encode())
     log_file.flush()
-    process = subprocess.Popen(command, cwd=str(repo / "examples" / "ctam-proto"),
+    process = subprocess.Popen(command, cwd=str(repo),
                                stdout=log_file, stderr=subprocess.STDOUT)
 
     if not wait_for_health(url, retries=ready_retries, process=process):

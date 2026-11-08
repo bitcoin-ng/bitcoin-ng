@@ -62,7 +62,7 @@ std::string CtamNetworkIdentityMismatchMessage(const CtamRestClient::InfoResult&
         params.ctam_trunk_s0_tag,
         CTAM_S0_FLOOR_CONTEXT_SIZE,
         params.ctam_resize_seed_blob_sha256,
-        info.resize_seed_blob_sha256,
+        info.seed_blob_sha256,
         params.ctam_init_b0_with_random_blob_seed ? "true" : "false");
 }
 

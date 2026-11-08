@@ -429,8 +429,8 @@ CtamRestClient::InfoResult CtamRestClient::Info() const
     return InfoResult{
         .ctam_version = RequireJSONString(response, "ctam_version", endpoint),
         .network_s0_hash = RequireJSONTrunkHash(response, "network_s0_hash", endpoint),
-        .resize_seed_blob_sha256 = RequireJSONString(response, "resize_seed_blob_sha256", endpoint),
-        .n = RequireJSONUInt32(response, "n", endpoint),
+        .seed_blob_sha256 = RequireJSONString(response, "seed_blob_sha256", endpoint),
+        .initial_context_size = RequireJSONUInt32(response, "initial_context_size", endpoint),
         .genesis = RequireJSONString(response, "genesis", endpoint),
         .epoch_blocks = RequireJSONUInt64(response, "epoch_blocks", endpoint),
         .big_period_blocks = RequireJSONUInt64(response, "big_period_blocks", endpoint),
@@ -470,16 +470,16 @@ std::optional<CtamRestClient::ContextResult> CtamRestClient::Context(std::string
         if (e.IsProblem("not-found")) return std::nullopt;
         throw;
     }
-    if (!response.exists("address") || !response["address"].isObject()) {
-        throw std::runtime_error("CTAM /blocks/{hash}/context did not return an address");
+    if (!response.exists("composite_index") || !response["composite_index"].isObject()) {
+        throw std::runtime_error("CTAM /blocks/{hash}/context did not return a composite_index");
     }
-    const UniValue& address{response["address"]};
+    const UniValue& composite_index{response["composite_index"]};
     return ContextResult{
         .hash = RequireJSONString(response, "hash", endpoint),
         .height = RequireJSONUInt64(response, "nHeight", endpoint),
-        .e = RequireJSONUInt64(address, "e", endpoint),
-        .k = RequireJSONUInt64(address, "k", endpoint),
-        .l = RequireJSONUInt64(address, "l", endpoint),
+        .e = RequireJSONUInt64(composite_index, "e", endpoint),
+        .k = RequireJSONUInt64(composite_index, "k", endpoint),
+        .l = RequireJSONUInt64(composite_index, "l", endpoint),
     };
 }
 

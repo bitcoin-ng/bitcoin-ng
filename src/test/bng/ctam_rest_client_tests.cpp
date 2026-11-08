@@ -63,8 +63,8 @@ BOOST_AUTO_TEST_CASE(info_is_this_networks_server)
     const auto info{client.Info()};
     BOOST_CHECK(node::CheckCtamNetworkIdentity(info, Params().GetConsensus()));
     BOOST_CHECK(node::CheckCtamGenesis(info, Params().GetConsensus()));
-    BOOST_CHECK_EQUAL(info.n, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
-    BOOST_CHECK_EQUAL(info.resize_seed_blob_sha256, Params().GetConsensus().ctam_resize_seed_blob_sha256);
+    BOOST_CHECK_EQUAL(info.initial_context_size, BNG_MAJOR_WORK_CTX_SIZE_DEFAULT);
+    BOOST_CHECK_EQUAL(info.seed_blob_sha256, Params().GetConsensus().ctam_resize_seed_blob_sha256);
     BOOST_CHECK_EQUAL(info.epoch_blocks, 1008U);
     BOOST_CHECK_EQUAL(info.big_period_blocks, 144U);
 }

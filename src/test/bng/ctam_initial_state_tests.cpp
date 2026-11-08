@@ -108,10 +108,10 @@ CtamRestClient::InfoResult InfoOfNetwork(std::string_view tag,
                                          bool init_b0_with_random_blob_seed)
 {
     return CtamRestClient::InfoResult{
-        .ctam_version = "1.0.0.dev0",
+        .ctam_version = "1.0.0",
         .network_s0_hash = IndependentS0(tag, CTAM_S0_FLOOR_CONTEXT_SIZE, Blob(blob_hex), init_b0_with_random_blob_seed),
-        .resize_seed_blob_sha256 = std::string{blob_hex},
-        .n = CTAM_S0_FLOOR_CONTEXT_SIZE,
+        .seed_blob_sha256 = std::string{blob_hex},
+        .initial_context_size = CTAM_S0_FLOOR_CONTEXT_SIZE,
         .genesis = Params().GetConsensus().hashGenesisBlock.ToString(),
         .epoch_blocks = 1008,
         .big_period_blocks = 144,

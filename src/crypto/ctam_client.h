@@ -65,8 +65,8 @@ public:
         //! S0, the network identity. Compare against ComputeCtamS0() from chain
         //! parameters; never adopt it.
         CtamTrunkHash network_s0_hash;
-        std::string resize_seed_blob_sha256;
-        uint32_t n;
+        std::string seed_blob_sha256;
+        uint32_t initial_context_size;
         std::string genesis;
         uint64_t epoch_blocks;
         uint64_t big_period_blocks;

@@ -41,9 +41,7 @@ suite and the documents, are open.
   as the record.
 - **Superseded:** the predecessor's architecture documents on the trunk, its write discipline,
   locking around it, the chain rebuild and `trunk_hash`.
-- **Open work:** [`STATUS.md`](STATUS.md) here. Every item still open in the predecessor's
-  tracker is listed there under its original id, as open, done or no longer applicable under the
-  CTAM server 1.0.
+- **Open work:** [`STATUS.md`](STATUS.md) here.
 
 ## How to write in this directory
 

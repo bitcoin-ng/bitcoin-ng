@@ -233,7 +233,7 @@ std::string HighHash()
 
 std::string ConnectedJson(const std::string& hash, uint32_t height)
 {
-    return strprintf(R"({"hash":"%s","nHeight":%u,"address":{"e":0,"k":0,"l":%u},"digest":"%s"})",
+    return strprintf(R"({"hash":"%s","nHeight":%u,"composite_index":{"e":0,"k":0,"l":%u},"digest":"%s"})",
                      hash, height, height, hash);
 }
 
