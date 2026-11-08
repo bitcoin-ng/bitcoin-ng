@@ -201,9 +201,9 @@ public:
         // Genesis Block:
         // Time: 1769169600
         // Bits: 0x1f00ffff
-        // Nonce: 67016
-        genesis = CreateBNGGenesisBlock(1769169600, 67016, 0x1f00ffff, 1, 50 * COIN);
-        consensus.hashGenesisBlock = uint256{"d73105e643219da49f524b7e94e668b7593c6ab5fe260e0e07f5f302cf7ab2cf"};
+        // Nonce: 24960
+        genesis = CreateBNGGenesisBlock(1769169600, 24960, 0x1f00ffff, 1, 50 * COIN);
+        consensus.hashGenesisBlock = uint256{"00005aece2da6a4d44ddcc3e8179a81e905be43f5afc5891a92ac239ef0986ea"};
         assert(genesis.hashMerkleRoot == uint256{"d4780518dc248810a86ec85b81313256f41697b5a37929196e73aab2a164d592"});
 
         // Note that of those which support the service bits prefix, most only support a subset of
@@ -307,9 +307,9 @@ public:
         // Genesis Block:
         // Time: 1769169660
         // Bits: 0x1f00ffff
-        // Nonce: 105906
-        genesis = CreateBNGGenesisBlock(1769169660, 105906, 0x1f00ffff, 1, 50 * COIN);
-        consensus.hashGenesisBlock = uint256{"31b6d627f1b25d1852ddde8cd3660c365d597667baf48be096fba2953a3da6d8"};
+        // Nonce: 112810
+        genesis = CreateBNGGenesisBlock(1769169660, 112810, 0x1f00ffff, 1, 50 * COIN);
+        consensus.hashGenesisBlock = uint256{"00004b847986528f093dbfaf296881acf4402396c5a36c72febfc8978c564e87"};
         assert(genesis.hashMerkleRoot == uint256{"d4780518dc248810a86ec85b81313256f41697b5a37929196e73aab2a164d592"});
 
         vFixedSeeds.clear();
@@ -692,18 +692,13 @@ public:
                 .height = 110,
                 // The UTXO set at height 110 is content-identical to Bitcoin
                 // Core's (same 110 coinbase outputs), so hash_serialized and
-                // m_chain_tx_count are unchanged. Only blockhash changed: BNG
-                // headers carry the extra CTAM work fields, and PoW is the
-                // custom CTA-SHA256 digest from the CTAM daemon (not SHA256d),
-                // so the CTAM-mined chain's block hashes differ from Core's
-                // (see harden-ctam-mining.md). It moved again when GIP-0003
-                // added nHeight to the header — same reason, same two fields
-                // left untouched — and again when the block id stopped being a
-                // SHA256d over the header bytes and became the CTA-SHA256
-                // digest itself, which only the CTAM daemon can compute.
+                // m_chain_tx_count are Core's. blockhash is the block id of
+                // the unit tests' CTAM-mined chain at height 110: the
+                // CTA-SHA256 digest of its header, which only the CTAM server
+                // computes.
                 .hash_serialized = AssumeutxoHash{uint256{"b952555c8ab81fec46f3d4253b7af256d766ceb39fb7752b9d18cdf4a0141327"}},
                 .m_chain_tx_count = 111,
-                .blockhash = consteval_ctor(uint256{"4d29779a2a75fa0b47b1bf3dd594a89b69ca183d601fade1c1cc612f666e6f83"}),
+                .blockhash = consteval_ctor(uint256{"1dfa473d4e450855285eab37502c957cc461be8df09ae50487b76845b496040d"}),
             },
             {
                 // For use by fuzz target src/test/fuzz/utxo_snapshot.cpp

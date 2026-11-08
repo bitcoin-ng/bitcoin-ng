@@ -24,6 +24,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 //! The floor reached from the consensus side and the floor that goes into S0
@@ -42,6 +43,10 @@ constexpr int DEFAULT_CTAM_TIMEOUT_MS{5000};
 //! of the request timeout, so a slow server is never asked for more than it
 //! can search before the client gives up on the reply.
 constexpr uint64_t CTAM_FIRST_MINE_RANGE{16};
+
+//! The detail of an invalid proof of work, whether the node found the digest
+//! short of its expected nBits or the server refused the header with bad-pow.
+constexpr std::string_view POW_MISS_DETAIL{"CTA-SHA256 digest does not meet the expected work requirement"};
 
 CtamVerificationStatus StatusOf(const CtamRestError& error)
 {
@@ -110,7 +115,17 @@ bool CtamMiningBackend::SolveHeader(const util::SignalInterrupt& interrupt, CBlo
         const uint32_t nonce_end{static_cast<uint32_t>(nonce_start + span - 1)};
 
         const auto started{std::chrono::steady_clock::now()};
-        const auto mined{client.Mine(SerializeCtamHeader(header), nonce_start, nonce_end)};
+        // The server runs one search at a time. A second client's search
+        // makes this one give up: the header is neither valid nor invalid.
+        const auto mined{[&] {
+            try {
+                return client.Mine(SerializeCtamHeader(header), nonce_start, nonce_end);
+            } catch (const CtamRestError& e) {
+                if (!e.IsProblem("already-mining")) throw;
+                throw std::runtime_error(strprintf("CTAM server at %s is running another search (already-mining); "
+                                                   "giving up this one", m_endpoint));
+            }
+        }()};
         if (std::chrono::steady_clock::now() - started < quarter_timeout) range *= 2;
 
         if (mined.found) {
@@ -171,12 +186,14 @@ CtamPowHashResult CtamMiningBackend::GetPowHash(const CBlockHeader& header, cons
                 .status = CtamVerificationStatus::INVALID_HEADER,
                 .pow_hash = hash,
                 .problem_code = {},
-                .detail = "CTA-SHA256 digest does not meet the expected work requirement",
+                .detail = std::string{POW_MISS_DETAIL},
             };
         }
         return {.status = CtamVerificationStatus::VALID, .pow_hash = hash, .problem_code = {}, .detail = {}};
     } catch (const CtamRestError& e) {
-        return {.status = StatusOf(e), .pow_hash = {}, .problem_code = e.ProblemCode(), .detail = e.what()};
+        const CtamVerificationStatus status{StatusOf(e)};
+        return {.status = status, .pow_hash = {}, .problem_code = e.ProblemCode(),
+                .detail = status == CtamVerificationStatus::INVALID_HEADER ? std::string{POW_MISS_DETAIL} : std::string{e.what()}};
     } catch (const std::exception& e) {
         return {.status = CtamVerificationStatus::BACKEND_UNAVAILABLE, .pow_hash = {}, .problem_code = {}, .detail = e.what()};
     }

@@ -6,6 +6,7 @@
 """Base class for RPC testing."""
 
 import configparser
+import functools
 from enum import Enum
 import argparse
 from datetime import datetime, timezone
@@ -37,6 +38,7 @@ from .util import (
     assert_equal,
     check_json_precision,
     ctam_port,
+    ctam_network_port,
     find_vout_for_address,
     get_datadir_path,
     initialize_datadir,
@@ -47,6 +49,8 @@ from .util import (
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "ctam"))
 from ctam_server_bootstrap import (  # noqa: E402
+    CtamDeferredNetwork,
+    CtamNoGenesis,
     CtamUnavailable,
     ctam_blocks,
     ctam_info,
@@ -190,6 +194,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         self.ctam_auto_provision = True
         self._ctam_servers = []
         self._ctam_urls = {}
+        #: node index -> (network, CtamServer) for a start on another network.
+        self._ctam_network_servers = {}
         self.network_thread = None
         self.rpc_timeout = 60  # Wait for up to 60 seconds for the RPC server to respond
         self.supports_cli = True
@@ -586,17 +592,42 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             return url
 
         try:
-            server = start_ctam_server(port=ctam_port(node_index), state_dir=state_dir)
+            server = start_ctam_server(port=ctam_port(node_index), state_dir=state_dir, chain=self.chain)
+        except CtamDeferredNetwork as exc:
+            raise SkipTest(str(exc)) from exc
+        except CtamNoGenesis as exc:
+            raise AssertionError(f"node {node_index} on {self.chain or 'main'}: {exc}") from exc
         except CtamUnavailable as exc:
             raise SkipTest(f"CTAM daemon unavailable for node {node_index}: {exc}")
         self._ctam_servers.append(server)
         self._ctam_urls[node_index] = server.url
         return server.url
 
+    def _ctam_server_for_network(self, node_index: int, network: str) -> str:
+        """The -ctamresturl of node_index's CTAM server for `network`, for a
+        start on another network than the test's own. One such server per
+        node, replaced when the node moves to yet another network."""
+        current = self._ctam_network_servers.get(node_index)
+        if current is not None:
+            if current[0] == network and current[1].process.poll() is None:
+                return current[1].url
+            current[1].stop()
+            self._ctam_servers.remove(current[1])
+        try:
+            server = start_ctam_server(port=ctam_network_port(node_index), chain=network, data_dir=False)
+        except CtamDeferredNetwork as exc:
+            raise SkipTest(str(exc)) from exc
+        except CtamNoGenesis as exc:
+            raise AssertionError(f"node {node_index} on {network}: {exc}") from exc
+        self._ctam_servers.append(server)
+        self._ctam_network_servers[node_index] = (network, server)
+        return server.url
+
     def _stop_ctam_servers(self):
         for server in self._ctam_servers:
             server.stop()
         self._ctam_servers.clear()
+        self._ctam_network_servers.clear()
 
     def ctam_server(self, node_index: int):
         """The CtamServer this framework spawned for node_index.
@@ -770,6 +801,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 i,
                 get_datadir_path(self.options.tmpdir, i),
                 **init)
+            if self.ctam_auto_provision:
+                test_node_i.ctam_url_for_network = functools.partial(self._ctam_server_for_network, i)
             self.nodes.append(test_node_i)
             if not test_node_i.version_is_at_least(170000):
                 # adjust conf for pre 17

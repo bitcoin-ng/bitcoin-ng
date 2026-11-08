@@ -240,3 +240,9 @@ function(add_all_test_targets)
 endfunction()
 
 add_all_test_targets()
+
+# Suites whose fixture needs a CTAM server on an upstream public network that
+# BNG keeps as Bitcoin defines them until its own public test network replaces
+# them (doc/bng/gip/GIP-0008-bng-public-test-network). ctest reports them as
+# not run; reactivating them is a to-do of GIP-0008.
+set_tests_properties(testnet4_miner_tests PROPERTIES DISABLED TRUE)

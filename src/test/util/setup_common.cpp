@@ -105,6 +105,23 @@ struct NetworkSetup
 };
 static NetworkSetup g_networksetup_instance;
 
+std::string CtamTestServerUrl(ChainType chain)
+{
+    return strprintf("http://127.0.0.1:%u/", CtamTestServerPort(chain));
+}
+
+uint16_t CtamTestServerPort(ChainType chain)
+{
+    switch (chain) {
+    case ChainType::REGTEST: return 8080;
+    case ChainType::MAIN: return 8081;
+    case ChainType::TESTNET: return 8082;
+    case ChainType::TESTNET4: return 8083;
+    case ChainType::SIGNET: return 8084;
+    }
+    assert(false);
+}
+
 void ResetCtamStateForTest()
 {
     const node::CtamMiningOptions options{node::GetCtamMiningOptions(gArgs)};
@@ -119,11 +136,11 @@ void ResetCtamStateForTest()
     if (!node::CheckCtamNetworkIdentity(info, params)) {
         throw std::runtime_error(node::CtamNetworkIdentityMismatchMessage(info, params));
     }
-    // The suite's CTAM server is a regtest server. Fixtures on other chains
-    // never mine through it, and their genesis has not been re-mined for it.
-    if (Params().GetChainType() == ChainType::REGTEST && !node::CheckCtamGenesis(info, params)) {
-        throw std::runtime_error(strprintf("CTAM server derived genesis %s, expected %s",
-                                           info.genesis, params.hashGenesisBlock.ToString()));
+    if (!node::CheckCtamGenesis(info, params)) {
+        throw std::runtime_error(strprintf("CTAM server at %s derived genesis %s, expected %s for %s; "
+                                           "each chain type needs its own server (CtamTestServerUrl)",
+                                           options.client_options.base_url, info.genesis,
+                                           params.hashGenesisBlock.ToString(), ChainTypeToString(Params().GetChainType())));
     }
     if (info.blocks != 1) {
         throw std::runtime_error(strprintf("CTAM server holds %u blocks after a reset; start it without a data directory",
@@ -223,6 +240,10 @@ BasicTestingSetup::BasicTestingSetup(const ChainType chainType, TestOpts opts)
     }
     m_args.ForceSetArg("-datadir", fs::PathToString(m_path_root));
     gArgs.ForceSetArg("-datadir", fs::PathToString(m_path_root));
+    // A CTAM server holds one network's chain, so each chain type has its own,
+    // unless the command line names one.
+    if (!gArgs.IsArgSet("-ctamresturl")) gArgs.ForceSetArg("-ctamresturl", CtamTestServerUrl(chainType));
+    m_args.ForceSetArg("-ctamresturl", gArgs.GetArg("-ctamresturl", CtamTestServerUrl(chainType)));
 
     SelectParams(chainType);
     if (G_TEST_LOG_FUN) LogInstance().PushBackCallback(G_TEST_LOG_FUN);
@@ -711,6 +732,8 @@ std::vector<std::byte> BngBlockVectorFromLegacyBytes(std::span<const std::byte> 
     bng.reserve(legacy_block.size() + (BNG_HEADER_V2_SIZE - 80));
     const auto append{[&](std::span<const std::byte> bytes) { bng.insert(bng.end(), bytes.begin(), bytes.end()); }};
 
+    // nNonce first, as CBlockHeader serializes it.
+    append(legacy_block.subspan(76, 4));
     // nVersion + hashPrevBlock + hashMerkleRoot, verbatim.
     append(legacy_block.subspan(0, 68));
     // hashHistoryMMRRoot: null.
@@ -722,8 +745,8 @@ std::vector<std::byte> BngBlockVectorFromLegacyBytes(std::span<const std::byte> 
     // nHeight: zero. These vectors are standalone blocks that never connect to
     // a parent, so nothing checks the claim; only the byte count has to match.
     bng.insert(bng.end(), 4, std::byte{0});
-    // nNonce and the transactions, verbatim.
-    append(legacy_block.subspan(76));
+    // The transactions, verbatim.
+    append(legacy_block.subspan(80));
 
     Assert(bng.size() == legacy_block.size() + (BNG_HEADER_V2_SIZE - 80));
     return bng;

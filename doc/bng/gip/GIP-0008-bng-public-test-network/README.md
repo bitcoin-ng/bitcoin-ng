@@ -163,6 +163,36 @@ One of:
 - Runtime gating that hides upstream networks unless an explicit `-allow-upstream-networks` flag is provided.
 - Longer term: move upstream networks into a separate module maintained as a compatibility layer.
 
+## To do: tests deferred to this GIP
+
+GIP-0003's move to the CTAM server 1.0 needs a CTAM server for every network a
+test runs on, and a server starts only from a genesis block mined for the
+CTA-SHA256 identity. Mainnet and testnet3 were mined again for it; signet and
+testnet4 were left as Bitcoin defines them, under this GIP's policy, and their
+tests are off until this GIP decides their future. To reactivate them:
+
+- **Genesis.** Mine signet's and testnet4's genesis for the CTA-SHA256 identity
+  (or the genesis of whichever network replaces them), set the nonce and
+  `hashGenesisBlock` in `src/kernel/chainparams.cpp`, and add the 119-byte
+  header to `GENESIS_HEADERS` in `test/ctam/ctam_server_bootstrap.py`.
+  - Signet, at `0x1e0377ae`, takes about a minute: nonce 514549 gives
+    `0000028cb324ddc21092a9933419892df389b5d5baff237b2772399450dde7dd`
+    (mined 2026-11-08, then reverted to keep signet as Bitcoin defines it).
+  - Testnet4, at Bitcoin's `0x1d00ffff`, needs about 2^32 digests, some 75
+    hours at 16,000 a second; a BNG genesis at `0x1f00ffff`, as mainnet and
+    testnet3 have, takes seconds but changes its `powLimit`.
+- **Skips.** Remove the network from `DEFERRED_NETWORKS` in
+  `test/ctam/ctam_server_bootstrap.py`. Until then the functional framework
+  skips any test whose node needs a server on it: today
+  `feature_signet.py` and `tool_signet_miner.py`.
+- **Unit suite.** Remove `testnet4_miner_tests` from the
+  `set_tests_properties(... DISABLED TRUE)` in `src/test/CMakeLists.txt`. Its
+  server port is already assigned: testnet4 8083, signet 8084
+  (`CtamTestServerPort` in `src/test/util/setup_common.cpp`).
+
+The work is tracked from GIP-0003's side in
+`doc/bng/gip/GIP-0003-mem-hard-ctam1/tasks/0001-ctam-server-per-network.md`.
+
 ## Open questions
 - Final chain name: `bngsignet`, `signetbng`, or `publictest`?
 - HRP selection and Base58/extkey versions.

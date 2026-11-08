@@ -56,11 +56,80 @@ REGTEST_GENESIS_HEADER = (
     "92d564a1b2aa736e192979a3b59716f4563231815bc86ea8108824dc180578d40000000000000000"
     "00000000000000000000000000000000000000000000000000f94c5fffff7f201b001000000000"
 )
+#: Mainnet's genesis header; its hash against B_0 is its hashGenesisBlock.
+MAIN_GENESIS_HEADER = (
+    "80610000010000000000000000000000000000000000000000000000000000000000000000000000"
+    "92d564a1b2aa736e192979a3b59716f4563231815bc86ea8108824dc180578d40000000000000000"
+    "000000000000000000000000000000000000000000000000c0627369ffff001f1b001000000000"
+)
+#: Testnet3's genesis header; its hash against B_0 is its hashGenesisBlock.
+TESTNET3_GENESIS_HEADER = (
+    "aab80100010000000000000000000000000000000000000000000000000000000000000000000000"
+    "92d564a1b2aa736e192979a3b59716f4563231815bc86ea8108824dc180578d40000000000000000"
+    "000000000000000000000000000000000000000000000000fc627369ffff001f1b001000000000"
+)
+#: The genesis header of each network a server can be started for, keyed by
+#: the node's chain name. A network is listed once its genesis block is mined
+#: for the CTA-SHA256 identity: the server refuses a genesis header whose
+#: digest misses its own nBits, and the node refuses a server whose genesis
+#: is not its hashGenesisBlock.
+GENESIS_HEADERS = {
+    "main": MAIN_GENESIS_HEADER,
+    "test": TESTNET3_GENESIS_HEADER,
+    "regtest": REGTEST_GENESIS_HEADER,
+}
+
+
+#: The port of each chain type's server in the C++ unit suite, as
+#: `CtamTestServerPort` in src/test/util/setup_common.cpp assigns them.
+UNIT_TEST_PORTS = {
+    "regtest": 8080,
+    "main": 8081,
+    "test": 8082,
+    "testnet4": 8083,
+    "signet": 8084,
+}
 
 
 class CtamUnavailable(Exception):
     """Raised when the sibling CTAM repo or seed blob isn't available, or the
     server fails to start."""
+
+
+class CtamNoGenesis(Exception):
+    """Raised for a network with no genesis header in GENESIS_HEADERS. Not a
+    CtamUnavailable: the server is there, the network's genesis is not."""
+
+
+#: Upstream public networks BNG keeps as Bitcoin defines them until its own
+#: public test network exists (doc/bng/gip/GIP-0008-bng-public-test-network).
+#: Their genesis is not mined for the CTA-SHA256 identity, and tests that need
+#: a server on one of them are skipped, not failed.
+DEFERRED_NETWORKS = {
+    "signet": "GIP-0008",
+    "testnet4": "GIP-0008",
+}
+
+
+class CtamDeferredNetwork(CtamNoGenesis):
+    """Raised for a network in DEFERRED_NETWORKS: a test needing it is skipped."""
+
+
+def genesis_header(chain: str) -> str:
+    """The genesis header a server for `chain` starts from; raise CtamNoGenesis without one."""
+    header = GENESIS_HEADERS.get(chain or "main")
+    if header is None and chain in DEFERRED_NETWORKS:
+        raise CtamDeferredNetwork(
+            f"{chain} is an upstream public network, deferred to {DEFERRED_NETWORKS[chain]}: "
+            f"no CTAM server is started for it until BNG's own public test network replaces it"
+        )
+    if header is None:
+        raise CtamNoGenesis(
+            f"no CTAM genesis header for {chain or 'main'}: its genesis block is not mined for the "
+            f"CTA-SHA256 identity yet, so no server can start for it (networks with one: "
+            f"{', '.join(sorted(GENESIS_HEADERS))})"
+        )
+    return header
 
 
 def find_ctam_repo() -> Path:
@@ -106,7 +175,8 @@ def port_in_use(host: str, port: int) -> bool:
         return sock.connect_ex((host, port)) == 0
 
 
-def ctam_command(repo: Path, state_dir: str, host: str, port: int, data_dir: bool = True) -> list[str]:
+def ctam_command(repo: Path, state_dir: str, host: str, port: int, data_dir: bool = True,
+                 chain: str = "regtest") -> list[str]:
     binary = find_server_binary(repo)
     if binary is None:
         raise CtamUnavailable(f"the ctam binary was not found; set {CTAM_SERVER_BIN_ENV}")
@@ -114,7 +184,7 @@ def ctam_command(repo: Path, state_dir: str, host: str, port: int, data_dir: boo
         str(binary),
         "--n", str(CTAM_N),
         "--blob", str(find_seed_blob(repo)),
-        "--genesis-header", REGTEST_GENESIS_HEADER,
+        "--genesis-header", genesis_header(chain),
         "--host", host, "--port", str(port), "--quiet",
     ]
     if data_dir:
@@ -257,7 +327,8 @@ class CtamServer:
 
 def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
                       repo: Path | None = None, ready_retries: int = 240,
-                      state_dir: str | Path | None = None, data_dir: bool = True) -> CtamServer:
+                      state_dir: str | Path | None = None, data_dir: bool = True,
+                      chain: str = "regtest") -> CtamServer:
     """Spawn a CTAM server on host:port; block until healthy.
 
     With `data_dir`, the server writes its snapshots under `state_dir` and
@@ -265,9 +336,14 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
     server keeps everything in memory, and a reset forgets every block but
     genesis -- what a test suite that resets between cases needs.
 
-    Raises CtamUnavailable if the repo or seed blob is missing or the server
-    doesn't become healthy in time.
+    `chain` is the node's network ("main" or "" for mainnet); the server
+    starts from that network's genesis header.
+
+    Raises CtamNoGenesis for a network without a genesis header, and
+    CtamUnavailable if the repo or seed blob is missing or the server doesn't
+    become healthy in time.
     """
+    genesis_header(chain)
     repo = check_ctam_available(repo)
 
     # Refuse to start on an occupied port instead of racing for it: the new
@@ -288,7 +364,7 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
         Path(state_dir).mkdir(parents=True, exist_ok=True)
     log_path = Path(state_dir) / "ctam_server.log"
     url = f"http://{host}:{port}/"
-    command = ctam_command(repo, state_dir, host, port, data_dir)
+    command = ctam_command(repo, state_dir, host, port, data_dir, chain)
 
     # Append, not truncate: a state directory outlives the server that made it,
     # and a restart on the same directory keeps the earlier incarnations' logs.
@@ -322,6 +398,15 @@ def _main() -> int:
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--repo-root", help="Path to the sibling ctam repo (default: CTAM_REPO_ROOT env or sibling autodetect)")
+    parser.add_argument("--chain", default="regtest",
+                        help=f"The network whose genesis the server starts from: {', '.join(sorted(GENESIS_HEADERS))}.")
+    parser.add_argument("--all-chains", action="store_true",
+                        help="With --background: start one server per chain type on the unit suite's ports "
+                             f"({', '.join(f'{c} {p}' for c, p in UNIT_TEST_PORTS.items())}) and print one "
+                             "line per server. --port and --chain are ignored.")
+    parser.add_argument("--state-dir",
+                        help="Keep the server's snapshots and log here, and keep them after it stops "
+                             "(default: a fresh temporary directory, removed on stop).")
     parser.add_argument("--no-data-dir", action="store_true",
                         help="Keep everything in memory, so POST /admin/reset forgets every block but genesis "
                              "(used by run-all-tests.sh for the C++ unit tests).")
@@ -333,9 +418,35 @@ def _main() -> int:
     args = parser.parse_args()
 
     repo = Path(args.repo_root) if args.repo_root else None
+    if args.all_chains:
+        if not args.background:
+            parser.error("--all-chains needs --background")
+        started = []
+        try:
+            for chain, port in UNIT_TEST_PORTS.items():
+                if chain not in GENESIS_HEADERS:
+                    # ctest skips the suites on a deferred network; any other
+                    # would fail at setup, naming the reason.
+                    reason = (f"deferred to {DEFERRED_NETWORKS[chain]}" if chain in DEFERRED_NETWORKS
+                              else "its genesis block is not mined for the CTA-SHA256 identity yet")
+                    print(f"note: no CTAM server for {chain}: {reason}", file=sys.stderr)
+                    continue
+                server = start_ctam_server(host=args.host, port=port, repo=repo,
+                                           data_dir=not args.no_data_dir, chain=chain)
+                started.append(server)
+                print(f"CHAIN={chain} PID={server.process.pid} URL={server.url} "
+                      f"STATE_DIR={server.state_dir} LOG={server.log_path}", flush=True)
+        except (CtamUnavailable, CtamNoGenesis) as exc:
+            for server in started:
+                server.stop()
+            print(f"error: {exc}", file=sys.stderr)
+            return 1
+        return 0
     try:
-        server = start_ctam_server(host=args.host, port=args.port, repo=repo, data_dir=not args.no_data_dir)
-    except CtamUnavailable as exc:
+        server = start_ctam_server(host=args.host, port=args.port, repo=repo,
+                                   state_dir=args.state_dir, data_dir=not args.no_data_dir,
+                                   chain=args.chain)
+    except (CtamUnavailable, CtamNoGenesis) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 
@@ -343,8 +454,13 @@ def _main() -> int:
         print(f"PID={server.process.pid} URL={server.url} STATE_DIR={server.state_dir} LOG={server.log_path}")
         return 0
 
-    print(f"CTAM server running at {server.url} (log: {server.log_path})")
-    print("Press Ctrl+C to stop.")
+    print(f"CTAM server running at {server.url} (log: {server.log_path})", flush=True)
+    print("Press Ctrl+C to stop.", flush=True)
+
+    def _interrupt(_signum, _frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _interrupt)
     try:
         while server.process.poll() is None:
             time.sleep(0.5)

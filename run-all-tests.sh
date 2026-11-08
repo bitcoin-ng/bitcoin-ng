@@ -9,14 +9,11 @@
 #
 # CTAM coverage is folded into both categories (CTAM mining is used by
 # default everywhere now, so it is no longer a separate test category):
-#   - cpp-unit-tests: almost every TestingSetup-derived unit test now mines
-#     through CTAM too, and ctest invokes test_bitcoin once per suite as
-#     separate processes with fixed args (no way to inject -ctamresturl per
-#     test via ctest), so this script starts one CTAM daemon at the default
-#     -ctamresturl (127.0.0.1:8080) before running ctest and stops it after.
-#     ctam_rest_client_tests no longer has an opt-in -ctam flag at all — it's
-#     registered exactly like every other suite and just runs as part of the
-#     normal ctest pass, no longer reported as Skipped or invoked separately.
+#   - cpp-unit-tests: almost every TestingSetup-derived unit test mines
+#     through CTAM, and a CTAM server holds one network's chain, so this
+#     script starts one server per chain type on the ports the suites expect
+#     (regtest 8080, main 8081, testnet3 8082, testnet4 8083, signet 8084)
+#     before running ctest and stops them after.
 #   - functional-python-tests: every functional test needs a CTAM daemon to
 #     mine blocks. By default (CTAM_SERVER_MODE=auto) the test framework
 #     auto-provisions one CTAM daemon per node (see
@@ -129,20 +126,15 @@ run_ctest_dir() {
 	ctest --test-dir "$BNG_REPO_ROOT/$build_dir" --output-on-failure
 }
 
-CTAM_CPP_PID=""
-CTAM_CPP_STATE_DIR=""
-CTAM_CPP_URL=""
+# One CTAM server per chain type: a server holds one network's chain, and the
+# unit suites run on every network (CtamTestServerPort in
+# src/test/util/setup_common.cpp). Each output line of the bootstrap names one.
+CTAM_CPP_PIDS=""
+CTAM_CPP_STATE_DIRS=""
 
-# Almost every TestingSetup-derived cpp unit test now needs a live CTAM
-# daemon reachable at the default -ctamresturl (127.0.0.1:8080): ctest
-# invokes test_bitcoin once per suite as separate processes with fixed args,
-# so there's no way to inject a custom -ctamresturl per test through ctest.
-# One daemon on the default port, started before ctest runs and stopped
-# after, covers every invocation (they run sequentially, not in parallel).
 start_cpp_ctam_daemon() {
 	if [ "$CTAM_SERVER_MODE" = "manual" ]; then
-		CTAM_CPP_URL="$CTAM_REST_URL"
-		echo "Using manual CTAM daemon at $CTAM_CPP_URL for the cpp unit test suite..."
+		echo "Using manual CTAM daemon at $CTAM_REST_URL for every chain of the cpp unit test suite..."
 		return
 	fi
 
@@ -151,26 +143,25 @@ start_cpp_ctam_daemon() {
 		return
 	fi
 
-	echo "Starting a temporary CTAM daemon for the cpp unit test suite..."
-	bootstrap_out="$("$PYTHON_BIN" "$BNG_REPO_ROOT/test/ctam/ctam_server_bootstrap.py" --background --no-data-dir --port "${CPP_CTAM_PORT:-8080}" 2>&1)" || {
-		echo "CTAM daemon unavailable; cpp unit tests needing CTAM will fail to connect. Details: $bootstrap_out" >&2
+	echo "Starting one CTAM server per chain type for the cpp unit test suite..."
+	bootstrap_out="$("$PYTHON_BIN" "$BNG_REPO_ROOT/test/ctam/ctam_server_bootstrap.py" --background --no-data-dir --all-chains 2>&1)" || {
+		echo "CTAM servers unavailable; cpp unit tests needing CTAM will fail to connect. Details: $bootstrap_out" >&2
 		return
 	}
-	CTAM_CPP_PID=$(printf '%s\n' "$bootstrap_out" | sed -n 's/.*PID=\([^ ]*\).*/\1/p')
-	CTAM_CPP_URL=$(printf '%s\n' "$bootstrap_out" | sed -n 's/.*URL=\([^ ]*\).*/\1/p')
-	CTAM_CPP_STATE_DIR=$(printf '%s\n' "$bootstrap_out" | sed -n 's/.*STATE_DIR=\([^ ]*\).*/\1/p')
-	echo "CTAM daemon for cpp unit tests running at $CTAM_CPP_URL"
+	CTAM_CPP_PIDS=$(printf '%s\n' "$bootstrap_out" | sed -n 's/.*PID=\([^ ]*\).*/\1/p' | tr '\n' ' ')
+	CTAM_CPP_STATE_DIRS=$(printf '%s\n' "$bootstrap_out" | sed -n 's/.*STATE_DIR=\([^ ]*\).*/\1/p' | tr '\n' ' ')
+	printf '%s\n' "$bootstrap_out" | sed -n 's/^CHAIN=\([^ ]*\) .*URL=\([^ ]*\).*/  \1: \2/p'
 }
 
 stop_cpp_ctam_daemon() {
-	if [ -n "$CTAM_CPP_PID" ]; then
-		kill "$CTAM_CPP_PID" 2>/dev/null || true
-	fi
-	if [ -n "$CTAM_CPP_STATE_DIR" ]; then
-		rm -rf "$CTAM_CPP_STATE_DIR"
-	fi
-	CTAM_CPP_PID=""
-	CTAM_CPP_STATE_DIR=""
+	for pid in $CTAM_CPP_PIDS; do
+		kill "$pid" 2>/dev/null || true
+	done
+	for dir in $CTAM_CPP_STATE_DIRS; do
+		rm -rf "$dir"
+	done
+	CTAM_CPP_PIDS=""
+	CTAM_CPP_STATE_DIRS=""
 }
 
 run_cpp_unit_tests() {

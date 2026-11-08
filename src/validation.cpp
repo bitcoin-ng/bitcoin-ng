@@ -4504,7 +4504,11 @@ bool ChainstateManager::ProcessBlockHeader(const CBlockHeader& block, BlockValid
     if (!ContextualCheckBlockHeader(block, state, m_blockman, *this, pindexPrev,
                                     /*fCheckPOW=*/known_pow_hash == nullptr,
                                     known_pow_hash == nullptr ? &pow_hash : nullptr)) {
-        if (state.IsInvalid()) CacheRejectedHeaderPreimage(preimage);
+        // A header from too far in the future becomes valid as time passes, so
+        // its rejection is not remembered; every other invalid header is.
+        if (state.IsInvalid() && state.GetResult() != BlockValidationResult::BLOCK_TIME_FUTURE) {
+            CacheRejectedHeaderPreimage(preimage);
+        }
         return false;
     }
     if (known_pow_hash) pow_hash = *known_pow_hash;

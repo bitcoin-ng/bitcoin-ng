@@ -1,38 +1,28 @@
 #!/bin/sh
+# Copyright (c) 2026-present The BNG developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+#
+# Start a CTAM server for a local regtest node, in the foreground, until Ctrl+C.
+#
+# The server is started by test/ctam/ctam_server_bootstrap.py, as the test
+# suites start it: the Rust binary of the ctam repo (or CTAM_SERVER_BIN), with
+# regtest's genesis header and seed blob. Its snapshots stay in
+# CTAM_STATE_PATH across restarts.
+#
+# Environment:
+#   CTAM_REPO_ROOT   ctam checkout (default: the bootstrap's sibling autodetect)
+#   CTAM_SERVER_BIN  ctam binary to run instead of the repo's target/release/ctam
+#   CTAM_STATE_PATH  snapshot directory (default: $TMPDIR/ctam-bng-state)
+#   CTAM_PORT        port (default: 8080)
 set -eu
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-CTAM_REPO_ROOT="${CTAM_REPO_ROOT:-$SCRIPT_DIR/../../ctam}"
 CTAM_STATE_PATH="${CTAM_STATE_PATH:-${TMPDIR:-/tmp}/ctam-bng-state}"
 CTAM_PORT="${CTAM_PORT:-8080}"
-RUST_LOG="${RUST_LOG:-debug}"
+PYTHON_BIN="${PYTHON_BIN:-python3}"
 
-if [ ! -d "$CTAM_REPO_ROOT" ]; then
-	echo "CTAM repo not found at: $CTAM_REPO_ROOT" >&2
-	exit 1
-fi
-
-mkdir -p "$CTAM_STATE_PATH"
-
-echo "Starting CTAM from: $CTAM_REPO_ROOT"
-echo "CTAM state path: $CTAM_STATE_PATH"
-echo "CTAM URL: http://127.0.0.1:$CTAM_PORT/"
-echo "RUST_LOG: $RUST_LOG"
-
-cd "$CTAM_REPO_ROOT"
-
-if [ -x "$CTAM_REPO_ROOT/target/debug/ctam" ]; then
-	exec env RUST_LOG="$RUST_LOG" \
-		"$CTAM_REPO_ROOT/target/debug/ctam" \
-		--serve rest \
-		--state-path "$CTAM_STATE_PATH" \
-		--port "$CTAM_PORT"
-fi
-
-exec env RUST_LOG="$RUST_LOG" \
-	cargo run \
-	--manifest-path "$CTAM_REPO_ROOT/Cargo.toml" \
-	-- \
-	--serve rest \
-	--state-path "$CTAM_STATE_PATH" \
-	--port "$CTAM_PORT"
+exec "$PYTHON_BIN" "$SCRIPT_DIR/test/ctam/ctam_server_bootstrap.py" \
+	--port "$CTAM_PORT" \
+	--state-dir "$CTAM_STATE_PATH" \
+	${CTAM_REPO_ROOT:+--repo-root "$CTAM_REPO_ROOT"}

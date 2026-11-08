@@ -1,10 +1,8 @@
 # Hand classification, read by tools/overview.py. One row per failing test that was looked at.
-# class overrides the automatic one while the test fails; cost is cheap | medium | deep;
-# cause is a root cause in causes.md. Delete a row once its test passes.
-test	class	cost	cause	note
-bench_sanity_check	FIXTURE	medium	old-header-fixtures	checkblock.cpp deserializes block 413567 in the old header layout
-bloom_tests	FIXTURE	medium	old-header-fixtures	hard-coded mainnet blocks in the old header layout; merkle roots no longer extract
-merkleblock_tests	FIXTURE	medium	old-header-fixtures	same blocks as bloom_tests
-validation_chainstate_tests	FIXTURE	medium	assumeutxo-hashes	regtest's assumeutxo block hashes (heights 110, 200, 299) predate CTAM hashing
-validation_chainstatemanager_tests	FIXTURE	medium	assumeutxo-hashes	same, plus loadblockindex candidates that follow from the snapshot
-miner_tests	CLIENT	medium	no-lineage-on-checkblock	checkBlock(check_pow) sends a header whose parent the server lacks; expects high-hash
+# class fills in a failure the rules leave UNKNOWN; with a match pattern (a regex on the
+# signature) it overrides any failure that matches, so earlier runs keep their own class.
+# cost is cheap | medium | deep; cause is a heading in causes.md. Delete a row once its test passes.
+test	class	cost	cause	match	note
+miner_tests	INFRA	deep	unit-server-is-regtest-only	high-hash.*parent-not-connected	runs on mainnet parameters; the unit server holds regtest's genesis only
+validation_chainstate_tests	FIXTURE	medium	assumeutxo-hashes	exceeds the threshold	JUnit output truncated; the full log shows ActivateSnapshot refusing the height-110 hash
+validation_chainstatemanager_tests	FIXTURE	medium	assumeutxo-hashes	exceeds the threshold	same

@@ -404,6 +404,25 @@ def ctam_port(n):
     return p2p_port(n) + PORT_RANGE * 3
 
 
+def ctam_network_port(n):
+    """The port of node n's CTAM server for a network other than the test's own."""
+    return p2p_port(n) + PORT_RANGE * 4
+
+
+def network_from_args(args):
+    """The network a node's command-line arguments select, by the node's chain
+    name ("main", "test", "testnet4", "signet", "regtest"), or None if they
+    select none."""
+    flags = {"-testnet": "test", "-testnet4": "testnet4", "-signet": "signet", "-regtest": "regtest"}
+    for arg in args:
+        name, _, value = arg.partition("=")
+        if name == "-chain" and value:
+            return value
+        if name in flags and value in ("", "1"):
+            return flags[name]
+    return None
+
+
 def rpc_url(datadir, i, chain, rpchost):
     rpc_u, rpc_p = get_auth_cookie(datadir, chain)
     host = '127.0.0.1'

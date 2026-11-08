@@ -13,7 +13,8 @@ Two inputs, one per suite:
 Each test gets a theme (what it exercises), a status, and for a failure an
 error class and a one-line signature. The classes are those of
 `../error-classes.md`; `classify()` assigns them by matching the signature,
-and `../ledger.tsv` fills in by hand what the rules leave UNKNOWN.
+and `../ledger.tsv` fills in by hand what the rules leave UNKNOWN, or, where
+a row gives a `match` pattern, overrides any failure whose signature matches.
 
     overview.py unit --junit unit.xml --out data/RUN-unit.tsv
     overview.py functional --csv f.csv --tmpdir DIR --out data/RUN-functional.tsv
@@ -114,7 +115,8 @@ RULES: list[tuple[str, str]] = [
     ("CLIENT", r"parent-not-connected|ctam-state-mismatch|lineage"),
     ("PARAMS", r"RETARGET_INTERVAL|nPowTargetTimespan|DifficultyAdjustmentInterval|cache.*199"),
     ("CONSENSUS", r"bad-ctam|bad-diffbits|high-hash|chainwork|bad-major"),
-    ("INFRA", r"ModuleNotFoundError|ImportError|No such file|Address already in use|"
+    ("INFRA", r"no CTAM genesis header|CTAM genesis check failed|No CTAM server at|"
+              r"ModuleNotFoundError|ImportError|No such file|Address already in use|"
               r"FileNotFoundError|bootstrap"),
 ]
 
@@ -144,7 +146,10 @@ def load_ledger() -> dict[str, dict[str, str]]:
 
 def apply_ledger(row: dict) -> dict:
     entry = load_ledger().get(row["test"])
-    if entry and row["status"] != "pass" and row["class"] == "UNKNOWN" and entry.get("class"):
+    if not entry or row["status"] == "pass" or not entry.get("class"):
+        return row
+    pattern = (entry.get("match") or "").strip()
+    if (pattern and re.search(pattern, row["signature"])) or (not pattern and row["class"] == "UNKNOWN"):
         row["class"] = entry["class"]
     return row
 
@@ -166,7 +171,7 @@ def read_unit(junit: Path) -> list[dict]:
         if status != "pass" and not signature:
             tail = [l for l in out.splitlines() if l.strip()][-1:]
             signature = normalize(tail[0]) if tail else "no output"
-        context = " ".join(l for l in out.splitlines() if re.search(r"\b(Error|Exception):", l))
+        context = " ".join(l for l in out.splitlines() if re.search(r"\b(Error|Exception):|\[error\]", l))
         rows.append(apply_ledger({
             "test": name, "theme": unit_theme(name), "status": status,
             "seconds": f"{float(case.get('time', 0)):.1f}", "failed_cases": str(len(errors)),
@@ -180,11 +185,15 @@ def failure_signature(log: Path) -> str:
     if not log.exists():
         return "no test_framework.log"
     lines = log.read_text(encoding="utf8", errors="replace").splitlines()
-    for i, l in enumerate(lines):
-        if re.search(r"(Assertion|JSONRPC|Error|Exception)\b.*:", l) and "Traceback" not in l \
-                and not l.lstrip().startswith("File "):
-            if re.search(r"\b(ERROR|Error|Exception|assert)", l):
-                return normalize(l.split(" | ", 1)[-1] if " | " in l else l)
+    # The framework logs "TestFramework (ERROR): ..." and then the traceback;
+    # the line that says what failed is the exception at the traceback's end.
+    exception = re.compile(r"^[\w.]*(Error|Exception|Exit|Interrupt)\b.*")
+    found = [l.strip() for l in lines if exception.match(l.strip())]
+    if found:
+        return normalize(found[0])
+    errors = [l for l in lines if "(ERROR)" in l and not l.rstrip().endswith(":")]
+    if errors:
+        return normalize(errors[0].split("(ERROR): ", 1)[-1])
     tail = [l for l in lines if l.strip()][-1:]
     return normalize(tail[0]) if tail else "empty log"
 
@@ -252,9 +261,11 @@ def stats(rows: list[dict], previous: list[dict] | None) -> str:
     if previous is not None:
         before = {r["test"]: r["status"] for r in previous}
         fixed = [r["test"] for r in rows if r["status"] == "pass" and before.get(r["test"], "pass") != "pass"]
-        broke = [r["test"] for r in rows if r["status"] != "pass" and before.get(r["test"]) == "pass"]
-        out.append(f"Against the previous run: {len(fixed)} now pass, {len(broke)} now fail.\n")
-        for label, names in (("Now pass", fixed), ("Now fail", broke)):
+        broke = [r["test"] for r in rows if r["status"] in ("fail", "timeout") and before.get(r["test"]) == "pass"]
+        skipped = [r["test"] for r in rows if r["status"] == "skip" and before.get(r["test"], "skip") != "skip"]
+        out.append(f"Against the previous run: {len(fixed)} now pass, {len(broke)} now fail, "
+                   f"{len(skipped)} now skipped.\n")
+        for label, names in (("Now pass", fixed), ("Now fail", broke), ("Now skipped", skipped)):
             if names:
                 out.append(f"{label}: " + ", ".join(f"`{x}`" for x in names) + "\n")
     return "\n".join(out)

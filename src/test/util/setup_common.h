@@ -293,13 +293,23 @@ std::unique_ptr<T> MakeNoLogFileContext(const ChainType chain_type = ChainType::
 CBlock getBlock13b8a();
 
 /**
+ * The CTAM server a unit test on `chain` talks to. A server holds one
+ * network's chain, so each chain type has its own port: regtest 8080, main
+ * 8081, testnet3 8082, testnet4 8083, signet 8084. run-all-tests.sh starts
+ * one server per port; -ctamresturl on the command line overrides them all.
+ */
+uint16_t CtamTestServerPort(ChainType chain);
+std::string CtamTestServerUrl(ChainType chain);
+
+/**
  * Splice the BNG-only header fields into a serialized Bitcoin Core block so it
  * can be deserialized as a CBlock.
  *
  * Core's stored test vectors carry an 80-byte header; BNG's is
- * BNG_HEADER_V2_SIZE bytes. Only the byte count has to be right: these vectors
- * are standalone blocks that never connect to a parent, so nothing derives a
- * CTA-SHA256 id for them or checks the spliced-in fields.
+ * BNG_HEADER_V2_SIZE bytes, in CBlockHeader's order, nonce first. The legacy
+ * fields keep their values; the BNG-only ones are fixed. These vectors are
+ * standalone blocks that never connect to a parent, so nothing derives a
+ * CTA-SHA256 id for them or checks the spliced-in values.
  */
 std::vector<std::byte> BngBlockVectorFromLegacyBytes(std::span<const std::byte> legacy_block);
 std::vector<std::byte> BngBlockVectorFromLegacyHex(std::string_view legacy_hex);

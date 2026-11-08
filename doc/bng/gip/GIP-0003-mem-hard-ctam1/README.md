@@ -2,50 +2,31 @@
 
 **Status**: architecture
 **Created**: 2026-11-08
-**Succeeds**: [`../GIP-0003-dual-mining-difficulty/`](../GIP-0003-dual-mining-difficulty/README.md)
+**Succeeds**: [`../archived/GIP-0003-dual-mining-difficulty/`](../archived/GIP-0003-dual-mining-difficulty/README.md)
 
 ---
 
-This directory continues GIP-0003 after the node moved from the archive CTAM server, with its
-trunk, branches and rewinds, to the CTAM server 1.0. Work for it happens on the branch
-`feat/GIP-0003-mem-hard-ctam1`.
+GIP-0003 prices a BNG block in two currencies: energy, as `nBits`, and memory, as
+`nMajorWorkCtxSize`. A block's id is its CTA-SHA256 digest, taken against the state its parent
+left in the CTAM server. This directory describes GIP-0003 as it runs on the CTAM server 1.0,
+the Rust `ctam` binary. Work for it happens on the branch `feat/GIP-0003-mem-hard-ctam1`.
 
-## What changed underneath
+- [`architecture/`](architecture/README.md): epochs and the two dials, the epoch boundary, the
+  header and the block identity, and how the node uses the server. It also says what changed from
+  the archive server.
+- [`reference-ctam-1.0-behavior.md`](reference-ctam-1.0-behavior.md): what the node can rely on
+  from the CTAM server 1.0, and what that changes for GIP-0003, in one page.
+- [`STATUS.md`](STATUS.md): open work.
+- [`ChangeLog.md`](ChangeLog.md): what has landed.
+- [`api-update-and-consensus-sync.md`](api-update-and-consensus-sync.md): the work plan that
+  keeps the node in step with the server's contract and with its own tests.
+- [`tasks/`](tasks/kanban.yaml): the kanban board of work units that span more than one change.
+- [`tests/`](tests/README.md): test runs and their reports.
 
-The consensus of GIP-0003 is unchanged: two dials, `nBits` and `nMajorWorkCtxSize`, alternating by
-the parity of the parent's median time past, and a block id that is its CTA-SHA256 digest. What
-changed is how the node reaches the CTAM state a digest needs.
-
-- **The archive server** held one trunk that the node had to keep on its active chain: commit on
-  connect, rewind on disconnect, fast-forward on startup, and a resize call at the boundary. Most
-  of [`../GIP-0003-dual-mining-difficulty/architecture/`](../GIP-0003-dual-mining-difficulty/architecture/)
-  and most of its open items exist because of that trunk.
-- **The CTAM server 1.0** keeps the state every connected block leaves and never moves one. A
-  header is verified by connecting it to its parent, a fork is a second child, and a restart
-  connects what the server lacks. It has seven routes and serves no state. The first header of an
-  epoch carries the new memory size; there is no resize call. The contract is ctam's
-  `doc/proposals/CTAM-0009/README.md` and `doc/api/README.md`.
-
-The node's side of that move is the plan in
-[`../GIP-0003-dual-mining-difficulty/architecture/17-ctam-1-client.md`](../GIP-0003-dual-mining-difficulty/architecture/17-ctam-1-client.md).
-Its steps 1 to 5 are in the tree: the bootstrap, nonce first, the seven-route client, verifying by
-connect, mining by nonce ranges, starting by connecting what the server lacks, and one epoch
-length on every network. The bootstrap now starts the Rust `ctam` binary, or the one
-`CTAM_SERVER_BIN` names, and falls back to the Python prototype. Steps 6 and 7, the functional
-suite and the documents, are open.
-
-## What carries over
-
-- **Normative:** [`spec/`](../GIP-0003-dual-mining-difficulty/spec/) of the predecessor, except
-  where a section describes the trunk. Its rationale, analysis and ChangeLog stay where they are
-  as the record.
-- **Superseded:** the predecessor's architecture documents on the trunk, its write discipline,
-  locking around it, the chain rebuild and `trunk_hash`.
-- **Open work:** [`STATUS.md`](STATUS.md) here.
+The server's own contract is ctam's `doc/api/README.md`, and its model is ctam's `doc/wiki/`.
 
 ## How to write in this directory
 
-The predecessor's five rules apply unchanged
-([README](../GIP-0003-dual-mining-difficulty/README.md), "How to write in this directory"), with
-one addition: name ctam's documents by their path in the ctam repository, and do not link across
-repositories.
+Name ctam's documents by their path in the ctam repository, and do not link across repositories.
+The predecessor in `archived/` is a record, not a source: take nothing from it that the code or
+ctam's documents do not confirm.

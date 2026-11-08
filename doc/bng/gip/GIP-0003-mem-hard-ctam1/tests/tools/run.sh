@@ -5,7 +5,7 @@
 #
 # One run of one suite, recorded for a report.
 #
-#   run.sh unit                 every ctest suite, serially, against one ctam server
+#   run.sh unit                 every ctest suite, serially, against one ctam server per chain type
 #   run.sh functional [ARGS...] test_runner.py; ARGS pass through (-j N, test names)
 #
 # Writes reports/data/<RUN>-<suite>.tsv and prints the run id, the commits of
@@ -32,10 +32,10 @@ start=$(date +%s)
 
 case "$SUITE" in
 unit)
-	boot="$("$PYTHON" "$BNG_ROOT/test/ctam/ctam_server_bootstrap.py" --background --no-data-dir --port "${CPP_CTAM_PORT:-8080}")"
-	pid=$(printf '%s\n' "$boot" | sed -n 's/.*PID=\([^ ]*\).*/\1/p')
-	trap 'kill "$pid" 2>/dev/null || true' EXIT
-	ctest --test-dir "$BUILD_DIR" --timeout 900 --output-on-failure \
+	boot="$("$PYTHON" "$BNG_ROOT/test/ctam/ctam_server_bootstrap.py" --background --no-data-dir --all-chains)"
+	pids=$(printf '%s\n' "$boot" | sed -n 's/.*PID=\([^ ]*\).*/\1/p' | tr '\n' ' ')
+	trap 'kill $pids 2>/dev/null || true' EXIT
+	ctest --test-dir "$BUILD_DIR" --timeout 900 --output-on-failure --test-output-size-failed 8000000 \
 		--output-junit "$WORK_DIR/unit.xml" > "$WORK_DIR/ctest.log" 2>&1 || true
 	"$PYTHON" "$TESTS_DIR/tools/overview.py" unit --junit "$WORK_DIR/unit.xml" --out "$OUT"
 	;;
@@ -50,6 +50,9 @@ functional)
 	fi
 	"$PYTHON" "$TESTS_DIR/tools/overview.py" functional --csv "$WORK_DIR/results.csv" \
 		--tmpdir "$(ls -d "$WORK_DIR"/tmp/test_runner_* | head -1)" --out "$OUT"
+	# A test that needs two searches at once on one server shows here: the
+	# node gives up a search the server answers with already-mining.
+	echo "already-mining: $(grep -rl 'already-mining' "$WORK_DIR"/tmp 2>/dev/null | sed 's#.*/test_runner_[^/]*/\([^/]*\)/.*#\1#' | sort -u | wc -l | tr -d ' ') test(s)"
 	;;
 *)
 	echo "unknown suite: $SUITE" >&2; exit 2 ;;
