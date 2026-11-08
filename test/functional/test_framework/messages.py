@@ -773,10 +773,9 @@ class CBlockHeader:
         """Return the block id as hex string.
 
         A BNG block's id is its proof-of-work hash: the CTA-SHA256 digest of
-        the header replayed against its parent's CTAM state (GIP-0003,
-        `spec/03-block-identity.md`). It is not derivable from the header bytes
-        alone, so this asks a CTAM daemon — which means the parent has to be
-        reachable from one of the test's nodes.
+        the header against its parent's context. It is not derivable from the
+        header bytes alone, so this asks a ctam server, which means the parent
+        has to be known to one of the test's nodes or to the block solver.
         """
         from .ctam_block_solver import block_pow_hash_hex
         return block_pow_hash_hex(self)
@@ -847,8 +846,8 @@ class CBlock(CBlockHeader):
 
     def is_valid(self):
         # Structural validity only. BNG's proof of work is the CTA-SHA256
-        # digest of the header replayed against the parent's CTAM state
-        # (GIP-0003), not this header's SHA256d identity hash, so there is
+        # digest of the header against its parent's context, not this
+        # header's SHA256d hash, so there is
         # nothing here to compare against target(nBits) — an identity hash is
         # never measured against the work target. A caller that needs the proof
         # checked has to put the block to a node.
@@ -860,9 +859,9 @@ class CBlock(CBlockHeader):
         return True
 
     def solve(self):
-        # BNG proof of work is CTA-SHA256 over the canonical 119-byte header.
-        # The functional framework configures this callback after starting the
-        # per-node CTAM daemons; there is deliberately no SHA256d fallback.
+        # BNG proof of work is CTA-SHA256 over the 119-byte header. The
+        # functional framework configures the solver after starting the
+        # per-node ctam servers; there is deliberately no SHA256d fallback.
         from .ctam_block_solver import solve_ctam_block
         solve_ctam_block(self)
 

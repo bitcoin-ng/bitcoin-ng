@@ -48,15 +48,12 @@ from .util import (
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "ctam"))
 from ctam_server_bootstrap import (  # noqa: E402
     CtamUnavailable,
-    ctam_status,
+    ctam_blocks,
+    ctam_info,
     port_in_use,
     start_ctam_server,
 )
-from test_framework.ctam_trunk_identity import (  # noqa: E402
-    compute_ctam_s0,
-    ctam_status_network_matches,
-    ctam_status_s0,
-)
+from test_framework.ctam_network_identity import compute_ctam_s0  # noqa: E402
 
 
 class TestStatus(Enum):
@@ -540,99 +537,38 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         raise NotImplementedError
 
     def ctam_url(self, node_index: int) -> str:
-        """The CTAM REST endpoint node_index mines and verifies against.
+        """The ctam server node_index mines and verifies against.
 
-        Tests that shell out to a BNG tool which needs to compute proof of work
-        of its own (`bitcoin-util grind`) have to hand it this node's daemon:
-        the digest is replayed against that daemon's trunk (GIP-0004), so any
-        other endpoint would be proving work over the wrong chain.
+        Tests that shell out to a BNG tool which computes proof of work of its
+        own (`bitcoin-util grind`) hand it this node's server: a block's hash
+        is its digest against its parent's context, and only the node's own
+        server holds that parent connected.
         """
         return self._ctam_urls[node_index]
 
-    def ctam_status(self, node_index: int) -> dict:
-        """GET /status from the CTAM server node_index mines against."""
-        return ctam_status(self.ctam_url(node_index))
-
-    def ctam_trunk_hash(self, node_index: int) -> str:
-        """The identity of the trunk state node_index's CTAM server is in.
-
-        This is the observation the suite did not have before CTAM 0.7.0, and
-        the reason several verdicts in the functional tracker were reached by
-        elimination rather than by looking. A BNG block id is a CTA-SHA256
-        digest taken *against a trunk state*, so a digest alone says nothing
-        until you can name the state it was taken against.
-
-        It moves on every commit -- checkpointed or not -- and on nothing else,
-        and it never repeats. So:
-
-        - equal across a restart means the node came back to the same state;
-        - equal across an operation means the trunk did not move;
-        - equal at height N before and after a rewind means the rewind landed
-          where it did last time;
-        - a count of distinct values is a count of trunk mutations, derived
-          from the engine rather than from a counter the node keeps itself.
-
-        BNG can *compute* exactly one value of it -- S0, via
-        assert_ctam_initial_state() -- and must never try to derive another.
-
-        See doc/bng/gip/GIP-0003-dual-mining-difficulty/tests/trunk-hash-test-reaudit.md
-        """
-        return self.ctam_status(node_index)["trunk_hash"]
-
-    def assert_ctam_initial_state(self, node_index: int):
-        """Assert node_index's CTAM server holds the initial trunk state S0.
-
-        Also proves the server is configured for *this network*: the seed blob
-        digest and the blob-vs-zeros fill are both S0 inputs, so a server with a
-        different seed blob does not compare equal. Two such nodes used to both
-        look like they "had the zero state" while deriving different block ids.
-
-        Note the limit: this says "nothing committed since the last reset", not
-        "nothing ever committed" -- a reset at the same context size reproduces
-        the same S0. It is a statement about state, never about history.
-        """
-        status = self.ctam_status(node_index)
-        assert ctam_status_s0(status), (
-            f"node{node_index}'s CTAM server is not at the initial trunk state: "
-            f"trunk_hash={status.get('trunk_hash')} "
-            f"expected={compute_ctam_s0(status['resize_seed_blob_sha256'], status['init_b0_with_random_blob_seed'])} "
-            f"bng_height={status.get('bng_height')} "
-            f"bng_block_hash={status.get('bng_block_hash')}"
-        )
+    def ctam_info(self, node_index: int) -> dict:
+        """GET /info from the ctam server node_index mines against."""
+        return ctam_info(self.ctam_url(node_index))
 
     def assert_ctam_at_genesis(self, node_index: int):
-        """Assert node_index's CTAM server holds S1: genesis committed, nothing else.
+        """Assert node_index's ctam server is on this network and holds genesis alone.
 
-        This is the precondition a *started* node satisfies, not
-        assert_ctam_initial_state(). Genesis is an ordinary block -- mined,
-        CTA-hashed and committed like every other block
-        (spec/08-genesis-and-height-zero.md §7) -- so connecting it moves the
-        trunk one commit off S0 before any test has run a line.
-
-        S1's value cannot be computed here: it chains over a digest of the delta
-        genesis's commit applied. What is assertable is the pair that names the
-        state -- this network's S0 as the origin the chain started from, and a
-        checkpoint at genesis -- plus the fact that the identity did move, which
-        is what says genesis was committed rather than merely connected.
+        `GET /info` carries the network identity, which is computed from this
+        network's chain parameters and compared, and the genesis hash, which
+        must be the node's block 0. `GET /blocks` must list one block, genesis,
+        as the only tip. Returns the `GET /info` answer.
         """
-        status = self.ctam_status(node_index)
-        assert ctam_status_network_matches(status), (
-            f"node{node_index}'s CTAM server is not on this network: "
-            f"network_s0_hash={status.get('network_s0_hash')} "
-            f"expected={compute_ctam_s0()}"
+        info = self.ctam_info(node_index)
+        assert info["network_s0_hash"] == compute_ctam_s0(), (
+            f"node{node_index}'s ctam server is not on this network: "
+            f"network_s0_hash={info.get('network_s0_hash')} expected={compute_ctam_s0()}"
         )
         genesis_hash = self.nodes[node_index].getblockhash(0)
-        assert (status.get("bng_height"), status.get("bng_block_hash")) == (0, genesis_hash), (
-            f"node{node_index}'s CTAM server is not checkpointed at genesis: "
-            f"bng_height={status.get('bng_height')} "
-            f"bng_block_hash={status.get('bng_block_hash')} expected {genesis_hash}"
-        )
-        assert status["trunk_hash"] != status["network_s0_hash"], (
-            f"node{node_index}'s CTAM server carries a genesis checkpoint but still reports "
-            "the network identity as its position, so genesis's commit did not chain the "
-            "trunk identity"
-        )
-        return status
+        assert_equal(info["genesis"], genesis_hash)
+        blocks = ctam_blocks(self.ctam_url(node_index))
+        assert_equal((blocks["blocks"], blocks["branches"]), (1, 1))
+        assert_equal(blocks["tips"], [{"hash": genesis_hash, "nHeight": 0}])
+        return info
 
     def _provision_ctam_server(self, node_index: int, *, state_dir=None) -> str:
         """Return the -ctamresturl value for node_index, spawning a per-node
@@ -683,11 +619,10 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         """Take node_index's CTAM daemon down, leaving its bitcoind running.
 
         kill=True sends SIGKILL instead of the SIGINT shutdown, so the daemon
-        never gets to flush -- the crash case. wipe_state=True additionally
-        removes the persisted state directory, so a later
-        start_ctam_server_for() comes back at the genesis zero state with no
-        rewind history, which is the harshest thing the node's reconcile can
-        be handed.
+        never gets to write the snapshots still queued -- the crash case.
+        wipe_state=True additionally removes the data directory, so a later
+        start_ctam_server_for() comes back holding genesis alone and the node
+        has to connect its whole chain again.
         """
         server = self.ctam_server(node_index)
         if kill and server.process.poll() is None:
@@ -717,9 +652,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                             wipe_state: bool = False) -> str:
         """Stop and start node_index's CTAM daemon on the same port and state dir.
 
-        bitcoind keeps running throughout, so this exercises the steady-state
-        repair path (m_dirty -> EnsureCtamAlignedTo) rather than the startup
-        reconcile.
+        bitcoind keeps running throughout, so this exercises the node's
+        missing-lineage repair on its next connect rather than its startup
+        reconciliation.
         """
         state_dir = self.stop_ctam_server(node_index, kill=kill, wipe_state=wipe_state)
         return self.start_ctam_server_for(node_index, state_dir=state_dir)

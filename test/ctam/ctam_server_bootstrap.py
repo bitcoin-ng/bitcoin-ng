@@ -140,9 +140,63 @@ def ctam_request(url: str, path: str, payload=None, *, method: str | None = None
         return json.loads(response.read().decode("utf-8"))
 
 
+class CtamRefused(Exception):
+    """A ctam route answered with an error: `status`, and the `code` and body it carried."""
+
+    def __init__(self, status: int, body: dict):
+        super().__init__(f"{status} {body.get('code')}: {body.get('error')}")
+        self.status = status
+        self.code = body.get("code")
+        self.body = body
+
+
+def ctam_call(url: str, path: str, payload=None, *, method: str | None = None):
+    """One ctam REST call; an error answer raises CtamRefused with its code."""
+    try:
+        return ctam_request(url, path, payload, method=method)
+    except HTTPError as exc:
+        raw = exc.read().decode("utf-8", errors="replace")
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = {"error": raw}
+        raise CtamRefused(exc.code, body) from None
+
+
 def ctam_info(url: str):
     """GET /info for the server at url."""
-    return ctam_request(url, "info")
+    return ctam_call(url, "info")
+
+
+def ctam_blocks(url: str):
+    """GET /blocks: the block and branch counts and the tips, highest first."""
+    return ctam_call(url, "blocks")
+
+
+def ctam_context(url: str, block_hash: str):
+    """GET /blocks/{hash}/context, or None when the block is not connected."""
+    try:
+        return ctam_call(url, f"blocks/{block_hash}/context")
+    except CtamRefused as exc:
+        if exc.status == 404:
+            return None
+        raise
+
+
+def ctam_connect(url: str, header_hex: str):
+    """POST /blocks/connect; a refusal raises CtamRefused."""
+    return ctam_call(url, "blocks/connect", {"header_hex": header_hex})
+
+
+def ctam_mine(url: str, header_hex: str, nonce_start: int, nonce_end: int):
+    """POST /mine over [nonce_start, nonce_end]; a refusal raises CtamRefused."""
+    return ctam_call(url, "mine", {"header_hex": header_hex,
+                                   "nonce_start": nonce_start, "nonce_end": nonce_end})
+
+
+def ctam_reset(url: str):
+    """POST /admin/reset."""
+    return ctam_call(url, "admin/reset", {})
 
 
 def wait_for_health(url: str, retries: int = 80, delay: float = 0.25,

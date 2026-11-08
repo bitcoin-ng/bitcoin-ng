@@ -76,6 +76,7 @@ from test_framework.messages import (
     MAGIC_BYTES,
     sha256,
 )
+from test_framework.ctam_block_solver import CtamNoBlockId
 from test_framework.util import (
     assert_not_equal,
     MAX_NODES,
@@ -870,10 +871,22 @@ class P2PDataStore(P2PInterface):
          - if success is False: assert that the node's tip doesn't advance
          - if reject_reason is set: assert that the correct reject message is logged"""
 
+        # A block whose digest misses its target has no id: neither ctam nor the
+        # node names one. Sent unsolicited, it is never asked for by id, so it is
+        # not stored, and the tip cannot be it.
+        ids = {}
+        for block in blocks:
+            try:
+                ids[id(block)] = block.hash_int
+            except CtamNoBlockId:
+                if not force_send or success:
+                    raise
+                ids[id(block)] = None
         with p2p_lock:
             for block in blocks:
-                self.block_store[block.hash_int] = block
-                self.last_block_hash = block.hash_int
+                if ids[id(block)] is not None:
+                    self.block_store[ids[id(block)]] = block
+                    self.last_block_hash = ids[id(block)]
 
         reject_reason = [reject_reason] if reject_reason else []
         with node.assert_debug_log(expected_msgs=reject_reason):
@@ -897,7 +910,7 @@ class P2PDataStore(P2PInterface):
 
             if success:
                 self.wait_until(lambda: node.getbestblockhash() == blocks[-1].hash_hex, timeout=timeout)
-            else:
+            elif ids[id(blocks[-1])] is not None:
                 assert_not_equal(node.getbestblockhash(), blocks[-1].hash_hex)
 
     def send_txs_and_test(self, txs, node, *, success=True, reject_reason=None):
