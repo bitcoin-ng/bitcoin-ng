@@ -57,6 +57,14 @@ VERSIONBITS_TOP_BITS = 0x20000000
 VERSIONBITS_DEPLOYMENT_TESTDUMMY_BIT = 28
 DEFAULT_BLOCK_MIN_TX_FEE = 1 # default `-blockmintxfee` setting [sat/kvB]
 
+def set_bng_header_fields(block, tmpl):
+    """Fill the header fields BNG adds to Core's from a block template."""
+    block.hashHistoryMMRRoot = int(tmpl.get("historymmrroot", "0"), 16)
+    block.nMajorWorkCtxSize = tmpl.get("major_work_ctx_size", block.nMajorWorkCtxSize)
+    block.nMinorWorkRounds = tmpl.get("minor_work_rounds", block.nMinorWorkRounds)
+    block.nHeight = int(tmpl["height"])
+
+
 class MiningTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 3
@@ -223,6 +231,7 @@ class MiningTest(BitcoinTestFramework):
         block.hashPrevBlock = int(tmpl["previousblockhash"], 16)
         block.nTime = tmpl["curtime"]
         block.nBits = int(tmpl["bits"], 16)
+        set_bng_header_fields(block, tmpl)
         block.nNonce = 0
         block.vtx = [create_coinbase(height=int(tmpl["height"]))]
         block.hashMerkleRoot = block.calc_merkle_root()
@@ -429,6 +438,7 @@ class MiningTest(BitcoinTestFramework):
         block.hashPrevBlock = int(tmpl["previousblockhash"], 16)
         block.nTime = tmpl["curtime"]
         block.nBits = int(tmpl["bits"], 16)
+        set_bng_header_fields(block, tmpl)
         block.nNonce = 0
         block.vtx = [coinbase_tx]
         block.hashMerkleRoot = block.calc_merkle_root()

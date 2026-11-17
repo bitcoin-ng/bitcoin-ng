@@ -19,6 +19,11 @@ bytes reversed.) False by default. Intended for generation of
 standalone hash lists but safe to use with linearize-data.py, which will output
 the same data no matter which byte format is chosen.
 
+Each line of the list holds a block id and its header's preimage id, SHA256d
+over the header bytes. A block id is CTA-SHA256 against the parent's CTAM
+state, which `linearize-data.py` cannot compute from block files, so it finds
+each block by its preimage id.
+
 The `linearize-hashes` script requires a connection, local or remote, to a
 JSON-RPC server. Running `bitcoind` or `bitcoin-qt -server` will be sufficient.
 
@@ -37,7 +42,7 @@ will be printed.
 * `file_timestamp`: Set each file's last-accessed and last-modified times,
 respectively, to the current time and to the timestamp of the most recent block
 written to the script's blockchain.
-* `genesis`: The hash of the genesis block in the blockchain.
+* `genesis`: The block id of the genesis block in the blockchain.
 * `input`: bitcoind blocks/ directory containing blkNNNNN.dat
 * `hashlist`: text file containing list of block hashes created by
 linearize-hashes.py.

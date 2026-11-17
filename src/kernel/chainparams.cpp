@@ -703,23 +703,24 @@ public:
             {
                 // For use by fuzz target src/test/fuzz/utxo_snapshot.cpp
                 //
-                // STALE: this blockhash and the height-299 one below are still
-                // SHA256d values, from before the block id became the CTA-SHA256
-                // digest. Neither is reachable from the ctest suite (fuzz binary
-                // / feature_assumeutxo.py), so they were not regenerated in the
-                // unit-test pass; regenerate them from a 200- and 299-block
-                // CTAM-mined regtest chain before trusting either consumer.
+                // STALE: this blockhash is still a SHA256d value, from before
+                // the block id became the CTA-SHA256 digest. The fuzz binary
+                // is not in the ctest suite, so it was not regenerated;
+                // regenerate it from a 200-block CTAM-mined regtest chain
+                // before trusting the fuzz target.
                 .height = 200,
                 .hash_serialized = AssumeutxoHash{uint256{"17dcc016d188d16068907cdeb38b75691a118d43053b8cd6a25969419381d13a"}},
                 .m_chain_tx_count = 201,
                 .blockhash = consteval_ctor(uint256{"385901ccbd69dff6bbd00065d01fb8a9e464dede7cfe0372443884f9b1dcf6b9"}),
             },
             {
-                // For use by test/functional/feature_assumeutxo.py
+                // For use by test/functional/feature_assumeutxo.py. The UTXO
+                // set is Core's; blockhash is the CTA-SHA256 id of that test's
+                // chain at height 299, read from its dumptxoutset.
                 .height = 299,
                 .hash_serialized = AssumeutxoHash{uint256{"d2b051ff5e8eef46520350776f4100dd710a63447a8e01d917e92e79751a63e2"}},
                 .m_chain_tx_count = 334,
-                .blockhash = consteval_ctor(uint256{"7cc695046fec709f8c9394b6f928f81e81fd3ac20977bb68760fa1faa7916ea2"}),
+                .blockhash = consteval_ctor(uint256{"04187881607eecf0295a69d904f495dd7134ca425c3de00bcf08791ffee6258d"}),
             },
         };
 

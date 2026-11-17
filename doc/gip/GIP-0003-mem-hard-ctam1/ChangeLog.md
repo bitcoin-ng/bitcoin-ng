@@ -45,6 +45,17 @@ how the node reaches the state that digest needs, and what the header looks like
   298-byte blocks leave after pruning.
 - **Computed from BNG's regtest chain:** the BIP158 false positive of `rpc_scanblocks.py`, and
   `data/rpc_getblockstats.json`, generated again with `--gen-test-data`.
+- **Regtest's assumeutxo hash at height 299** is the block id of `feature_assumeutxo.py`'s chain,
+  read from its `dumptxoutset`; the UTXO set is Core's. The test reads that id from the node:
+  `feature_assumeutxo.py`, `wallet_assumeutxo.py`.
+- **BNG's log line for a refused version**, which names the peer, not the block:
+  `feature_cltv.py`, `feature_dersig.py`.
+- **Prune heights computed, not pinned.** `rpc_getblockfrompeer.py` derives its three prune
+  heights from its blocks' sizes, the 64 KiB `-fastprune` file and the 288 blocks kept below the
+  tip, in place of the 216 above.
+- **`rpc_dumptxoutset.py`** reads the snapshot's block and UTXO hashes from the node, and pins the
+  file's hash that two runs agreed on.
+- **`mining_basic.py`** fills BNG's header fields, `nHeight` among them, from the block template.
 
 ### The functional suite runs in parallel
 
@@ -56,11 +67,25 @@ how the node reaches the state that digest needs, and what the header looks like
   missed magic and read again forever. `feature_loadblock.py` passes BNG's regtest magic.
 - **A child test gets its port.** `feature_framework_startup_failures.py` stops its CTAM server
   before its child tests start theirs on the same portseed.
+- **A node's CTAM server on its command line.** `TestNode.start` passes `-ctamresturl` for the
+  network the node starts on, so a test that rewrites `bitcoin.conf` keeps its server:
+  `feature_blocksdir.py` passes, and `feature_config_args.py` and `wallet_crosschain.py` reach
+  their deferred networks and skip. `start_nodes` connects the nodes already started when a later
+  one skips, so shutdown can stop them. Run of 21:50: 246 of 284 pass, 23 skip
+  ([issue 0029](../../issues/archive/0029-fix-failures-needing-no-decision.md)).
+- **Two tests of what the server keeps** replace the two `trunk_hash` tests of the archive
+  server. `ctam_server_restart.py`: the server holds every block it connected across a restart,
+  and the node mines on top. `ctam_verifychain.py`: `-ctamverifychain` re-proves the chain against
+  the server's own state and against a wiped one, and the chain keeps growing after each cycle
+  ([issue 0002](../../issues/archive/0002-port-archive-ctam-tests.md)).
 
 ### Open work on a board
 
 - The work plan and `STATUS.md` are replaced by one card per topic on BNG's board,
   [`doc/issues/`](../../issues/kanban.yaml).
+- The failures left by the run of 21:50 wait on twelve questions to the user, one card,
+  [issue 0032](../../issues/0032-test-questions-for-the-user.md); the large archive tests and
+  `mining_mainnet.py` have their own, 0030 and 0031.
 
 ### Tests and documents
 

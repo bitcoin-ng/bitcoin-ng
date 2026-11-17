@@ -1,8 +1,8 @@
 # 0011 — Tests that wait for Core's log lines and byte sizes
 
-Status: todo
-GIP: [GIP-0003 on the CTAM server 1.0](../gip/GIP-0003-mem-hard-ctam1/README.md)
-Related: [the run of 2026-11-08 19:11](../gip/GIP-0003-mem-hard-ctam1/tests/reports/2026-11-08-1911-functional.md)
+Status: done
+GIP: [GIP-0003 on the CTAM server 1.0](../../gip/GIP-0003-mem-hard-ctam1/README.md)
+Related: [the run of 2026-11-08 19:11](../../gip/GIP-0003-mem-hard-ctam1/tests/reports/2026-11-08-1911-functional.md)
 
 - `feature_cltv.py` and `feature_dersig.py` wait for Core's log line
   `<hash>, bad-version(…)`. BNG logs "invalid block header received

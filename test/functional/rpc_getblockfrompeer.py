@@ -22,6 +22,36 @@ from test_framework.util import (
 )
 
 
+# A block's record in a blk file under -fastprune: files of at most 64 KiB, and
+# 8 bytes of network magic and length before each block (FindNextBlockPos and
+# STORAGE_HEADER_BYTES in src/node/blockstorage).
+FASTPRUNE_BLOCKFILE_SIZE = 0x10000
+STORAGE_HEADER_BYTES = 8
+# Pruning never reaches the last 288 blocks below the tip (GetPruneRange).
+MIN_BLOCKS_TO_KEEP = 288
+
+
+def prune_height(node, write_order, target):
+    """The height pruneblockchain(target) returns on a -fastprune node that
+    stored the blocks at the heights in write_order, in that order: the last
+    height of the leading blk files whose blocks are all at or below target,
+    or below the last MIN_BLOCKS_TO_KEEP blocks if that is lower."""
+    target = min(target, node.getblockcount() - MIN_BLOCKS_TO_KEEP)
+    files = [[0, -1]]  # [size, highest height] per blk file
+    for height in write_order:
+        size = len(node.getblock(node.getblockhash(height), 0)) // 2 + STORAGE_HEADER_BYTES
+        if files[-1][0] + size >= FASTPRUNE_BLOCKFILE_SIZE:
+            files.append([0, -1])
+        files[-1][0] += size
+        files[-1][1] = max(files[-1][1], height)
+    pruned = -1
+    for _, highest in files[:-1]:
+        if highest > target:
+            break
+        pruned = highest
+    return pruned
+
+
 class GetBlockFromPeerTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 3
@@ -127,8 +157,9 @@ class GetBlockFromPeerTest(BitcoinTestFramework):
         # We need to generate more blocks to be able to prune
         self.generate(self.nodes[0], 400, sync_fun=self.no_op)
         self.sync_blocks([self.nodes[0], pruned_node])
+        write_order = list(range(pruned_node.getblockcount() + 1))
         pruneheight = pruned_node.pruneblockchain(300)
-        assert_equal(pruneheight, 216)  # the last height in the pruned block files, at BNG's block sizes
+        assert_equal(pruneheight, prune_height(self.nodes[0], write_order, 300))
         # Ensure the block is actually pruned
         pruned_block = self.nodes[0].getblockhash(2)
         assert_raises_rpc_error(-1, "Block not available (pruned data)", pruned_node.getblock, pruned_block)
@@ -142,17 +173,19 @@ class GetBlockFromPeerTest(BitcoinTestFramework):
         assert_equal(result, {})
 
         self.log.info("Fetched block persists after next pruning event")
+        tip_height = pruned_node.getblockcount()
         self.generate(self.nodes[0], 250, sync_fun=self.no_op)
         self.sync_blocks([self.nodes[0], pruned_node])
-        pruneheight += 251
-        assert_equal(pruned_node.pruneblockchain(700), pruneheight)
-        assert_equal(pruned_node.getblock(pruned_block)["hash"], "196ee3a1a6db2353965081c48ef8e6b031cb2115d084bec6fec937e91a2c6277")
+        write_order += [2] + list(range(tip_height + 1, tip_height + 251))
+        assert_equal(pruned_node.pruneblockchain(700), prune_height(self.nodes[0], write_order, 700))
+        assert_equal(pruned_node.getblock(pruned_block)["hash"], pruned_block)
 
         self.log.info("Fetched block can be pruned again when prune height exceeds the height of the tip at the time when the block was fetched")
+        tip_height = pruned_node.getblockcount()
         self.generate(self.nodes[0], 250, sync_fun=self.no_op)
         self.sync_blocks([self.nodes[0], pruned_node])
-        pruneheight += 250
-        assert_equal(pruned_node.pruneblockchain(1000), pruneheight)
+        write_order += list(range(tip_height + 1, tip_height + 251))
+        assert_equal(pruned_node.pruneblockchain(1000), prune_height(self.nodes[0], write_order, 1000))
         assert_raises_rpc_error(-1, "Block not available (pruned data)", pruned_node.getblock, pruned_block)
 
 

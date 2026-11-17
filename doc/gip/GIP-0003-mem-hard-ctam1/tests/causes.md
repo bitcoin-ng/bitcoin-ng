@@ -41,11 +41,14 @@ showed it fixed.
 
 ## assumeutxo-hashes
 
-- **Class** `FIXTURE`, **cost** cheap for 110, medium for 200 and 299,
+- **Class** `FIXTURE`, **cost** cheap for 110 and 299, medium for 200,
   **issue** [0010](../../../issues/0010-finish-header-identity-change.md).
-- **State** height 110 fixed in the working tree, shown by the
-  [unit run of 17:46](reports/2026-11-08-1746-unit.md); 200 and 299 open
-  (`feature_assumeutxo.py`).
+- **State** height 110 fixed, shown by the
+  [unit run of 17:46](reports/2026-11-08-1746-unit.md); 299 fixed, shown by
+  the [functional run of 21:50](reports/2026-11-08-2150-functional.md)
+  (`feature_assumeutxo`, `wallet_assumeutxo`); 200, the fuzz target's, open.
+  At 299 only the block hash changed: the UTXO set and its
+  `hash_serialized` are Core's.
 - Regtest's assumeutxo data names block hashes at heights 110, 200 and 299
   that the CTAM-hashed test chains do not have, so a snapshot is refused
   (`assumeutxo block hash in snapshot metadata not recognized`):
@@ -80,8 +83,13 @@ server held another network's chain.
 
 ## archive-tests
 
-- **Class** `ARCHIVE`, **cost** deep, **issue** [0002](../../../issues/0002-port-archive-ctam-tests.md).
-- **State** open.
+- **Class** `ARCHIVE`, **cost** deep, **issue**
+  [0030](../../../issues/0030-port-large-archive-ctam-tests.md).
+- **State** the two `trunk_hash` tests replaced by `ctam_server_restart.py`
+  and `ctam_verifychain.py`, which pass
+  ([issue 0002](../../../issues/archive/0002-port-archive-ctam-tests.md));
+  the six large ones open, on questions 7 to 11 of
+  [issue 0032](../../../issues/0032-test-questions-for-the-user.md).
 - The CTAM functional tests written for the archive server import
   `test_framework.ctam_trunk_identity`, which is gone, or call archive routes.
   One side effect: `test_runner.py --help` fails, since it asks the first
@@ -99,14 +107,20 @@ server held another network's chain.
 ## test-data-before-bng
 
 - **Class** `FIXTURE` and `PARAMS`, **cost** cheap.
-- **State** fixed in source; to be confirmed by a run.
+- **State** fixed, shown by the
+  [functional run of 21:50](reports/2026-11-08-2150-functional.md), except
+  `mining_basic`, held by
+  [`rejected-header-cache`](#rejected-header-cache).
 - Test expectations written for Bitcoin Core: a placeholder coinbase height
   that becomes the header's `nHeight` (`rpc_getchaintips`,
   `rpc_invalidateblock`), Core's prune height (`rpc_getblockfrompeer`),
   Core's signatures (`tool_utils`), a 144- or 4-block regtest interval
   (`rpc_blockchain`, `mining_basic`, `feature_versionbits_warning`), Core's
-  check order (`mining_basic`), and Core's block byte count
-  (`p2p_ibd_stalling`).
+  check order and a header built without `nHeight` (`mining_basic`), Core's
+  block byte count (`p2p_ibd_stalling`), Core's log line for a refused
+  version, which names the block where BNG's names the peer (`feature_cltv`,
+  `feature_dersig`), and Core's hashes in `rpc_dumptxoutset`.
+  `rpc_getblockfrompeer` now computes its prune heights from its own blocks.
 
 ## block-record-size
 
@@ -140,10 +154,12 @@ server held another network's chain.
 
 ## linearize-reads-core-headers
 
-- **Class** `FIXTURE`, **cost** medium.
-- **State** the hang fixed, shown by the
-  [functional run of 20:56](reports/2026-11-08-2056-functional.md); the
-  port open, a decision.
+- **Class** `FIXTURE`, **cost** cheap.
+- **State** fixed 2026-11-08, answering question 3 of
+  [issue 0032](../../../issues/0032-test-questions-for-the-user.md):
+  `feature_loadblock` passes alone. `linearize-hashes.py` writes each block
+  id with its header's preimage id, SHA256d over the 119 header bytes, and
+  `linearize-data.py` reads 119-byte headers and finds blocks by that id.
 - `contrib/linearize/linearize-data.py` reads an 80-byte header and keys a
   block by SHA256d of it. A BNG header is 119 bytes and its block id needs
   the parent's CTAM state, so no block in the files matches the hash list:
@@ -152,7 +168,8 @@ server held another network's chain.
 ## unconnected-block-not-punished
 
 - **Class** `CONSENSUS`, **cost** cheap once decided.
-- **State** open, a decision.
+- **State** open, on question 4 of
+  [issue 0032](../../../issues/0032-test-questions-for-the-user.md).
 - `p2p_unrequested_blocks` sends a block whose parent the node lacks and
   waits for the node to disconnect it, as Core does. BNG's
   `MaybePunishNodeForBlock` (`src/net_processing.cpp`) does not punish
@@ -168,13 +185,46 @@ server held another network's chain.
 ## low-work-prefilter-off
 
 - **Class** `CONSENSUS`, **cost** deep, **issue** [0004](../../../issues/0004-low-work-header-prefilter.md).
-- **State** open, a decision.
+- **State** open, on question 5 of
+  [issue 0032](../../../issues/0032-test-questions-for-the-user.md).
 - `p2p_headers_sync_with_minchainwork`: the low-work header prefilter does not
   run where min-difficulty blocks are allowed, regtest included.
 
 ## mainnet-scenario-is-bitcoins
 
-- **Class** `ARCHIVE`, **cost** deep, **issue** [0002](../../../issues/0002-port-archive-ctam-tests.md).
-- **State** open.
+- **Class** `ARCHIVE`, **cost** deep, **issue** [0031](../../../issues/0031-mining-mainnet-bng-scenario.md).
+- **State** open; question 12 of
+  [issue 0032](../../../issues/0032-test-questions-for-the-user.md) answered
+  2026-11-08: energy at 1008, memory +1 at 2016, mined once.
 - `mining_mainnet` replays a Bitcoin-difficulty mainnet chain mined on the old
   genesis; BNG's mainnet needs its own scenario.
+
+## conf-rewrite-loses-server
+
+- **Class** `INFRA`, **cost** cheap.
+- **State** fixed, shown by the
+  [functional run of 21:50](reports/2026-11-08-2150-functional.md):
+  `feature_blocksdir` passes; `feature_config_args` and `wallet_crosschain`
+  reach a deferred network and skip.
+- The framework wrote each node's CTAM server into `bitcoin.conf`, and tests
+  rewrite that file: `feature_blocksdir` with `initialize_datadir`,
+  `feature_config_args` with `util.write_config`, and `wallet_crosschain` by
+  renaming `[regtest]` to `[signet]`, which carried the regtest server's URL
+  along. The node found no server (`No CTAM server at
+  http://127.0.0.1:8080/`) or the wrong chain (`CTAM genesis check failed`).
+  `TestNode.start` now passes the URL on the command line, for the network
+  the node starts on. A skip raised by the start of a later node left the
+  earlier ones unconnected, and shutdown failed on them; `start_nodes`
+  connects them first.
+
+## rejected-header-cache
+
+- **Class** `CONSENSUS`, **cost** cheap once decided.
+- **State** open, on question 1 of
+  [issue 0032](../../../issues/0032-test-questions-for-the-user.md).
+- `mining_basic` submits a header refused as `time-too-old`, mines 10
+  blocks, submits it again and expects `time-too-old`. BNG answers
+  `duplicate-invalid`: `ProcessBlockHeader` remembers every refused header's
+  preimage but one from the future (`CacheRejectedHeaderPreimage`,
+  `src/validation.cpp`), and answers from that cache before any check. Core
+  checks the header again.

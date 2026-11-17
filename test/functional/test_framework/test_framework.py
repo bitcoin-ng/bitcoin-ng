@@ -748,7 +748,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 # self.extra_args when the caller passes none, so a value
                 # stashed in extra_args here would silently vanish on restart
                 # and the node would fall back to the unreachable default
-                # ctamresturl (127.0.0.1:8080).
+                # ctamresturl (127.0.0.1:8080). TestNode.start() passes it on
+                # the command line too, for tests that rewrite bitcoin.conf.
                 extra_confs[i] = extra_confs[i] + [
                     f"ctamresturl={self._provision_ctam_server(i, state_dir=state_dir)}"
                 ]
@@ -803,6 +804,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
                 **init)
             if self.ctam_auto_provision:
                 test_node_i.ctam_url_for_network = functools.partial(self._ctam_server_for_network, i)
+                if not any(arg.startswith("-ctamresturl=") for arg in extra_args[i]):
+                    test_node_i.ctam_url = self._ctam_urls[i]
+                    test_node_i.ctam_network = self.chain or "main"
             self.nodes.append(test_node_i)
             if not test_node_i.version_is_at_least(170000):
                 # adjust conf for pre 17
@@ -826,8 +830,18 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         if extra_args is None:
             extra_args = [None] * self.num_nodes
         assert_equal(len(extra_args), self.num_nodes)
-        for i, node in enumerate(self.nodes):
-            node.start(extra_args[i], *args, **kwargs)
+        started = []
+        try:
+            for i, node in enumerate(self.nodes):
+                node.start(extra_args[i], *args, **kwargs)
+                started.append(node)
+        except BaseException:
+            # A start can raise before launching (SkipTest for a deferred
+            # network); connect the nodes already launched so that shutdown
+            # can stop them.
+            for node in started:
+                node.wait_for_rpc_connection()
+            raise
         for node in self.nodes:
             node.wait_for_rpc_connection()
         configure_ctam_block_solver(self.nodes, self._ctam_urls)

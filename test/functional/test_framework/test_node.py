@@ -106,9 +106,13 @@ class TestNode():
         self.stdout_dir = self.datadir_path / "stdout"
         self.stderr_dir = self.datadir_path / "stderr"
         self.chain = chain
+        #: Set by the framework: the -ctamresturl of the CTAM server it started
+        #: for this node on the test's network, `ctam_network`.
+        self.ctam_url = None
+        self.ctam_network = None
         #: Set by the framework: the -ctamresturl of a CTAM server for a
-        #: network, for a start whose arguments select another network than
-        #: `chain`. A server holds one network's chain.
+        #: network, for a start on another network than `ctam_network`. A
+        #: server holds one network's chain.
         self.ctam_url_for_network = None
         self.rpchost = rpchost
         self.rpc_timeout = timewait
@@ -255,13 +259,17 @@ class TestNode():
         if extra_args is None:
             extra_args = self.extra_args
 
-        # bitcoin.conf names the CTAM server in the test network's section; a
-        # start on another network reads another section and needs a server
-        # holding that network's chain.
-        network = network_from_args(extra_args)
-        if (network is not None and network != (self.chain or "main") and self.ctam_url_for_network is not None
-                and not any(arg.startswith("-ctamresturl=") for arg in extra_args)):
-            extra_args = list(extra_args) + [f"-ctamresturl={self.ctam_url_for_network(network)}"]
+        # The CTAM server goes on the command line, which bitcoin.conf cannot
+        # override: tests rewrite bitcoin.conf (initialize_datadir,
+        # write_config, renaming its network section) and would lose it. A
+        # start on another network than the test's needs a server holding
+        # that network's chain.
+        if self.ctam_url is not None and not any(arg.startswith("-ctamresturl=") for arg in extra_args):
+            network = network_from_args(extra_args) or {"testnet3": "test"}.get(self.chain or "main", self.chain or "main")
+            if network == self.ctam_network:
+                extra_args = list(extra_args) + [f"-ctamresturl={self.ctam_url}"]
+            elif self.ctam_url_for_network is not None:
+                extra_args = list(extra_args) + [f"-ctamresturl={self.ctam_url_for_network(network)}"]
 
         # If listening and no -bind is given, then bitcoind would bind P2P ports on
         # 0.0.0.0:P and 127.0.0.1:P+1 (for incoming Tor connections), where P is

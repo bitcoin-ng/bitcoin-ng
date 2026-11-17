@@ -1,0 +1,48 @@
+# 0031 — A BNG mainnet scenario for `mining_mainnet.py`
+
+Status: todo
+GIP: [GIP-0003 on the CTAM server 1.0](../gip/GIP-0003-mem-hard-ctam1/README.md)
+Related: [`../gip/GIP-0003-mem-hard-ctam1/tests/causes.md`](../gip/GIP-0003-mem-hard-ctam1/tests/causes.md) (`mainnet-scenario-is-bitcoins`)
+
+`mining_mainnet.py` replays a 2016-block alternate mainnet chain
+(`data/mainnet_alt.json`) mined against Bitcoin's genesis, with Bitcoin's
+`0x1d00ffff` difficulty and 2016-block retarget. The node refuses its first
+block with `bad-diffbits`. BNG's mainnet has its own genesis, `powLimit`
+`0x1f00ffff`, a 1008-block epoch and two dials, so the data cannot simply be
+regenerated: the scenario itself is Bitcoin's.
+
+Analysed 2026-11-08, the data fails five checks in order: `bad-diffbits`
+(genesis `0x1f00ffff`), `bad-height` (`nHeight` unset), `time-too-old`
+(2009 timestamps before BNG's genesis time), every nonce (solved for SHA256d,
+not CTA-SHA256 over the parent's context), and mainnet's refusal of
+`setmocktime`. BNG's analogues: a 1008-block interval
+(`src/consensus/params.h:166`), energy retargets only in even weeks from
+`dual_pow_epoch` (`src/pow.cpp:53-75`), clamped to a quarter and four times
+the timespan (`src/pow.cpp:148-152`); memory steps only in odd weeks
+(`src/pow.cpp:108-140`). The questions are question 12 of
+[issue 0032](0032-test-questions-for-the-user.md).
+
+The test comes from Bitcoin Core PR #31583, which added `target` to the block
+and chain RPCs and a `next` object to `getmininginfo`; the alternate chain
+exists to make `next` differ from the tip at a retarget. Decided 2026-11-08:
+`getmininginfo` reports the next `nMajorWorkCtxSize` the way it reports the
+next `nBits`, as `major_work_ctx_size`, the name `getblocktemplate` already
+uses. `NextEmptyBlockIndex` (`src/rpc/server_util.cpp:137-149`) fills only
+`nBits` today.
+
+## Steps
+
+1. Write a generator that mines the chain answered in question 12 of
+   [issue 0032](0032-test-questions-for-the-user.md): energy at 1008 with
+   the smallest raise, memory +1 at 2016, dates as offsets from the genesis
+   time read from the chain parameters.
+2. Fill `nMajorWorkCtxSize` in `NextEmptyBlockIndex` from
+   `GetNextCtamMajor`, and report it in `getmininginfo`'s `next` as
+   `major_work_ctx_size`.
+3. Mine that chain against a CTAM server for mainnet and store it as the
+   test's data.
+4. Rewrite the assertions from the mined chain.
+
+## Done when
+
+`mining_mainnet.py` passes on a BNG chain.

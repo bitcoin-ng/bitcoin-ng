@@ -18,9 +18,12 @@ board:
     { name: "blocked", description: "Issues waiting on a decision, on another issue, or on ctam." },
     { name: "done", description: "Issues that are complete; their files move to archive/." }
   ]
-  last_id: 28 # incremented when an issue is added
+  last_id: 32 # incremented when an issue is added
   items:
     backlog:
+      - id: "0030"
+        title: Port or delete the large CTAM tests written for the archive server
+        file: 0030-port-large-archive-ctam-tests.md
       - id: "0028"
         title: Enable the remaining descriptor tests
         file: 0028-descriptor-tests-chunks-5-to-7.md
@@ -70,12 +73,6 @@ board:
       - id: "0001"
         title: A CTAM server per network
         file: 0001-ctam-server-per-network.md
-      - id: "0011"
-        title: Tests that wait for Core's log lines and byte sizes
-        file: 0011-core-log-lines-and-sizes.md
-      - id: "0012"
-        title: "`mining_basic.py` fails on `bad-height`"
-        file: 0012-mining-basic-bad-height.md
       - id: "0010"
         title: Finish the header identity change
         file: 0010-finish-header-identity-change.md
@@ -85,14 +82,17 @@ board:
       - id: "0003"
         title: A mutated copy of a block may mark the honest block invalid
         file: 0003-mutated-block-marks-index-failed.md
-      - id: "0002"
-        title: Port the CTAM functional tests written for the archive server
-        file: 0002-port-archive-ctam-tests.md
-      - id: "0013"
-        title: A full functional run against the Rust server
-        file: 0013-full-functional-run.md
+      - id: "0031"
+        title: "A BNG mainnet scenario for `mining_mainnet.py`"
+        file: 0031-mining-mainnet-bng-scenario.md
     doing: []
     blocked:
+      - id: "0012"
+        title: "`mining_basic.py` fails on `bad-height`"
+        file: 0012-mining-basic-bad-height.md
+      - id: "0032"
+        title: Questions the functional tests put to the user
+        file: 0032-test-questions-for-the-user.md
       - id: "0027"
         title: Reactivate the signet and testnet4 tests
         file: 0027-reactivate-signet-testnet4-tests.md

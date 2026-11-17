@@ -6,3 +6,14 @@ test	class	cost	cause	match	note
 miner_tests	INFRA	deep	unit-server-is-regtest-only	high-hash.*parent-not-connected	runs on mainnet parameters; the unit server holds regtest's genesis only
 validation_chainstate_tests	FIXTURE	medium	assumeutxo-hashes	exceeds the threshold	JUnit output truncated; the full log shows ActivateSnapshot refusing the height-110 hash
 validation_chainstatemanager_tests	FIXTURE	medium	assumeutxo-hashes	exceeds the threshold	same
+ctam_chained_trunk_hash.py	ARCHIVE	deep	archive-tests		imports test_framework.ctam_trunk_identity, which is gone; issue 0030
+ctam_mining_flows.py	ARCHIVE	deep	archive-tests		same; issue 0030
+ctam_node_isolation.py	ARCHIVE	deep	archive-tests		same; issue 0030
+ctam_restart_coordination.py	ARCHIVE	deep	archive-tests		same; issue 0030
+interface_ctam_rest_mining.py	ARCHIVE	deep	archive-tests		same; issue 0030
+mining_basic.py	CONSENSUS	cheap	rejected-header-cache		duplicate-invalid for a resubmitted refused header; question 1 of issue 0032
+p2p_invalid_block.py --v1transport	CONSENSUS	medium	mutated-block-marks-index-failed		issue 0003
+p2p_invalid_block.py --v2transport	CONSENSUS	medium	mutated-block-marks-index-failed		issue 0003
+p2p_mutated_blocks.py	CONSENSUS	medium	mutated-block-marks-index-failed		issue 0003
+p2p_unrequested_blocks.py	CONSENSUS	cheap	unconnected-block-not-punished		question 4 of issue 0032
+p2p_headers_sync_with_minchainwork.py	CONSENSUS	deep	low-work-prefilter-off		issue 0004, question 5 of issue 0032

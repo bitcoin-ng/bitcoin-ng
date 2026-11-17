@@ -3,11 +3,13 @@
 # linearize-hashes.py:  List blocks in a linear, no-fork version of the chain.
 #
 # Copyright (c) 2013-2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #
 
 from http.client import HTTPConnection
+import hashlib
 import json
 import re
 import base64
@@ -69,21 +71,42 @@ def get_block_hashes(settings, max_blocks_per_call=10000):
         for x in range(num_blocks):
             batch.append(rpc.build_request(x, 'getblockhash', [height + x]))
 
-        reply = rpc.execute(batch)
-        if reply is None:
+        block_ids = execute_in_sequence(rpc, batch, height)
+        if block_ids is None:
             print('Cannot continue. Program will halt.')
             return None
 
-        for x,resp_obj in enumerate(reply):
-            if rpc.response_is_error(resp_obj):
-                print('JSON-RPC: error at height', height+x, ': ', resp_obj['error'], file=sys.stderr)
-                sys.exit(1)
-            assert resp_obj['id'] == x  # assume replies are in-sequence
+        # The raw headers, for the preimage id linearize-data.py finds each
+        # block by: SHA256d over the header bytes. A block id is CTA-SHA256
+        # against the parent's CTAM state and cannot be computed from a file.
+        batch = [rpc.build_request(x, 'getblockheader', [block_id, False])
+                 for x, block_id in enumerate(block_ids)]
+        headers = execute_in_sequence(rpc, batch, height)
+        if headers is None:
+            print('Cannot continue. Program will halt.')
+            return None
+
+        for block_id, header_hex in zip(block_ids, headers):
+            preimage_id = hashlib.sha256(hashlib.sha256(bytes.fromhex(header_hex)).digest()).digest()[::-1].hex()
             if settings['rev_hash_bytes'] == 'true':
-                resp_obj['result'] = bytes.fromhex(resp_obj['result'])[::-1].hex()
-            print(resp_obj['result'])
+                block_id = bytes.fromhex(block_id)[::-1].hex()
+                preimage_id = bytes.fromhex(preimage_id)[::-1].hex()
+            print(block_id, preimage_id)
 
         height += num_blocks
+
+def execute_in_sequence(rpc, batch, height):
+    reply = rpc.execute(batch)
+    if reply is None:
+        return None
+    results = []
+    for x,resp_obj in enumerate(reply):
+        if rpc.response_is_error(resp_obj):
+            print('JSON-RPC: error at height', height+x, ': ', resp_obj['error'], file=sys.stderr)
+            sys.exit(1)
+        assert resp_obj['id'] == x  # assume replies are in-sequence
+        results.append(resp_obj['result'])
+    return results
 
 def get_rpc_cookie():
     # Open the cookie file

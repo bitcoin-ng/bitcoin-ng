@@ -27,6 +27,8 @@ Requirements:
 - the chosen timestamp MUST be fixed before release artifacts are finalized
 - the final `genesis.nTime` value MUST match the launch decision recorded by the project
 - any asserted genesis hash or derived constants affected by the timestamp MUST be regenerated and rechecked
+- `consensus.dual_pow_epoch` MUST equal the final genesis time, so week one still adjusts energy
+- the stored alternate mainnet chain of `mining_mainnet.py` MUST be mined again against the final genesis, and the test MUST pass on it; every stored nonce is solved against the old genesis
 
 This GIP does not itself choose the timestamp. It requires that the placeholder be replaced with the final launch value before genesis is considered frozen.
 
@@ -72,7 +74,7 @@ This GIP has no post-launch activation logic.
 It is satisfied when all of the following are true before mainnet release:
 
 1. the final genesis timestamp has been chosen and committed
-2. affected genesis assertions have been regenerated and verified
+2. affected genesis assertions have been regenerated and verified, and `mining_mainnet.py` passes on a chain mined against the final genesis
 3. placeholder DNS seeds have been replaced with real operators or intentionally removed
 4. release documentation reflects the final launch-state decision
 
@@ -100,3 +102,4 @@ Minimum verification for this GIP should include:
 
 ## Changelog
 - 2026-03-23: drafted
+- 2026-11-08: require `dual_pow_epoch` to match the final genesis time, and the alternate mainnet chain of `mining_mainnet.py` to be mined again against it

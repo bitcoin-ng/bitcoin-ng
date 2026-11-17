@@ -100,7 +100,9 @@ class BIP66Test(BitcoinTestFramework):
         block = create_block(tip, create_coinbase(DERSIG_HEIGHT), block_time, version=2)
         block.solve()
 
-        with self.nodes[0].assert_debug_log(expected_msgs=[f'{block.hash_hex}, bad-version(0x00000002)']):
+        # The node refuses the header before computing its id, so the line
+        # names the peer, not the block.
+        with self.nodes[0].assert_debug_log(expected_msgs=['invalid block header received (bad-version(0x00000002)']):
             peer.send_and_ping(msg_block(block))
             assert_equal(int(self.nodes[0].getbestblockhash(), 16), tip)
             peer.sync_with_ping()

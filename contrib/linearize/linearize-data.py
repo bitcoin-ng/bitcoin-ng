@@ -21,36 +21,45 @@ from collections import namedtuple
 
 settings = {}
 
+# A BNG header: nNonce, nVersion, three 32-byte hashes, then nTime.
+BLOCK_HEADER_SIZE = 119
+HEADER_TIME_OFFSET = 104
+
+# SHA256d over the header bytes: the header's preimage id, not its block id.
+# A block id is CTA-SHA256 against the parent's CTAM state, which a reader of
+# block files cannot compute, so blocks are found by their preimage id.
 def calc_hash_str(blk_hdr):
     blk_hdr_hash = hashlib.sha256(hashlib.sha256(blk_hdr).digest()).digest()
     return blk_hdr_hash[::-1].hex()
 
 def get_blk_dt(blk_hdr):
-    members = struct.unpack("<I", blk_hdr[68:68+4])
+    members = struct.unpack("<I", blk_hdr[HEADER_TIME_OFFSET:HEADER_TIME_OFFSET+4])
     nTime = members[0]
     dt = datetime.datetime.fromtimestamp(nTime)
     dt_ym = datetime.datetime(dt.year, dt.month, 1)
     return (dt_ym, nTime)
 
-# When getting the list of block hashes, undo any byte reversals.
+# Each line of the hash list holds a block id and its header's preimage id.
+# When getting the list, undo any byte reversals.
 def get_block_hashes(settings):
     blkindex = []
     with open(settings['hashlist'], "r", encoding="utf8") as f:
         for line in f:
-            line = line.rstrip()
+            ids = line.split()
             if settings['rev_hash_bytes'] == 'true':
-                line = bytes.fromhex(line)[::-1].hex()
-            blkindex.append(line)
+                ids = [bytes.fromhex(i)[::-1].hex() for i in ids]
+            blkindex.append(tuple(ids))
 
     print("Read " + str(len(blkindex)) + " hashes")
 
     return blkindex
 
-# The block map shouldn't give or receive byte-reversed hashes.
+# The block map is keyed by preimage id, and shouldn't give or receive
+# byte-reversed hashes.
 def mkblockmap(blkindex):
     blkmap = {}
-    for height,hash in enumerate(blkindex):
-        blkmap[hash] = height
+    for height,(block_id, preimage_id) in enumerate(blkindex):
+        blkmap[preimage_id] = height
     return blkmap
 
 # This gets the first block file ID that exists from the input block
@@ -227,8 +236,8 @@ class BlockDataCopier:
                 continue
             inLenLE = inhdr[4:]
             su = struct.unpack("<I", inLenLE)
-            inLen = su[0] - 80 # length without header
-            blk_hdr = self.read_xored(self.inF, 80)
+            inLen = su[0] - BLOCK_HEADER_SIZE # length without header
+            blk_hdr = self.read_xored(self.inF, BLOCK_HEADER_SIZE)
             inExtent = BlockExtent(self.inFn, self.inF.tell(), inhdr, blk_hdr, inLen)
 
             self.hash_str = calc_hash_str(blk_hdr)
@@ -322,8 +331,8 @@ if __name__ == '__main__':
     blkindex = get_block_hashes(settings)
     blkmap = mkblockmap(blkindex)
 
-    # Block hash map won't be byte-reversed. Neither should the genesis hash.
-    if not settings['genesis'] in blkmap:
+    # Block ids won't be byte-reversed. Neither should the genesis hash.
+    if not settings['genesis'] in {block_id for block_id, _ in blkindex}:
         print("Genesis block not found in hashlist")
     else:
         BlockDataCopier(settings, blkindex, blkmap).run()

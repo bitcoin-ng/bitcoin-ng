@@ -50,12 +50,12 @@ then the archive.
 <!-- hql:output hash=7f9c3b2f051f status=ok -->
 | lane    | issues |
 | ------- | ------ |
-| backlog | 15     |
-| todo    | 8      |
+| backlog | 16     |
+| todo    | 5      |
 | doing   | 0      |
-| blocked | 4      |
+| blocked | 6      |
 | done    | 0      |
-| archive | 1      |
+| archive | 5      |
 <!-- /hql:output -->
 
 ## Board
@@ -84,23 +84,24 @@ range(0, depth)
 | format(as = Markdown)
 ```
 <!-- hql:output hash=2a9d90461055 status=ok -->
-| backlog                                                                    | todo                                                               | doing | blocked                                                              | done |
-| -------------------------------------------------------------------------- | ------------------------------------------------------------------ | ----- | -------------------------------------------------------------------- | ---- |
-| 0028 Enable the remaining descriptor tests                                 | 0013 A full functional run against the Rust server                 |       | 0027 Reactivate the signet and testnet4 tests                        |      |
-| 0026 Set `nMinimumChainWork` and `defaultAssumeValid` once mainnet settles | 0012 `mining_basic.py` fails on `bad-height`                       |       | 0008 One script to run the tests, or two                             |      |
-| 0025 Pre-mine coins for a future BNG foundation                            | 0011 Tests that wait for Core's log lines and byte sizes           |       | 0007 Sort the server's refusal of a seventeenth branch               |      |
-| 0024 Preallocate UTXO state from the Bitcoin chain                         | 0010 Finish the header identity change                             |       | 0004 The low-work header prefilter is off on min-difficulty networks |      |
-| 0023 Check the CTAM server's version before mining                         | 0005 `already-mining` makes the node give up the search            |       |                                                                      |      |
-| 0022 Real DNS seeds for mainnet                                            | 0003 A mutated copy of a block may mark the honest block invalid   |       |                                                                      |      |
-| 0021 Set mainnet's genesis time to the launch time                         | 0002 Port the CTAM functional tests written for the archive server |       |                                                                      |      |
-| 0019 A functional test across a memory increase                            | 0001 A CTAM server per network                                     |       |                                                                      |      |
-| 0018 Bring BNG's CTAM documents up to ctam 1.0                             |                                                                    |       |                                                                      |      |
-| 0017 Bound what a peer can make the node do during header presync          |                                                                    |       |                                                                      |      |
-| 0016 Take the CTAM round trip out from under `cs_main`                     |                                                                    |       |                                                                      |      |
-| 0015 Restate the consensus rules from first principles                     |                                                                    |       |                                                                      |      |
-| 0014 A memory dial at its floor stalls difficulty recovery                 |                                                                    |       |                                                                      |      |
-| 0009 Measure the server's footprint, then run more tests in parallel       |                                                                    |       |                                                                      |      |
-| 0006 Read the context route's `header_hex`                                 |                                                                    |       |                                                                      |      |
+| backlog                                                                    | todo                                                             | doing | blocked                                                              | done |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------- | ----- | -------------------------------------------------------------------- | ---- |
+| 0030 Port or delete the large CTAM tests written for the archive server    | 0031 A BNG mainnet scenario for `mining_mainnet.py`              |       | 0032 Questions the functional tests put to the user                  |      |
+| 0028 Enable the remaining descriptor tests                                 | 0010 Finish the header identity change                           |       | 0027 Reactivate the signet and testnet4 tests                        |      |
+| 0026 Set `nMinimumChainWork` and `defaultAssumeValid` once mainnet settles | 0005 `already-mining` makes the node give up the search          |       | 0012 `mining_basic.py` fails on `bad-height`                         |      |
+| 0025 Pre-mine coins for a future BNG foundation                            | 0003 A mutated copy of a block may mark the honest block invalid |       | 0008 One script to run the tests, or two                             |      |
+| 0024 Preallocate UTXO state from the Bitcoin chain                         | 0001 A CTAM server per network                                   |       | 0007 Sort the server's refusal of a seventeenth branch               |      |
+| 0023 Check the CTAM server's version before mining                         |                                                                  |       | 0004 The low-work header prefilter is off on min-difficulty networks |      |
+| 0022 Real DNS seeds for mainnet                                            |                                                                  |       |                                                                      |      |
+| 0021 Set mainnet's genesis time to the launch time                         |                                                                  |       |                                                                      |      |
+| 0019 A functional test across a memory increase                            |                                                                  |       |                                                                      |      |
+| 0018 Bring BNG's CTAM documents up to ctam 1.0                             |                                                                  |       |                                                                      |      |
+| 0017 Bound what a peer can make the node do during header presync          |                                                                  |       |                                                                      |      |
+| 0016 Take the CTAM round trip out from under `cs_main`                     |                                                                  |       |                                                                      |      |
+| 0015 Restate the consensus rules from first principles                     |                                                                  |       |                                                                      |      |
+| 0014 A memory dial at its floor stalls difficulty recovery                 |                                                                  |       |                                                                      |      |
+| 0009 Measure the server's footprint, then run more tests in parallel       |                                                                  |       |                                                                      |      |
+| 0006 Read the context route's `header_hex`                                 |                                                                  |       |                                                                      |      |
 <!-- /hql:output -->
 
 ## Archive
@@ -115,7 +116,11 @@ issues
 | format(as = Markdown)
 ```
 <!-- hql:output hash=b0018109fe7b status=ok -->
-| id   | title                                           |
-| ---- | ----------------------------------------------- |
-| 0020 | Run the functional suite in parallel by default |
+| id   | title                                                             |
+| ---- | ----------------------------------------------------------------- |
+| 0029 | Fix the failures of the 20:56 run that need no decision           |
+| 0020 | Run the functional suite in parallel by default                   |
+| 0013 | A full functional run against the Rust server                     |
+| 0011 | Tests that wait for Core's log lines and byte sizes               |
+| 0002 | Replace the two `trunk_hash` tests written for the archive server |
 <!-- /hql:output -->
