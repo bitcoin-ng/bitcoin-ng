@@ -142,6 +142,15 @@ through `/mine` in one extended test. Is that run time acceptable, or does the
 dial arithmetic move to a C++ unit test, keeping one real +1 boundary end to
 end?
 
+Answered 2026-11-18: rewrite the test at 1008 scale. Measured first: one
+node mining through the release `ctam` binary took 54 s for 3124 blocks,
+8–23 ms a block, across the energy boundary at 1008 and memory boundaries to
+ctx 28 and 29. Done: `feature_dual_pow.py` mines 5040 blocks: energy at 1008;
+memory 27 → 28 → 29 → 28 → 29 at 2016, 3024, 4032 and 5040; refuses
+unscheduled widths and heights; holds a fork that crosses 5040 at 27 beside
+the chain at 29; and replays the chain with `-ctamverifychain` against a wiped
+server. It passes in 120 s and stays in the extended list.
+
 ## 12. What `mining_mainnet.py` should establish on BNG's mainnet
 
 Details in [issue 0031](0031-mining-mainnet-bng-scenario.md).

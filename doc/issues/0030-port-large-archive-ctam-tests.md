@@ -44,9 +44,9 @@ Analysed 2026-11-08. Every one of the six imports
   is not what `compute_ctam_s0()` gives today (`d0b3eb32…`).
 - **`interface_ctam_rest_mining.py`**: tests the server's contract with no
   node. Waits on question 10.
-- **`feature_dual_pow.py`**: the rules hold (`src/pow.cpp`), but every height
-  derives from the old 4-block interval; regtest's is 1008 now. Waits on
-  question 11.
+- **`feature_dual_pow.py`**: done 2026-11-18, rewritten at 1008-block
+  boundaries on the framework's own server; see question 11 of
+  [issue 0032](0032-test-questions-for-the-user.md).
 
 Helpers the ports share, to add to the framework: whether a server holds a
 block (the context route), a server's tips (`/blocks`), and a gray-box reader
