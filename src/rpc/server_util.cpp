@@ -1,4 +1,5 @@
 // Copyright (c) 2021-2022 The Bitcoin Core developers
+// Copyright (c) 2026-present The BNG developers
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
@@ -139,12 +140,13 @@ void NextEmptyBlockIndex(CBlockIndex& tip, const Consensus::Params& consensusPar
     CBlockHeader next_header{};
     next_header.hashPrevBlock  = tip.GetBlockHash();
     UpdateTime(&next_header, consensusParams, &tip);
-    next_header.nBits = GetNextWorkRequired(&tip, &next_header, consensusParams);
-    next_header.nNonce = 0;
+    const WorkRequirements work{GetNextWorkRequirements(&tip, &next_header, consensusParams)};
 
     next_index.pprev = &tip;
     next_index.nTime = next_header.nTime;
-    next_index.nBits = next_header.nBits;
-    next_index.nNonce = next_header.nNonce;
+    next_index.nBits = work.nBits;
+    next_index.nMajorWorkCtxSize = work.nMajorWorkCtxSize;
+    next_index.nMinorWorkRounds = work.nMinorWorkRounds;
+    next_index.nNonce = 0;
     next_index.nHeight = tip.nHeight + 1;
 }

@@ -111,12 +111,22 @@ the loader does not check the stored hash. `ctam_chained_trunk_hash.py` and
 - **Hash again**: the replay runs against a server without its state, or one
   that checks the stored hashes on load. Medium; touches ctam or the node.
 
+Answered 2026-11-18: hash again, in the CTAM server. Loading stays the default;
+a recompute mode derives every stored block from $B_0$ again, and
+`-ctamverifychain` asks for it. Design in
+[state identity and recompute](../gip/GIP-0003-mem-hard-ctam1/architecture/state-identity-and-recompute.md),
+work in [issue 0033](0033-state-identity-and-recompute.md).
+
 ## 8. A state identity across a rebuild
 
 `ctam_chained_trunk_hash.py` and `ctam_restart_coordination.py` assert that
 `trunk_hash` comes out the same after a rebuild or a server restart. Is a
 state identity still wanted, for example the snapshot bytes on disk compared
 gray-box, or are the block ids enough? Same choice as question 6.
+
+The proposed $I_e$ in
+[state identity and recompute](../gip/GIP-0003-mem-hard-ctam1/architecture/state-identity-and-recompute.md)
+is one answer: block ids cover only the cells hashing read, $I_e$ the whole state.
 
 ## 9. One CTAM server per node, or may nodes share one?
 

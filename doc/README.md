@@ -26,7 +26,7 @@ manner of ctam's. Bitcoin Core's documentation, unchanged from v30.0, is in
 | [`stack.md`](stack.md) | the languages, tooling and code conventions |
 | [`gip/`](gip/README.md) | decisions: the Generation Improvement Proposals, BNG's ADRs |
 | [`issues/`](issues/README.md) | open work: the Kanban board, one issue per topic |
-| [`memory/`](memory/README.md) | small standing decisions, read at the start of every agent run |
+| [`memory/`](memory/README.md) | small standing decisions, read at the start of every agent run; local to a checkout, not checked in |
 | [`wiki/`](wiki/README.md) | concept cards in hyper-markdown |
 | [`status/`](status/README.md) | the audit layer: pages rendered from the board and the GIPs, and the inconsistencies found |
 | [`consensus-rules.md`](consensus-rules.md), [`diagrams/`](diagrams/), [`development/`](development/README.md) | analysis and developer notes |

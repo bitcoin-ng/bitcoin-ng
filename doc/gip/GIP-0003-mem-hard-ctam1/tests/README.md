@@ -64,4 +64,4 @@ build directory, `build_iter`, so a functional run's binaries are never rebuilt 
 | Suite | Latest run | Pass | Of |
 | --- | --- | ---: | ---: |
 | unit | [2026-11-08 22:26](reports/2026-11-08-2226-unit.md) | 159, 1 skipped | 160 |
-| functional | [2026-11-08 22:28](reports/2026-11-08-2228-functional.md) | 248, 23 skipped | 284 |
+| functional | [2026-12-04 13:49](reports/2026-12-04-1349-functional.md) | 248, 23 skipped | 284 |

@@ -67,6 +67,7 @@ the two sides disagree, and the node treats it as "cannot tell".
 The state before genesis, $B_0$, is a fixed 16 MiB blob whose SHA-256 is pinned in the chain
 parameters as `ctam_resize_seed_blob_sha256`, with `ctam_init_b0_with_random_blob_seed = true` on
 every network. Genesis is hashed against that blob, so a server holding another blob would derive
-other ids from the same headers. At startup the node compares the `network_s0_hash` it derives
-from its parameters with the one the server reports on `GET /info`, and refuses to start on a
-mismatch.
+other ids from the same headers. At startup the node compares the network identity $I_0$ it
+derives from its parameters with the one the server reports as `network_s0_hash` on `GET /info`,
+and refuses to start on a mismatch. [State identity and recompute](state-identity-and-recompute.md)
+defines $I_0$ and the identities of later base states.

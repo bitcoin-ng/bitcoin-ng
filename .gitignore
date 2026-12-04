@@ -35,3 +35,5 @@ test/config.ini
 .pytest_cache/
 
 .rtk/
+# Agent memory: local to a checkout, never committed.
+/doc/memory/

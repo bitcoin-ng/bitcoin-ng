@@ -157,7 +157,9 @@ server held another network's chain.
 - **Class** `FIXTURE`, **cost** cheap.
 - **State** fixed 2026-11-08, answering question 3 of
   [issue 0032](../../../issues/0032-test-questions-for-the-user.md):
-  `feature_loadblock` passes alone. `linearize-hashes.py` writes each block
+  `feature_loadblock` passes alone, and in the
+  [functional run of 2026-12-04 13:49](reports/2026-12-04-1349-functional.md).
+  `linearize-hashes.py` writes each block
   id with its header's preimage id, SHA256d over the 119 header bytes, and
   `linearize-data.py` reads 119-byte headers and finds blocks by that id.
 - `contrib/linearize/linearize-data.py` reads an 80-byte header and keys a
@@ -216,6 +218,20 @@ server held another network's chain.
   the node starts on. A skip raised by the start of a later node left the
   earlier ones unconnected, and shutdown failed on them; `start_nodes`
   connects them first.
+
+## stale-template-gives-up
+
+- **Class** `CLIENT`, **cost** cheap once decided.
+- **State** open, no issue yet; seen in the
+  [functional run of 2026-12-04 13:49](reports/2026-12-04-1349-functional.md),
+  where the test passes when run alone.
+- `rpc_generate` calls `generateblock` from six threads at once. When two
+  templates are built on the same parent, the second search stops after the
+  first block connects: `CtamMiningBackend::SolveHeader(ChainstateManager&, ...)`
+  (`src/node/ctam_miner.cpp`) searches only while the header extends the
+  active tip, and `GenerateBlock` (`src/rpc/mining.cpp`) reports the `false`
+  as `Failed to make block.` Core mines a template that has gone stale and
+  submits the block as a fork.
 
 ## rejected-header-cache
 

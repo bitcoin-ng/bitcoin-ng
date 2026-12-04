@@ -11,6 +11,9 @@ server; these pages say what the node does with it.
   first, the id that is the digest, and which side checks which field.
 - [The node and the CTAM server](node-and-server.md): connect as verification, mining by nonce
   ranges, startup, and what the server never serves.
+- [State identity and recompute](state-identity-and-recompute.md): $I_0$, the network identity,
+  $I_e$ for each base state, and the recompute mode that derives the stored chain from $B_0$
+  again. Accepted, not implemented.
 
 ## What changed
 

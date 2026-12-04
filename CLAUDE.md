@@ -9,7 +9,8 @@ Treat `doc/` as a modular knowledge base:
 - `doc/issues/` is the Kanban board of open work, one issue per topic, indexed
   by `doc/issues/kanban.yaml`. It is the only place open work is tracked: no
   work-item tables, `STATUS.md` files or to-do lists elsewhere.
-- `doc/memory/` holds small real-time decisions.
+- `doc/memory/` holds small real-time decisions. It is local to a checkout and
+  not checked in.
 - `doc/wiki/` contains hyper-markdown (`.hmd`) cards.
 - `doc/status/` audits the knowledge base itself: `.hmd` pages rendered with
   `hql render` from the issues and the GIPs, and `inconsistencies.md` records

@@ -41,7 +41,9 @@ Analysed 2026-11-08. Every one of the six imports
 - **`ctam_chained_trunk_hash.py`**: mostly the trunk's. What survives, the
   network identity and its inputs and the ids reproduced by
   `-ctamverifychain`, is about 80 lines; its pinned regtest S0 `c5a1b4…`
-  is not what `compute_ctam_s0()` gives today (`d0b3eb32…`).
+  is not what `compute_ctam_s0()` gives today (`d0b3eb32…`). Those 80 lines
+  are ported under [issue 0033](0033-state-identity-and-recompute.md), with
+  the identity's rename; what is left here is deleting the rest.
 - **`interface_ctam_rest_mining.py`**: tests the server's contract with no
   node. Waits on question 10.
 - **`feature_dual_pow.py`**: done 2026-11-18, rewritten at 1008-block

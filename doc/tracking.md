@@ -1,8 +1,8 @@
 # Open work is tracked on the Kanban board only — 2026-11-08
 
 Every piece of open work in BNG is an issue card on
-[`doc/issues/kanban.yaml`](../issues/kanban.yaml), one file per topic,
-in the format of [its README](../issues/README.md). Every decision is a GIP
+[`doc/issues/kanban.yaml`](issues/kanban.yaml), one file per topic,
+in the format of [its README](issues/README.md). Every decision is a GIP
 under `doc/gip/`. There is nothing else.
 
 Not allowed anywhere else in `doc/**`: work plans with item ids and a state

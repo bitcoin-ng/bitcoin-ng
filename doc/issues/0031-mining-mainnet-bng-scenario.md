@@ -1,6 +1,6 @@
 # 0031 — A BNG mainnet scenario for `mining_mainnet.py`
 
-Status: todo
+Status: in progress
 GIP: [GIP-0003 on the CTAM server 1.0](../gip/GIP-0003-mem-hard-ctam1/README.md)
 Related: [`../gip/GIP-0003-mem-hard-ctam1/tests/causes.md`](../gip/GIP-0003-mem-hard-ctam1/tests/causes.md) (`mainnet-scenario-is-bitcoins`)
 
@@ -46,3 +46,29 @@ uses. `NextEmptyBlockIndex` (`src/rpc/server_util.cpp:137-149`) fills only
 ## Done when
 
 `mining_mainnet.py` passes on a BNG chain.
+
+## Progress
+
+Done 2026-12-04:
+
+- `NextEmptyBlockIndex` (`src/rpc/server_util.cpp`) takes the whole work
+  requirement from `GetNextWorkRequirements`, which calls `GetNextCtamMajor`.
+  `getmininginfo`'s `next` reports it as `major_work_ctx_size`, with RPC help,
+  and `mining_basic.py` checks it (27 on regtest).
+- `mining_mainnet.py` is rewritten for the schedule in question 12. Blocks
+  1..1006 are 600 s apart and block 1007 lands at week minus 5 s, which
+  raises `nBits` at 1008 from `0x1f00ffff` to `0x1f00fffe`. Blocks 1008..2016
+  start at week plus 600 s and are 300 s apart, so `nMajorWorkCtxSize` goes
+  from 27 to 28 at 2016. The data file stores `time_offsets` from the genesis
+  block's time, and `nonces`. `--generate` mines the chain on `--miners`
+  parallel mainnet CTAM servers and writes the file. The method is in
+  `test/functional/data/README.md`.
+
+Not done:
+
+- The chain is not mined, and `data/mainnet_alt.json` still holds Bitcoin's
+  chain, so `mining_mainnet.py` still fails. One release `ctam` server hashes
+  about 1450 headers a second (measured 2026-12-04), and a block at
+  `0x1f00ffff` takes about 65 000 tries, so the chain costs about
+  25 CPU-hours. The user decides when to run it.
+- The test's assertions have not run against a mined chain.
