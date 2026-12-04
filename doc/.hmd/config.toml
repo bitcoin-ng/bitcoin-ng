@@ -7,7 +7,7 @@
 # The namespace root, relative to doc/: doc/ itself. Every `.hmd` card beneath
 # it is a page, and links resolve within it. A query in a doc/status/ page reads
 # every card under doc/, so it sees the issues and the GIPs as well as the wiki.
-wiki = "."
+location_path = "."
 
 [namespace]
 # This tree's own name. A project's own namespace is otherwise unnamed — there
