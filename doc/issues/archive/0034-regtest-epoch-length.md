@@ -1,6 +1,6 @@
 # 0034 — Let regtest set its epoch length, and check it against the CTAM server
 
-Status: doing
+Status: done, BNG 464e0f20f9 and ctam 918e3cf
 GIP: [GIP-0003 on the CTAM server 1.0](../gip/GIP-0003-mem-hard-ctam1/README.md)
 Related: [epochs and the two dials](../gip/GIP-0003-mem-hard-ctam1/architecture/epochs-and-dials.md),
 ctam's `--epoch` and `--big-period` on ctam's own board

@@ -88,10 +88,7 @@ board:
       - id: "0031"
         title: "A BNG mainnet scenario for `mining_mainnet.py`"
         file: 0031-mining-mainnet-bng-scenario.md
-    doing:
-      - id: "0034"
-        title: Let regtest set its epoch length, and check it against the CTAM server
-        file: 0034-regtest-epoch-length.md
+    doing: []
     blocked:
       - id: "0012"
         title: "`mining_basic.py` fails on `bad-height`"
