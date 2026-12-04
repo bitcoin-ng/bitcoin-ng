@@ -50,6 +50,15 @@ std::string CtamNetworkIdentityMismatchMessage(const CtamRestClient::InfoResult&
 //! state before it, is this network's hashGenesisBlock.
 bool CheckCtamGenesis(const CtamRestClient::InfoResult& info, const Consensus::Params& params);
 
+//! True iff the CTAM server's epoch, `epoch_blocks` of `GET /info`, is this
+//! network's retarget interval, DifficultyAdjustmentInterval(). The server
+//! accepts a width change only where its own epoch closes, so a server on
+//! another epoch refuses this chain's first memory step.
+bool CheckCtamEpoch(const CtamRestClient::InfoResult& info, const Consensus::Params& params);
+
+//! Diagnosis of a CheckCtamEpoch() failure, naming both epoch lengths.
+std::string CtamEpochMismatchMessage(const CtamRestClient::InfoResult& info, const Consensus::Params& params);
+
 //! Connect `blocks` on the CTAM server, oldest first, each one's parent
 //! connected before it. A block the server already has is skipped. Throws if
 //! the server hashes a header to anything but its index entry's id, or refuses

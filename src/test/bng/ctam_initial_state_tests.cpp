@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chainparams.h>
+#include <common/args.h>
 #include <consensus/params.h>
 #include <crypto/ctam_client.h>
 #include <crypto/ctam_trunk_identity.h>
@@ -10,6 +11,7 @@
 #include <node/ctam_sync.h>
 #include <primitives/block.h>
 #include <test/util/setup_common.h>
+#include <util/chaintype.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -261,6 +263,44 @@ BOOST_AUTO_TEST_CASE(mismatch_message_names_the_inputs)
     BOOST_CHECK(message.find(consensus.ctam_resize_seed_blob_sha256) != std::string::npos);
     BOOST_CHECK(message.find(FOREIGN_BLOB) != std::string::npos);
     BOOST_CHECK(message.find("init_b0_with_random_blob_seed") != std::string::npos);
+}
+
+//! The server's epoch must be the node's retarget interval, on every network:
+//! the server accepts a width change only where its own epoch closes.
+BOOST_AUTO_TEST_CASE(handshake_checks_the_servers_epoch_on_every_network)
+{
+    for (const ChainType chain : {ChainType::MAIN, ChainType::TESTNET, ChainType::TESTNET4, ChainType::SIGNET, ChainType::REGTEST}) {
+        const auto params{CreateChainParams(ArgsManager{}, chain)};
+        const auto& consensus{params->GetConsensus()};
+        auto info{InfoOfThisNetwork(consensus)};
+        info.epoch_blocks = 1008;
+        BOOST_CHECK(node::CheckCtamEpoch(info, consensus));
+        for (const uint64_t other : {24U, 1007U, 1009U, 0U}) {
+            info.epoch_blocks = other;
+            BOOST_CHECK(!node::CheckCtamEpoch(info, consensus));
+        }
+    }
+}
+
+//! A regtest node with -test=epochblocks=24 accepts a server on a 24-block
+//! epoch and refuses one on 1008, and the refusal names both lengths.
+BOOST_AUTO_TEST_CASE(handshake_checks_a_short_regtest_epoch)
+{
+    ArgsManager args;
+    args.ForceSetArg("-test", "epochblocks=24");
+    const auto params{CreateChainParams(args, ChainType::REGTEST)};
+    const auto& consensus{params->GetConsensus()};
+    auto info{InfoOfThisNetwork(consensus)};
+
+    info.epoch_blocks = 24;
+    BOOST_CHECK(node::CheckCtamEpoch(info, consensus));
+
+    info.epoch_blocks = 1008;
+    BOOST_CHECK(!node::CheckCtamEpoch(info, consensus));
+    const std::string message{node::CtamEpochMismatchMessage(info, consensus)};
+    BOOST_CHECK(message.find("epoch is 1008 blocks") != std::string::npos);
+    BOOST_CHECK(message.find("retarget interval is 24 blocks") != std::string::npos);
+    BOOST_CHECK(message.find("--epoch 24") != std::string::npos);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

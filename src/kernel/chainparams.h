@@ -147,6 +147,15 @@ public:
         //! GIP-0003: enable the dual-difficulty retarget (nBits / nMajorWorkCtxSize)
         //! on regtest; default keeps upstream frozen difficulty (fPowNoRetargeting).
         bool pow_retargeting{false};
+        //! GIP-0003: blocks per epoch, the retarget interval. Sets
+        //! nPowTargetTimespan and dual_pow_week_seconds to epoch_blocks *
+        //! nPowTargetSpacing. Set by -test=epochblocks=<n>.
+        int epoch_blocks{DEFAULT_EPOCH_BLOCKS};
+
+        static constexpr int DEFAULT_EPOCH_BLOCKS{1008};
+        //! The boundary parent's 11-block median-time-past window must lie
+        //! inside one epoch for the dials to alternate once per epoch.
+        static constexpr int MIN_EPOCH_BLOCKS{12};
     };
 
     static std::unique_ptr<const CChainParams> RegTest(const RegTestOptions& options);

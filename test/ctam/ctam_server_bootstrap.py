@@ -47,6 +47,10 @@ CTAM_SERVER_BIN_ENV = "CTAM_SERVER_BIN"
 
 #: The floor width, and the only width regtest runs at.
 CTAM_N = 27
+#: Blocks per big period when a regtest test sets its epoch: 6 has the prime
+#: factors 3 and 2 of mainnet's 144, so the server's XOR tree takes the same
+#: shape. The epoch must be a multiple of it.
+REGTEST_BIG_PERIOD_BLOCKS = 6
 #: `ctam_resize_seed_blob_sha256` in src/kernel/chainparams.cpp, the same on every network.
 SEED_BLOB_SHA256 = "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1"
 #: Regtest's genesis header, nNonce first; its hash against B_0 is regtest's
@@ -176,7 +180,7 @@ def port_in_use(host: str, port: int) -> bool:
 
 
 def ctam_command(repo: Path, state_dir: str, host: str, port: int, data_dir: bool = True,
-                 chain: str = "regtest") -> list[str]:
+                 chain: str = "regtest", epoch_blocks: int | None = None) -> list[str]:
     binary = find_server_binary(repo)
     if binary is None:
         raise CtamUnavailable(f"the ctam binary was not found; set {CTAM_SERVER_BIN_ENV}")
@@ -187,6 +191,8 @@ def ctam_command(repo: Path, state_dir: str, host: str, port: int, data_dir: boo
         "--genesis-header", genesis_header(chain),
         "--host", host, "--port", str(port), "--quiet",
     ]
+    if epoch_blocks is not None:
+        command += ["--epoch", str(epoch_blocks), "--big-period", str(REGTEST_BIG_PERIOD_BLOCKS)]
     if data_dir:
         command += ["--data-dir", state_dir]
     return command
@@ -328,7 +334,7 @@ class CtamServer:
 def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
                       repo: Path | None = None, ready_retries: int = 240,
                       state_dir: str | Path | None = None, data_dir: bool = True,
-                      chain: str = "regtest") -> CtamServer:
+                      chain: str = "regtest", epoch_blocks: int | None = None) -> CtamServer:
     """Spawn a CTAM server on host:port; block until healthy.
 
     With `data_dir`, the server writes its snapshots under `state_dir` and
@@ -338,6 +344,10 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
 
     `chain` is the node's network ("main" or "" for mainnet); the server
     starts from that network's genesis header.
+
+    `epoch_blocks` starts the server with `--epoch epoch_blocks --big-period
+    REGTEST_BIG_PERIOD_BLOCKS`, for a regtest node run with
+    `-test=epochblocks=<epoch_blocks>`; None keeps the server's 1008 and 144.
 
     Raises CtamNoGenesis for a network without a genesis header, and
     CtamUnavailable if the repo or seed blob is missing or the server doesn't
@@ -364,7 +374,7 @@ def start_ctam_server(*, host: str = DEFAULT_HOST, port: int = DEFAULT_PORT,
         Path(state_dir).mkdir(parents=True, exist_ok=True)
     log_path = Path(state_dir) / "ctam_server.log"
     url = f"http://{host}:{port}/"
-    command = ctam_command(repo, state_dir, host, port, data_dir, chain)
+    command = ctam_command(repo, state_dir, host, port, data_dir, chain, epoch_blocks)
 
     # Append, not truncate: a state directory outlives the server that made it,
     # and a restart on the same directory keeps the earlier incarnations' logs.
@@ -410,6 +420,9 @@ def _main() -> int:
     parser.add_argument("--no-data-dir", action="store_true",
                         help="Keep everything in memory, so POST /admin/reset forgets every block but genesis "
                              "(used by run-all-tests.sh for the C++ unit tests).")
+    parser.add_argument("--epoch-blocks", type=int,
+                        help="Blocks per epoch, for a regtest node run with -test=epochblocks=<n>; passed as "
+                             f"--epoch with --big-period {REGTEST_BIG_PERIOD_BLOCKS} (default: the server's 1008).")
     parser.add_argument("--background", action="store_true",
                         help="Start, wait until healthy, print 'PID=.. URL=.. STATE_DIR=.. LOG=..' and exit "
                              "immediately instead of blocking on Ctrl+C. The server keeps running as a "
@@ -445,7 +458,7 @@ def _main() -> int:
     try:
         server = start_ctam_server(host=args.host, port=args.port, repo=repo,
                                    state_dir=args.state_dir, data_dir=not args.no_data_dir,
-                                   chain=args.chain)
+                                   chain=args.chain, epoch_blocks=args.epoch_blocks)
     except (CtamUnavailable, CtamNoGenesis) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

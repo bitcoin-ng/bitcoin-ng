@@ -192,6 +192,9 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         # CTAM reset/replay semantics directly) should set this to False in
         # set_test_params().
         self.ctam_auto_provision = True
+        # Blocks per epoch on regtest. None keeps 1008; a number runs every node
+        # with -test=epochblocks=<n> and its CTAM server with --epoch <n>.
+        self.epoch_blocks = None
         self._ctam_servers = []
         self._ctam_urls = {}
         #: node index -> (network, CtamServer) for a start on another network.
@@ -480,6 +483,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
     def setup_chain(self):
         """Override this method to customize blockchain setup"""
         self.log.info("Initializing test directory " + self.options.tmpdir)
+        # The cached chain and its CTAM state are built on the 1008-block epoch.
+        assert self.epoch_blocks is None or self.setup_clean_chain, "epoch_blocks needs setup_clean_chain"
         if self.setup_clean_chain:
             self._initialize_chain_clean()
         else:
@@ -592,7 +597,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             return url
 
         try:
-            server = start_ctam_server(port=ctam_port(node_index), state_dir=state_dir, chain=self.chain)
+            server = start_ctam_server(port=ctam_port(node_index), state_dir=state_dir, chain=self.chain,
+                                       epoch_blocks=self.epoch_blocks)
         except CtamDeferredNetwork as exc:
             raise SkipTest(str(exc)) from exc
         except CtamNoGenesis as exc:
@@ -725,6 +731,10 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
             extra_confs = [[]] * num_nodes
         if extra_args is None:
             extra_args = [[]] * num_nodes
+        if self.epoch_blocks is not None:
+            # In bitcoin.conf, like ctamresturl below, so a restart with its
+            # own extra_args keeps the node on its server's epoch.
+            extra_confs = [conf + [f"test=epochblocks={self.epoch_blocks}"] for conf in extra_confs]
         # Whitelist peers to speed up tx relay / mempool sync. Don't use it if testing tx relay or timing.
         if self.noban_tx_relay:
             for i in range(len(extra_args)):

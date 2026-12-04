@@ -1088,9 +1088,11 @@ bool AppInitParameterInteraction(const ArgsManager& args)
             return InitError(Untranslated("-test=<option> can only be used with regtest"));
         }
         for (const std::string& option : test_options) {
-            auto it = std::find_if(TEST_OPTIONS_DOC.begin(), TEST_OPTIONS_DOC.end(), [&option](const std::string& doc_option) {
+            // An option is a name or name=value; only the name is checked here.
+            const std::string name{option.substr(0, option.find('='))};
+            auto it = std::find_if(TEST_OPTIONS_DOC.begin(), TEST_OPTIONS_DOC.end(), [&name](const std::string& doc_option) {
                 size_t pos = doc_option.find(" (");
-                return (pos != std::string::npos) && (doc_option.substr(0, pos) == option);
+                return (pos != std::string::npos) && (doc_option.substr(0, std::min(pos, doc_option.find('='))) == name);
             });
             if (it == TEST_OPTIONS_DOC.end()) {
                 InitWarning(strprintf(_("Unrecognised option \"%s\" provided in -test=<option>."), option));
@@ -1319,7 +1321,8 @@ static ChainstateLoadResult InitAndLoadChainstate(
     // so. `network_s0_hash` is that constant, and both sides derive it
     // independently -- this node's from chainparams, before the connection
     // exists. The server also derives genesis from S0, and its answer must be
-    // this network's hashGenesisBlock.
+    // this network's hashGenesisBlock. Its epoch must be this network's
+    // retarget interval, which the identity does not cover.
     //
     // Three outcomes, and no answer is not a wrong answer: a match proceeds, a
     // mismatch is fatal and never retried, and a transport failure is neither --
@@ -1358,9 +1361,13 @@ static ChainstateLoadResult InitAndLoadChainstate(
                     Untranslated(strprintf("CTAM genesis check failed: the CTAM server derived %s, expected %s",
                                            status->genesis, chainman.GetConsensus().hashGenesisBlock.ToString()))};
         }
-        LogInfo("CTAM server %s at %s is on this network (network_s0_hash %s, genesis %s)",
+        if (!node::CheckCtamEpoch(*status, chainman.GetConsensus())) {
+            return {ChainstateLoadStatus::FAILURE_FATAL,
+                    Untranslated(node::CtamEpochMismatchMessage(*status, chainman.GetConsensus()))};
+        }
+        LogInfo("CTAM server %s at %s is on this network (network_s0_hash %s, genesis %s, epoch %u blocks)",
                 status->ctam_version, node.ctam_mining->Endpoint(),
-                CtamTrunkHashToHex(status->network_s0_hash), status->genesis);
+                CtamTrunkHashToHex(status->network_s0_hash), status->genesis, status->epoch_blocks);
     }
 
     // This is defined and set here instead of inline in validation.h to avoid a hard

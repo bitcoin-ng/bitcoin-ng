@@ -18,7 +18,7 @@ board:
     { name: "blocked", description: "Issues waiting on a decision, on another issue, or on ctam." },
     { name: "done", description: "Issues that are complete; their files move to archive/." }
   ]
-  last_id: 33 # incremented when an issue is added
+  last_id: 34 # incremented when an issue is added
   items:
     backlog:
       - id: "0033"
@@ -88,7 +88,10 @@ board:
       - id: "0031"
         title: "A BNG mainnet scenario for `mining_mainnet.py`"
         file: 0031-mining-mainnet-bng-scenario.md
-    doing: []
+    doing:
+      - id: "0034"
+        title: Let regtest set its epoch length, and check it against the CTAM server
+        file: 0034-regtest-epoch-length.md
     blocked:
       - id: "0012"
         title: "`mining_basic.py` fails on `bad-height`"

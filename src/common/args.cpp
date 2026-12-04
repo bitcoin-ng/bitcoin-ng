@@ -721,6 +721,7 @@ const std::vector<std::string> TEST_OPTIONS_DOC{
     "reindex_after_failure_noninteractive_yes (When asked for a reindex after failure interactively, simulate as-if answered with 'yes')",
     "bip94 (enforce BIP94 consensus rules)",
     "powretargeting (enable GIP-0003 dual-difficulty retargeting on regtest)",
+    "epochblocks=<n> (blocks per epoch on regtest, 12 to 1008, default 1008; the CTAM server must run with --epoch <n>)",
 };
 
 bool HasTestOption(const ArgsManager& args, const std::string& test_option)

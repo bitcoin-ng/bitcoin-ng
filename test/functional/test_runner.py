@@ -121,6 +121,7 @@ BASE_SCRIPTS = [
     # Scripts that are run by default.
     # Longest test should go first, to favor running tests in parallel
     # vv Tests less than 5m vv
+    'feature_dual_pow.py --epochblocks=24',
     'ctam_mining_flows.py',
     'ctam_node_isolation.py',
     'ctam_restart_coordination.py',

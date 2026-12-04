@@ -71,6 +71,21 @@ bool CheckCtamGenesis(const CtamRestClient::InfoResult& info, const Consensus::P
     return info.genesis == params.hashGenesisBlock.ToString();
 }
 
+bool CheckCtamEpoch(const CtamRestClient::InfoResult& info, const Consensus::Params& params)
+{
+    const int64_t interval{params.DifficultyAdjustmentInterval()};
+    return interval > 0 && info.epoch_blocks == static_cast<uint64_t>(interval);
+}
+
+std::string CtamEpochMismatchMessage(const CtamRestClient::InfoResult& info, const Consensus::Params& params)
+{
+    return strprintf(
+        "The CTAM server's epoch is %u blocks, and this node's retarget interval is %d blocks.\n"
+        "Both sides must use the same epoch: start the CTAM server with --epoch %d "
+        "(on regtest, -test=epochblocks=<n> sets the node's).",
+        info.epoch_blocks, params.DifficultyAdjustmentInterval(), params.DifficultyAdjustmentInterval());
+}
+
 void ConnectCtamBlocks(CtamRestClient& client, const std::vector<const CBlockIndex*>& blocks)
 {
     for (const CBlockIndex* index : blocks) {

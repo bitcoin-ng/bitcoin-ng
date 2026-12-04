@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 using util::SplitString;
@@ -47,6 +48,20 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
     if (HasTestOption(args, "bip94")) options.enforce_bip94 = true;
     if (HasTestOption(args, "powretargeting")) options.pow_retargeting = true;
+
+    for (const std::string& option : args.GetArgs("-test")) {
+        constexpr std::string_view prefix{"epochblocks="};
+        if (!option.starts_with(prefix)) continue;
+        const auto value{option.substr(prefix.size())};
+        const auto blocks{ToIntegral<int>(value)};
+        constexpr int min{CChainParams::RegTestOptions::MIN_EPOCH_BLOCKS};
+        constexpr int max{CChainParams::RegTestOptions::DEFAULT_EPOCH_BLOCKS};
+        if (!blocks || *blocks < min || *blocks > max) {
+            throw std::runtime_error(strprintf("Invalid value (%s) for -test=epochblocks=<n>: n must be an integer from %d to %d.",
+                                               value, min, max));
+        }
+        options.epoch_blocks = *blocks;
+    }
 
     for (const std::string& arg : args.GetArgs("-testactivationheight")) {
         const auto found{arg.find('@')};

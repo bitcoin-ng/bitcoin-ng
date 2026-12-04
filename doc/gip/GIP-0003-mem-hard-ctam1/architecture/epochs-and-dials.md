@@ -5,15 +5,19 @@ thing.
 
 ## The epoch counts heights
 
-An **epoch** is 1008 blocks, about one week at ten minutes a block. Epoch $e$ starts at height
-$1008 \cdot e$. The length is the same on every network: `nPowTargetTimespan` is one week and
-`nPowTargetSpacing` ten minutes everywhere, so `DifficultyAdjustmentInterval()` is 1008 on
-mainnet, testnet, testnet4, signet and regtest (`src/kernel/chainparams.cpp`).
+An **epoch** is $N$ blocks, $N = 1008$, about one week at ten minutes a block. Epoch $e$ starts at
+height $N e$. `nPowTargetTimespan` is one week and `nPowTargetSpacing` ten minutes, so
+`DifficultyAdjustmentInterval()` is 1008 on mainnet, testnet, testnet4, signet and regtest
+(`src/kernel/chainparams.cpp`). Only a regtest run with `-test=epochblocks=N` has another $N$; see
+[Regtest](#regtest).
 
 The epoch is also ctam's outermost period. Inside it ctam keeps seven big periods of 144 blocks,
 and at its start a base state $B_e$ dumped whole to disk. Every other object ctam keeps is a
 difference measured from that dump. ctam has no period longer than an epoch, and it serves both
-lengths on `GET /info` as `epoch_blocks` and `big_period_blocks`.
+lengths on `GET /info` as `epoch_blocks` and `big_period_blocks`. The network identity does not
+cover them, so the node checks `epoch_blocks` at startup against `DifficultyAdjustmentInterval()`
+and refuses to start on a mismatch (`CheckCtamEpoch` in `src/node/ctam_sync.cpp`). The big period
+is ctam's alone and the node never reads it.
 
 The two sides now agree on one boundary: the height at which BNG may retarget is the height at
 which ctam cuts a base state. The retarget boundary and the place where the context may change
@@ -71,8 +75,17 @@ cannot hold the new size, which is why the step is capped at one.
 
 ## Regtest
 
-Regtest keeps the full 1008-block epoch. It is fast because any nonce meets its `powLimit`, not
-because its periods are short. Retargeting is off by default (`fPowNoRetargeting`), so neither
+Regtest keeps the full 1008-block epoch by default. It is fast because any nonce meets its
+`powLimit`, not because its periods are short. Retargeting is off by default (`fPowNoRetargeting`), so neither
 dial moves and the context stays at $2^{27}$ bits for the whole chain. A test reaches a width
 change only by turning retargeting on with `-test=powretargeting` and mining past a boundary at a
 pace that triggers the memory step.
+
+A test that crosses boundaries shortens the epoch with `-test=epochblocks=N`, which sets
+`nPowTargetTimespan` and `dual_pow_week_seconds` to $N \times 600$ s. Its CTAM server runs with
+`--epoch N --big-period 6`; 6 has the prime factors 3 and 2 of mainnet's 144, so the server folds
+its states in the same shape. The tests use $N = 24$, four big periods of six blocks.
+
+$N$ is refused below 12: the median time past of a boundary's parent spans eleven blocks, and the
+dials alternate once per epoch only while that window lies inside one epoch. It is refused above
+1008, the epoch of every other network.

@@ -54,8 +54,9 @@ it. No part of the work can be computed once per header and reused across nonces
 
 ## The epoch boundary
 
-The epoch is 1008 blocks on every network, regtest included. That height is both BNG's retarget
-boundary and the point where ctam dumps a complete state.
+The epoch is 1008 blocks on every network; only a regtest run with `-test=epochblocks=N` shortens
+it, and its server runs with `--epoch N`. That height is both BNG's retarget boundary and the point
+where ctam dumps a complete state, and the node refuses to start against a server on another epoch.
 
 There is no resize call. BNG decides at which boundaries the memory size moves, and writes the new
 size into the first header of the epoch. The server reacts when that header arrives:

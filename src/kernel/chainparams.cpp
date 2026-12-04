@@ -596,13 +596,12 @@ public:
         consensus.SegwitHeight = 0; // Always active unless overridden
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
-        // The same one-week, 1008-block epoch as every other network: ctam's
-        // periods are fixed, and regtest is fast because retargeting is off by
-        // default and any nonce meets powLimit, not because periods are short.
-        consensus.nPowTargetTimespan = 7 * 24 * 60 * 60;
+        // The 1008-block epoch of every other network unless -test=epochblocks
+        // shortens it; the CTAM server must run with the same --epoch.
         consensus.nPowTargetSpacing = 10 * 60;
+        consensus.nPowTargetTimespan = int64_t{opts.epoch_blocks} * consensus.nPowTargetSpacing;
         consensus.dual_pow_epoch = 1598880000; // regtest genesis; week one adjusts energy
-        consensus.dual_pow_week_seconds = 7 * 24 * 60 * 60;
+        consensus.dual_pow_week_seconds = consensus.nPowTargetTimespan;
         // CTAM identity inputs. Every block id on this chain is a CTA-SHA256
         // digest taken against a state descended from B_0, the seed blob, and
         // S0 is derived from these values. Pinning them here is what turns a

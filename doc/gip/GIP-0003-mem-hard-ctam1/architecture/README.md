@@ -30,8 +30,11 @@ reads the digest back. There is no later step to commit or undo.
 carries the new `nMajorWorkCtxSize`, and the server resizes, and seals on growth, when that header
 arrives. Each fork crosses a boundary at its own width.
 
-**One epoch length everywhere.** Every network, regtest included, has a 1008-block epoch, and
-that boundary is both BNG's retarget height and ctam's base-state height.
+**One epoch length on each side, and the node checks it.** Every network has a 1008-block epoch,
+and that boundary is both BNG's retarget height and ctam's base-state height. Regtest alone may
+shorten it with `-test=epochblocks=N`, $12 \le N \le 1008$, for tests that cross boundaries; its
+server then runs with `--epoch N`. At startup the node refuses a server whose `epoch_blocks` is not
+its retarget interval, on every network.
 
 **The nonce comes first.** Every CTA-XOR call now depends on the nonce, so no part of the hash
 can be computed once per header and reused.

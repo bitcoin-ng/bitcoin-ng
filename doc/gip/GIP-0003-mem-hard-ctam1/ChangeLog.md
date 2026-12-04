@@ -10,6 +10,20 @@ how the node reaches the state that digest needs, and what the header looks like
 
 ---
 
+## 2026-12-04
+
+### Regtest periods
+
+- **`-test=epochblocks=N`.** A regtest node may shorten its epoch to $N$ blocks, $12 \le N \le
+  1008$: `nPowTargetTimespan` and `dual_pow_week_seconds` become $N \times 600$ s. Every other
+  network keeps 1008, and so does regtest without the option.
+- **The node checks the server's epoch.** At startup, beside the identity and genesis checks, the
+  node refuses a CTAM server whose `epoch_blocks` is not `DifficultyAdjustmentInterval()`, on every
+  network.
+- **One attribute in a test.** `epoch_blocks` in `set_test_params` gives every node the option and
+  starts its server with `--epoch N --big-period 6`. `feature_dual_pow.py --epochblocks=24` runs in
+  the default list; the 1008 run stays in the extended list.
+
 ## 2026-11-08
 
 ### The node follows the server's contract again
