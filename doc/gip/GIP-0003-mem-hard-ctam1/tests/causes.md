@@ -170,12 +170,13 @@ server held another network's chain.
 ## unconnected-block-not-punished
 
 - **Class** `CONSENSUS`, **cost** cheap once decided.
-- **State** open, on question 4 of
+- **State** fixed 2026-12-17, answering question 4 of
   [issue 0032](../../../issues/0032-test-questions-for-the-user.md).
 - `p2p_unrequested_blocks` sends a block whose parent the node lacks and
   waits for the node to disconnect it, as Core does. BNG's
-  `MaybePunishNodeForBlock` (`src/net_processing.cpp`) does not punish
-  `BLOCK_MISSING_PREV`; the node logs `prev-blk-not-found` and keeps the peer.
+  `MaybePunishNodeForBlock` (`src/net_processing.cpp`) did not punish
+  `BLOCK_MISSING_PREV`; it now does, as Core does. `p2p_mutated_blocks` waits
+  for the same disconnect and had the same cause.
 
 ## mutated-block-marks-index-failed
 

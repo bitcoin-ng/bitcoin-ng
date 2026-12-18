@@ -1801,10 +1801,13 @@ void PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidati
     case BlockValidationResult::BLOCK_INVALID_PREV:
         if (peer) Misbehaving(*peer, message);
         return;
-    // Missing ancestry says nothing about header validity. An unanchored
-    // header has no CTA id, so request ancestry and never punish its sender.
+    // The sender's own fault: a full block on a parent it never gave us, or a
+    // headers batch whose first header connects and a later one does not. A
+    // headers batch or compact block whose first parent is unknown never gets
+    // here; its handler requests the ancestry and returns.
     case BlockValidationResult::BLOCK_MISSING_PREV:
-        break;
+        if (peer) Misbehaving(*peer, message);
+        return;
     case BlockValidationResult::BLOCK_TIME_FUTURE:
         break;
     }

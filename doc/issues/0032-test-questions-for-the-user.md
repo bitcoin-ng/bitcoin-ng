@@ -64,6 +64,14 @@ keeps the peer.
 - **Punish as Core does**: one line. Cheap.
 - **Keep the peer**: the test expects no disconnect at that step. Cheap.
 
+Answered 2026-12-17: punish as Core does. Done: `BLOCK_MISSING_PREV` is
+misbehaviour in `MaybePunishNodeForBlock`, and `p2p_unrequested_blocks.py` and
+`p2p_mutated_blocks.py` pass. A headers batch or a compact block whose first
+parent is unknown still gets a `getheaders` and no punishment, because its
+handler returns before any header is processed; a headers batch that attaches
+and then names an unknown parent is punished. `p2p_header_height_claims.py`
+checks both.
+
 ## 5. Issue 0004: the low-work header prefilter on min-difficulty networks
 
 `p2p_headers_sync_with_minchainwork.py` expects a node with

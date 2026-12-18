@@ -10,6 +10,20 @@ how the node reaches the state that digest needs, and what the header looks like
 
 ---
 
+## 2026-12-17
+
+### A block on an unknown parent is misbehaviour
+
+- **`BLOCK_MISSING_PREV` is punished, as in Core.** A peer that sends a full block whose parent the
+  node lacks is disconnected. So is a peer whose headers batch attaches to a block the node holds
+  and then names a parent that is not the header before it: the node cannot check that link before
+  it derives each header's id, so the break shows as `prev-blk-not-found`.
+- **A batch that attaches to nothing is still not punished.** A headers batch or a compact block
+  whose first parent is unknown gets a `getheaders`, and its handler returns before any header is
+  processed.
+- **Tests.** `p2p_unrequested_blocks.py` and `p2p_mutated_blocks.py` pass;
+  `p2p_header_height_claims.py` has a case for the batch that attaches and then breaks.
+
 ## 2026-12-04
 
 ### Regtest periods

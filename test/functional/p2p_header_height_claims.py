@@ -5,8 +5,8 @@
 """Test which header-batch faults get a peer punished, and which do not.
 
 GIP-0003 puts `nHeight` in the BNG header. It is a *claim*: a peer may put
-anything there. Two rules follow, and the difference between them is the whole
-point of this test.
+anything there. Three rules follow, and the difference between them is the
+whole point of this test.
 
   **Punish: claimed heights that do not count up by one.** A batch whose own
   heights contradict each other is wrong whatever it turns out to connect to,
@@ -22,10 +22,16 @@ point of this test.
   ancestry with `getheaders` and drop the batch (`spec/07-p2p-headers.md`).
   Banning here is what would let an attacker get honest peers banned.
 
-Nothing in this file computes a block id, and nothing checks that the headers
-link to each other by hash. Neither is possible without the parents, and that
-impossibility is the condition under test -- `CheckHeaderHeightsAreConsecutive()`
-in `src/net_processing.cpp` looks at the claimed heights and nothing else.
+  **Punish: a batch that attaches and then breaks.** When the first header's
+  parent is one we hold, the node derives each header's id in turn, so a later
+  header naming a parent that is not the header before it is found
+  (`prev-blk-not-found`). The sender built that batch; no third party can make
+  an honest peer send it.
+
+Nothing in this file computes a block id. Before a batch attaches, the node
+cannot check that its headers link to each other by hash --
+`CheckHeaderHeightsAreConsecutive()` in `src/net_processing.cpp` looks at the
+claimed heights and nothing else.
 
 The node runs with noban on the test connection so that a punished peer is not
 disconnected. That keeps one peer for the whole test and makes the assertion the
@@ -46,6 +52,7 @@ from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
 MISBEHAVING_NONCONSECUTIVE = ["Misbehaving", "non-continuous headers sequence"]
+MISBEHAVING_BROKEN_LINK = ["prev-blk-not-found", "Misbehaving", "invalid header received"]
 MISBEHAVING_ANY = ["Misbehaving"]
 
 # Longer than HEADERS_RESPONSE_TIME (2 min) in src/net_processing.cpp, which is
@@ -164,12 +171,33 @@ class P2PHeaderHeightClaimsTest(BitcoinTestFramework):
 
         assert_equal(node.getblockcount(), tip_height)
 
+    def test_attached_batch_with_broken_link_is_punished(self, peer):
+        self.log.info("A batch that attaches and then names an unknown parent is punished")
+        node = self.nodes[0]
+        tip_height = node.getblockcount()
+
+        # The node's own top two headers, then one more that claims the next
+        # height but hangs off a parent nobody has. The batch attaches, its
+        # heights count up by one, and only the hash link is broken.
+        headers = self.chain_headers(2)
+        stray = from_hex(CBlockHeader(), headers[-1].serialize().hex())
+        stray.hashPrevBlock = UNKNOWN_PARENT
+        stray.nHeight = tip_height + 1
+        stray.nTime += 1
+        headers.append(stray)
+
+        with node.assert_debug_log(expected_msgs=MISBEHAVING_BROKEN_LINK):
+            peer.send_and_ping(msg_headers(headers))
+
+        assert_equal(node.getblockcount(), tip_height)
+
     def run_test(self):
         self.generate(self.nodes[0], 10)
         peer = self.nodes[0].add_p2p_connection(P2PInterface())
         self.test_nonconsecutive_heights_are_punished(peer)
         self.test_unattachable_batch_is_ignored_not_punished(peer)
         self.test_nonconsecutive_heights_are_punished_even_when_unattachable(peer)
+        self.test_attached_batch_with_broken_link_is_punished(peer)
 
 
 if __name__ == '__main__':
