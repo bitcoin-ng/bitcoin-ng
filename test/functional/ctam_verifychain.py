@@ -14,7 +14,7 @@ with its state wiped.
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
 
-from ctam_server_bootstrap import ctam_blocks, ctam_context  # noqa: E402 (path set by test_framework)
+from ctam_server_bootstrap import ctam_blocks  # noqa: E402 (path set by test_framework)
 
 CHAIN_BLOCKS = 20
 MORE_BLOCKS = 10
@@ -24,17 +24,6 @@ class CtamVerifyChainTest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 1
         self.setup_clean_chain = True
-
-    def assert_server_holds_chain(self):
-        """The server holds every block of the node's active chain, and the
-        node's tip is one of its tips."""
-        node = self.nodes[0]
-        url = self.ctam_url(0)
-        height = node.getblockcount()
-        for h in range(height + 1):
-            assert ctam_context(url, node.getblockhash(h)) is not None, f"server lacks the block at height {h}"
-        tips = ctam_blocks(url)["tips"]
-        assert {"hash": node.getbestblockhash(), "nHeight": height} in tips, tips
 
     def verify_and_grow(self, *, wipe_state):
         node = self.nodes[0]
@@ -51,11 +40,11 @@ class CtamVerifyChainTest(BitcoinTestFramework):
             self.start_node(0, ["-ctamverifychain"])
 
         assert_equal([node.getblockhash(h) for h in range(height + 1)], ids)
-        self.assert_server_holds_chain()
+        self.assert_ctam_holds_chain(0)
 
         self.generate(node, MORE_BLOCKS)
         assert_equal(node.getblockcount(), height + MORE_BLOCKS)
-        self.assert_server_holds_chain()
+        self.assert_ctam_holds_chain(0)
 
     def run_test(self):
         node = self.nodes[0]
@@ -63,7 +52,7 @@ class CtamVerifyChainTest(BitcoinTestFramework):
 
         self.log.info("Mine %d blocks", CHAIN_BLOCKS)
         self.generate(node, CHAIN_BLOCKS)
-        self.assert_server_holds_chain()
+        self.assert_ctam_holds_chain(0)
 
         self.log.info("-ctamverifychain against the server's own state, then mine on")
         self.verify_and_grow(wipe_state=False)

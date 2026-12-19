@@ -52,10 +52,6 @@ DEFAULT_TEST_TIMEOUT = 600
 # idle server holds about 3 MiB, one under feature_block.py about 356 MiB. A
 # test is listed only on evidence, with its reason.
 SEQUENTIAL_SCRIPTS = {
-    # Shared server: one CTAM server serves all of the test's nodes
-    # (ctam_auto_provision = False).
-    'ctam_mining_flows.py',
-    'interface_ctam_rest_mining.py',
     # Shared server: bitcoin-util grind searches on the node's own server.
     'tool_signet_miner.py',
 }
@@ -122,12 +118,8 @@ BASE_SCRIPTS = [
     # Longest test should go first, to favor running tests in parallel
     # vv Tests less than 5m vv
     'feature_dual_pow.py --epochblocks=24',
-    'ctam_mining_flows.py',
-    'ctam_node_isolation.py',
-    'ctam_restart_coordination.py',
+    'ctam_server_store.py',
     'ctam_verifychain.py',
-    'ctam_server_restart.py',
-    'ctam_chained_trunk_hash.py',
     'feature_fee_estimation.py',
     'feature_taproot.py',
     'feature_block.py',
@@ -207,7 +199,6 @@ BASE_SCRIPTS = [
     'rpc_invalid_address_message.py',
     'rpc_validateaddress.py',
     'interface_bitcoin_cli.py',
-    'interface_ctam_rest_mining.py',
     'feature_bind_extra.py',
     'mempool_resurrect.py',
     'wallet_txn_doublespend.py --mineblock',

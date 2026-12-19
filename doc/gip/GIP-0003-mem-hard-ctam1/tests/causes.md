@@ -84,16 +84,16 @@ server held another network's chain.
 ## archive-tests
 
 - **Class** `ARCHIVE`, **cost** deep, **issue**
-  [0030](../../../issues/0030-port-large-archive-ctam-tests.md).
-- **State** the two `trunk_hash` tests replaced by `ctam_server_restart.py`
-  and `ctam_verifychain.py`, which pass
+  [0030](../../../issues/archive/0030-port-large-archive-ctam-tests.md).
+- **State** fixed 2026-12-18. The two `trunk_hash` tests were replaced by
+  `ctam_verifychain.py` and a restart test
   ([issue 0002](../../../issues/archive/0002-port-archive-ctam-tests.md));
-  the six large ones open, on questions 7 to 11 of
-  [issue 0032](../../../issues/0032-test-questions-for-the-user.md).
-- The CTAM functional tests written for the archive server import
-  `test_framework.ctam_trunk_identity`, which is gone, or call archive routes.
-  One side effect: `test_runner.py --help` fails, since it asks the first
-  test, `ctam_mining_flows.py`, for its help text.
+  `ctam_restart_coordination.py` was rewritten as `ctam_server_store.py`, which
+  took the restart test in, and the other four were deleted.
+- The CTAM functional tests written for the archive server imported
+  `test_framework.ctam_trunk_identity`, which is gone, or called archive
+  routes. One side effect: `test_runner.py --help` failed, since it asks the
+  first test for its help text.
 
 ## future-header-cached-forever
 

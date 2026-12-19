@@ -17,6 +17,8 @@
 #include <validation.h>
 
 #include <algorithm>
+#include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -104,15 +106,43 @@ void ConnectCtamBlocks(CtamRestClient& client, const std::vector<const CBlockInd
     }
 }
 
-std::vector<const CBlockIndex*> CtamMissingLineage(CtamRestClient& client, const CBlockIndex* target)
+namespace {
+//! The walk back of CtamMissingLineage, given up once more than `max_blocks`
+//! blocks are missing.
+std::optional<std::vector<const CBlockIndex*>> MissingLineage(CtamRestClient& client, const CBlockIndex* target, std::size_t max_blocks)
 {
     std::vector<const CBlockIndex*> missing;
     for (const CBlockIndex* index{target}; index != nullptr && index->pprev != nullptr; index = index->pprev) {
         if (client.Context(index->GetBlockHash().ToString())) break;
+        if (missing.size() == max_blocks) return std::nullopt;
         missing.push_back(index);
     }
     std::reverse(missing.begin(), missing.end());
     return missing;
+}
+} // namespace
+
+std::vector<const CBlockIndex*> CtamMissingLineage(CtamRestClient& client, const CBlockIndex* target)
+{
+    return *MissingLineage(client, target, std::numeric_limits<std::size_t>::max());
+}
+
+std::size_t RepairCtamLineage(CtamRestClient& client, const CBlockIndex* target, const Consensus::Params& params)
+{
+    const std::size_t limit{static_cast<std::size_t>(CTAM_REPAIR_MAX_EPOCHS * params.DifficultyAdjustmentInterval())};
+    const auto missing{MissingLineage(client, target, limit)};
+    if (!missing) {
+        const std::string message{strprintf(
+            "The CTAM server lacks more than %u block(s) (%d epochs) of the lineage of block %s at height %d. "
+            "A running node connects no more than that: restart the node, which connects its whole active chain at startup.",
+            limit, CTAM_REPAIR_MAX_EPOCHS, target->GetBlockHash().ToString(), target->nHeight)};
+        LogError("%s\n", message);
+        throw CtamRepairLimitError{message};
+    }
+    LogDebug(BCLog::CTAM, "CTAM lacks %u block(s) of the lineage of the block at height %d; connecting them\n",
+             missing->size(), target->nHeight);
+    ConnectCtamBlocks(client, *missing);
+    return missing->size();
 }
 
 std::size_t ConnectCtamToActiveTip(ChainstateManager& chainman, CtamRestClient& client)

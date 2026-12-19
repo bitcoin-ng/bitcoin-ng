@@ -157,13 +157,22 @@ bool CtamMiningBackend::SolveHeader(ChainstateManager& chainman, CBlockHeader& h
         return tip != nullptr && tip->GetBlockHash() == header.hashPrevBlock;
     }};
     if (!extends_tip()) return false;
+    try {
+        return SolveHeader(chainman.m_interrupt, header, max_tries, pow_hash, extends_tip);
+    } catch (const CtamRestError& e) {
+        if (!e.IsProblem("parent-not-connected")) throw;
+    }
+    // The server does not hold the block this header extends: connect that
+    // block's lineage from the index, up to the repair limit, and search again.
+    const CBlockIndex* parent{WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(header.hashPrevBlock))};
+    if (parent == nullptr) return false;
+    RepairCtamLineage(*m_client, parent, chainman.GetConsensus());
     return SolveHeader(chainman.m_interrupt, header, max_tries, pow_hash, extends_tip);
 }
 
 CtamPowHashResult CtamMiningBackend::GetPowHash(const CBlockHeader& header, const WorkRequirements& expected,
                                                 const CBlockIndex* parent, const Consensus::Params& params) const
 {
-    (void)params;
     CtamRestClient& client{*m_client};
     try {
         uint256 hash;
@@ -171,12 +180,9 @@ CtamPowHashResult CtamMiningBackend::GetPowHash(const CBlockHeader& header, cons
             hash = ConnectHeader(client, header);
         } catch (const CtamRestError& e) {
             if (!e.IsProblem("parent-not-connected") || parent == nullptr) throw;
-            // The server lost the lineage, after a restart without the
-            // snapshots or after pruning: connect it from the index and ask again.
-            const auto missing{CtamMissingLineage(client, parent)};
-            LogDebug(BCLog::CTAM, "CTAM lacks the parent of a header at height %u; connecting %u block(s) of lineage first\n",
-                     header.nHeight, missing.size());
-            ConnectCtamBlocks(client, missing);
+            // The server does not hold the parent's lineage: connect it from
+            // the index, up to the repair limit, and ask again.
+            RepairCtamLineage(client, parent, params);
             hash = ConnectHeader(client, header);
         }
         std::array<unsigned char, CtamRestClient::OUTPUT_SIZE> digest;

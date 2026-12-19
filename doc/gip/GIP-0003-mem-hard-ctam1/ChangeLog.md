@@ -10,6 +10,40 @@ how the node reaches the state that digest needs, and what the header looks like
 
 ---
 
+## 2026-12-19
+
+### A running node repairs at most two epochs
+
+- **`RepairCtamLineage`** (`src/node/ctam_sync.cpp`) is the one repair of a missing lineage, used
+  by mining and by verification. It counts the blocks the server lacks on the walk back and stops
+  at `CTAM_REPAIR_MAX_EPOCHS` (2) retarget intervals: past that it connects nothing, logs an error
+  and throws `CtamRepairLimitError`. Mining returns it as an RPC error and verification as
+  "cannot tell". A node start still connects the whole active chain
+  ([the node and the CTAM server](architecture/node-and-server.md#a-running-node-repairs-at-most-two-epochs)).
+- **`ctam_server_store.py`** holds the limit at both sides: a server two epochs behind a running
+  node is repaired by the next `generate`, and one a block further behind, or emptied, is refused
+  until the node restarts.
+
+## 2026-12-18
+
+### The archive server's tests are gone
+
+- **`ctam_server_store.py`** takes the place of `ctam_restart_coordination.py` and
+  `ctam_server_restart.py`. It tests the node against the store of its CTAM server at an epoch of
+  12 blocks: the server restarted, killed, emptied, behind the node, holding a fork the node left,
+  absent, and refusing a store with a gap. Each case ends with the server holding the node's
+  chain, and node starts are held to the number of blocks they connect.
+- **Deleted:** `ctam_chained_trunk_hash.py`, `ctam_node_isolation.py`, `ctam_mining_flows.py` and
+  `interface_ctam_rest_mining.py`. Their subjects were the trunk, a server per node as a
+  correctness rule, a client-side fast-forward, and the server's own contract
+  ([issue 0030](../../issues/archive/0030-port-large-archive-ctam-tests.md)).
+- **Mining connects a missing lineage.** A node whose server lost its store could not mine until
+  it restarted: `POST /mine` answered `parent-not-connected` and only verification made the
+  repair. `CtamMiningBackend::SolveHeader` on the active tip now connects the tip's lineage and
+  searches again.
+- **`assert_ctam_holds_chain`** in the test framework: a node's server holds every block of its
+  active chain.
+
 ## 2026-12-17
 
 ### A block on an unknown parent is misbehaviour

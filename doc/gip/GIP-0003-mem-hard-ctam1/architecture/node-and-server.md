@@ -27,7 +27,7 @@ afterwards to commit. The node sorts the answer into three outcomes:
 | --- | --- |
 | `201`, or `already-connected` with the hash | valid; the hash is the block id |
 | `bad-pow` | invalid; the header is rejected |
-| `parent-not-connected` | cannot tell; the node connects the missing ancestors in order and asks again |
+| `parent-not-connected` | cannot tell; the node connects the missing ancestors in order and asks again, up to the [repair limit](#a-running-node-repairs-at-most-two-epochs) |
 | `bad-height`, `bad-width` | cannot tell; the node and the server disagree |
 | no answer, a 5xx | cannot tell; the server is unavailable |
 
@@ -44,7 +44,24 @@ follows. `POST /admin/reset` forgets everything but genesis and the base states 
 The node builds a header on the parent it extends and calls `POST /mine` with one nonce range
 after another until one passes. Mining keeps nothing on the server. The node then connects the
 header it got back, exactly as it would a header from a peer. The server runs one search at a
-time and answers a second one with `already-mining`.
+time and answers a second one with `already-mining`. If the server does not hold the parent, the node
+connects the parent's lineage from its index and searches again, up to the
+[repair limit](#a-running-node-repairs-at-most-two-epochs).
+
+## A running node repairs at most two epochs
+
+When a connect or a search answers `parent-not-connected`, the node walks back from the parent
+through its index, asking the server for each block's context and counting the blocks it lacks.
+It connects them, oldest first, and repeats the call.
+
+The count has a limit, the constant `CTAM_REPAIR_MAX_EPOCHS` (2) times the retarget interval. When
+the walk passes it, the node connects nothing, logs an error and fails the call: mining returns an
+RPC error, and verification answers "cannot tell". The operator restarts the node, because startup
+connects the whole active chain with no limit.
+
+The limit keeps the repair, which runs inside the call that found the parent missing, to a known
+size. A server that lacks more than two epochs has lost its store, and that is repaired at startup,
+before the node serves anything.
 
 ## Startup connects what the server lacks
 

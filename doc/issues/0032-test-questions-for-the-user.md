@@ -104,7 +104,8 @@ new ones: `ctam_server_restart.py`, in which the server keeps the blocks it
 connected across a restart and the node mines on top, and
 `ctam_verifychain.py`, in which `-ctamverifychain` re-proves the chain, against
 the server's own state and against a wiped one, and the chain keeps growing
-after each cycle. Done in [issue 0002](archive/0002-port-archive-ctam-tests.md).
+after each cycle. Done in [issue 0002](archive/0002-port-archive-ctam-tests.md). The restart
+test has since been folded into `ctam_server_store.py`.
 
 ## 7. Should `-ctamverifychain` hash the chain again?
 
@@ -136,6 +137,11 @@ The proposed $I_e$ in
 [state identity and recompute](../gip/GIP-0003-mem-hard-ctam1/architecture/state-identity-and-recompute.md)
 is one answer: block ids cover only the cells hashing read, $I_e$ the whole state.
 
+Answered 2026-12-18: block ids are enough for the tests of the store.
+`ctam_server_store.py` checks which blocks the server holds and that every
+block keeps its id; a state identity is $I_e$, in
+[issue 0033](0033-state-identity-and-recompute.md).
+
 ## 9. One CTAM server per node, or may nodes share one?
 
 `ctam_node_isolation.py` calls a shared server a correctness failure, and the
@@ -147,11 +153,20 @@ documents let several nodes on one network share a server.
   process checks.
 - **Only a test convenience**: those checks go.
 
+Answered 2026-12-18: only a test convenience. Nodes on one network may share
+a server, as the 1.0 documents say; the framework still starts one a node, so
+tests share no state. `ctam_node_isolation.py` is deleted
+([issue 0030](archive/0030-port-large-archive-ctam-tests.md)).
+
 ## 10. Should BNG keep a test of the server's contract?
 
 `interface_ctam_rest_mining.py` drives the server's routes with no node. Keep
 it, about 60 lines against the seven routes and perhaps the `already-mining`
 and connect refusals, or leave the contract to ctam's own tests and delete it?
+
+Answered 2026-12-18: delete it. The contract is ctam's, tested in its
+`tests/api.rs` and `tests/concurrency.rs`; BNG's side of it is the node's
+client, which every functional test runs against a real server.
 
 ## 11. `feature_dual_pow.py` at 1008-block boundaries
 

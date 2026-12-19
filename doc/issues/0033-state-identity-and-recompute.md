@@ -4,7 +4,7 @@ Status: backlog
 GIP: [GIP-0003 on the CTAM server 1.0](../gip/GIP-0003-mem-hard-ctam1/README.md)
 Related: [state identity and recompute](../gip/GIP-0003-mem-hard-ctam1/architecture/state-identity-and-recompute.md),
 questions 7 and 8 of [issue 0032](0032-test-questions-for-the-user.md),
-[issue 0030](0030-port-large-archive-ctam-tests.md)
+[issue 0030](archive/0030-port-large-archive-ctam-tests.md)
 
 A CTAM server that keeps its state loads its snapshots back without hashing anything, genesis
 included, so neither `-ctamverifychain` nor the startup genesis check proves that the stored chain
@@ -64,12 +64,12 @@ The tests:
    `test_framework/test_framework.py` follow the rename, the formula and `network_i0`. The
    vectors there and in the unit test are the cross-repo contract with ctam's `src/identity.rs`,
    so the three change in one step.
-3. Port what [issue 0030](0030-port-large-archive-ctam-tests.md) found to survive of
-   `ctam_chained_trunk_hash.py`: the identity, each of its inputs perturbed in turn, and the ids
-   `-ctamverifychain` reproduces. It imports `test_framework.ctam_trunk_identity`, which is gone,
-   and pins regtest's identity as `c5a1b4…` where the code gives `d0b3eb32…`. The rest of that
-   test, and the other four that fail at the same import while still listed in `BASE_SCRIPTS`,
-   stay with issue 0030.
+3. A functional test of the identity, taking the place of the one in
+   `ctam_chained_trunk_hash.py`, deleted under
+   [issue 0030](archive/0030-port-large-archive-ctam-tests.md): the identity a
+   started server reports is the one computed from the chain parameters, each
+   input perturbed in turn gives another, and `-ctamverifychain` reproduces
+   every block id.
 4. `ctam_verifychain.py` asserts that `-ctamverifychain` runs a recompute.
 5. The three damage tests, run through the node: a store damaged as on the design page, then
    `-ctamverifychain`, which reports the server's refusal.

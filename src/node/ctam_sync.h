@@ -9,6 +9,7 @@
 #include <crypto/ctam_client.h>
 
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -69,6 +70,24 @@ void ConnectCtamBlocks(CtamRestClient& client, const std::vector<const CBlockInd
 //! exclusive, up to `target`, inclusive, oldest first. Walks back one
 //! GET /blocks/{hash}/context at a time; genesis is always connected.
 std::vector<const CBlockIndex*> CtamMissingLineage(CtamRestClient& client, const CBlockIndex* target);
+
+//! How many epochs of lineage a running node connects on the CTAM server by
+//! itself. A server that lacks more is connected at node start, which has no
+//! limit.
+inline constexpr int CTAM_REPAIR_MAX_EPOCHS{2};
+
+//! The CTAM server lacks more lineage than a running node connects.
+class CtamRepairLimitError : public std::runtime_error
+{
+public:
+    using std::runtime_error::runtime_error;
+};
+
+//! Connect the lineage of `target` the CTAM server lacks, counting blocks on
+//! the walk back from `target`. Once the count passes CTAM_REPAIR_MAX_EPOCHS
+//! epochs, logs an error and throws CtamRepairLimitError with nothing
+//! connected. Returns the number of blocks connected.
+std::size_t RepairCtamLineage(CtamRestClient& client, const CBlockIndex* target, const Consensus::Params& params);
 
 //! Startup reconciliation: from the highest tip the server reports that is on
 //! the active chain, connect every block after it up to the active tip. Tips

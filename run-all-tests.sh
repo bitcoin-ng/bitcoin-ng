@@ -53,8 +53,8 @@ TEST...:
   test/functional/ (or a build dir's copy of it) is stripped. Naming a test with
   no MODE implies functional-python-tests, since the C++ suite is not a
   prerequisite of one functional test; write 'all' to run both anyway:
-    $(basename -- "$0") ctam_node_isolation.py
-    $(basename -- "$0") test/functional/ctam_node_isolation.py --nocleanup
+    $(basename -- "$0") ctam_server_store.py
+    $(basename -- "$0") test/functional/ctam_server_store.py --nocleanup
   Runner flags (--nocleanup, -l DEBUG, --jobs N, ...) pass through untouched.
 
 Environment:

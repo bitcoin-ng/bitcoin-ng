@@ -18,15 +18,15 @@ board:
     { name: "blocked", description: "Issues waiting on a decision, on another issue, or on ctam." },
     { name: "done", description: "Issues that are complete; their files move to archive/." }
   ]
-  last_id: 34 # incremented when an issue is added
+  last_id: 35 # incremented when an issue is added
   items:
     backlog:
       - id: "0033"
         title: "Name the state identity I_e and add recompute to the CTAM server"
         file: 0033-state-identity-and-recompute.md
-      - id: "0030"
-        title: Port or delete the large CTAM tests written for the archive server
-        file: 0030-port-large-archive-ctam-tests.md
+      - id: "0035"
+        title: A node start sends its whole chain when the server holds blocks past its tip
+        file: 0035-startup-connect-when-server-is-ahead.md
       - id: "0028"
         title: Enable the remaining descriptor tests
         file: 0028-descriptor-tests-chunks-5-to-7.md

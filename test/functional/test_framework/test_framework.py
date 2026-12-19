@@ -53,6 +53,7 @@ from ctam_server_bootstrap import (  # noqa: E402
     CtamNoGenesis,
     CtamUnavailable,
     ctam_blocks,
+    ctam_context,
     ctam_info,
     port_in_use,
     start_ctam_server,
@@ -174,8 +175,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
 
     # CTAM_SERVER_MODE=manual expects a CTAM daemon already running (e.g. via
     # `python3 test/ctam/ctam_server_bootstrap.py`) reachable at CTAM_REST_URL,
-    # shared by every node. The default, "auto", spawns one CTAM daemon per
-    # node (see gip-0003 decision: daemons are never shared across nodes).
+    # shared by every node. The default, "auto", spawns one CTAM server per
+    # node, so no test's nodes share state through a server.
     CTAM_SERVER_MODE_ENV = "CTAM_SERVER_MODE"
     CTAM_MANUAL_URL_ENV = "CTAM_REST_URL"
     CTAM_STATE_DIRNAME = "ctam_state"
@@ -188,9 +189,8 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         self.nodes: list[TestNode] = []
         self.extra_args = None
         self.extra_init = None
-        # Tests that manage their own CTAM daemon lifecycle (e.g. to test
-        # CTAM reset/replay semantics directly) should set this to False in
-        # set_test_params().
+        # Tests that start and stop their own CTAM server set this to False
+        # in set_test_params().
         self.ctam_auto_provision = True
         # Blocks per epoch on regtest. None keeps 1008; a number runs every node
         # with -test=epochblocks=<n> and its CTAM server with --epoch <n>.
@@ -580,6 +580,19 @@ class BitcoinTestFramework(metaclass=BitcoinTestMetaClass):
         assert_equal((blocks["blocks"], blocks["branches"]), (1, 1))
         assert_equal(blocks["tips"], [{"hash": genesis_hash, "nHeight": 0}])
         return info
+
+    def assert_ctam_holds_chain(self, node_index: int, *, tip_is_a_server_tip: bool = True):
+        """Assert node_index's ctam server holds every block of the node's
+        active chain, and that the node's tip is one of its tips. A server
+        that holds blocks past the node's tip is checked without the latter."""
+        node = self.nodes[node_index]
+        url = self.ctam_url(node_index)
+        height = node.getblockcount()
+        for h in range(height + 1):
+            assert ctam_context(url, node.getblockhash(h)) is not None, f"server lacks the block at height {h}"
+        if tip_is_a_server_tip:
+            tips = ctam_blocks(url)["tips"]
+            assert {"hash": node.getbestblockhash(), "nHeight": height} in tips, tips
 
     def _provision_ctam_server(self, node_index: int, *, state_dir=None) -> str:
         """Return the -ctamresturl value for node_index, spawning a per-node

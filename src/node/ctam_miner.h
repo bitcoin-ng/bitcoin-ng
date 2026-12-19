@@ -89,7 +89,9 @@ public:
     bool SolveHeader(const util::SignalInterrupt& interrupt, CBlockHeader& header, uint64_t& max_tries,
                      uint256* pow_hash = nullptr, const std::function<bool()>& still_current = {}) const;
     //! SolveHeader on the active tip: refuses a header that does not extend it,
-    //! and stops when the tip moves.
+    //! and stops when the tip moves. If the server does not hold the tip, its
+    //! lineage is connected from the index first (RepairCtamLineage), which
+    //! throws CtamRepairLimitError past the repair limit.
     bool SolveHeader(ChainstateManager& chainman, CBlockHeader& header, uint64_t& max_tries, uint256* pow_hash = nullptr) const;
 
     //! Verify a header by connecting it on the CTAM server, against the
