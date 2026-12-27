@@ -109,7 +109,7 @@ server held another network's chain.
 - **Class** `FIXTURE` and `PARAMS`, **cost** cheap.
 - **State** fixed, shown by the
   [functional run of 21:50](reports/2026-11-08-2150-functional.md), except
-  `mining_basic`, held by
+  `mining_basic`, fixed with
   [`rejected-header-cache`](#rejected-header-cache).
 - Test expectations written for Bitcoin Core: a placeholder coinbase height
   that becomes the header's `nHeight` (`rpc_getchaintips`,
@@ -236,12 +236,12 @@ server held another network's chain.
 
 ## rejected-header-cache
 
-- **Class** `CONSENSUS`, **cost** cheap once decided.
-- **State** open, on question 1 of
+- **Class** `CONSENSUS`, **cost** cheap.
+- **State** fixed 2026-12-27, answering question 1 of
   [issue 0032](../../../issues/0032-test-questions-for-the-user.md).
 - `mining_basic` submits a header refused as `time-too-old`, mines 10
-  blocks, submits it again and expects `time-too-old`. BNG answers
-  `duplicate-invalid`: `ProcessBlockHeader` remembers every refused header's
-  preimage but one from the future (`CacheRejectedHeaderPreimage`,
-  `src/validation.cpp`), and answers from that cache before any check. Core
-  checks the header again.
+  blocks, submits it again and expects `time-too-old`. BNG answered
+  `duplicate-invalid`: `ProcessBlockHeader` (`src/validation.cpp`) remembered
+  the preimage of every refused header but one from the future, and answered
+  from that cache before any check. The cache is gone, and the header is
+  checked again, as Core does.

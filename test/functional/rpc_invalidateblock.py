@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2014-2022 The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test the invalidateblock RPC."""
@@ -135,6 +136,17 @@ class InvalidateTest(BitcoinTestFramework):
         assert_equal(self.nodes[1].getbestblockhash(), blocks[-1])
         # Should report consistent blockchain info
         assert_equal(self.nodes[1].getblockchaininfo()["headers"], self.nodes[1].getblockchaininfo()["blocks"])
+
+        self.log.info("Verify that a header refused for its invalid parent is accepted once the parent is reconsidered")
+        parent = self.nodes[1].getblock(blocks[-1])
+        child = create_block(int(parent['hash'], 16), create_coinbase(parent['height'] + 1), parent['time'] + 1, version=4)
+        child.solve()
+        self.nodes[1].invalidateblock(parent['hash'])
+        for _ in range(2):
+            assert_raises_rpc_error(-25, "bad-prevblk", self.nodes[1].submitheader, child.serialize().hex())
+        self.nodes[1].reconsiderblock(parent['hash'])
+        self.nodes[1].submitheader(child.serialize().hex())
+        assert child.hash_hex in [tip['hash'] for tip in self.nodes[1].getchaintips()]
 
         self.log.info("Verify that invalidating an unknown block throws an error")
         assert_raises_rpc_error(-5, "Block not found", self.nodes[1].invalidateblock, "00" * 32)

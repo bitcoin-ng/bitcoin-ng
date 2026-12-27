@@ -90,9 +90,6 @@ board:
         file: 0031-mining-mainnet-bng-scenario.md
     doing: []
     blocked:
-      - id: "0012"
-        title: "`mining_basic.py` fails on `bad-height`"
-        file: 0012-mining-basic-bad-height.md
       - id: "0032"
         title: Questions the functional tests put to the user
         file: 0032-test-questions-for-the-user.md

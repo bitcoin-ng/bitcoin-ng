@@ -40,7 +40,6 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
-#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -1036,14 +1035,6 @@ private:
     Chainstate* m_active_chainstate GUARDED_BY(::cs_main) {nullptr};
 
     CBlockIndex* m_best_invalid GUARDED_BY(::cs_main){nullptr};
-
-    //! Exact, bounded cache of header bytes that failed permanent free/CTA
-    //! checks. Missing-parent and operational CTAM failures never enter it.
-    static constexpr size_t MAX_REJECTED_HEADER_PREIMAGES{50'000};
-    std::set<uint256> m_rejected_header_preimages GUARDED_BY(::cs_main);
-    std::deque<uint256> m_rejected_header_preimage_order GUARDED_BY(::cs_main);
-
-    void CacheRejectedHeaderPreimage(const uint256& preimage) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /** The last header for which a headerTip notification was issued. */
     CBlockIndex* m_last_notified_header GUARDED_BY(GetMutex()){nullptr};

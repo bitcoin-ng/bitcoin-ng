@@ -4448,24 +4448,9 @@ bool ChainstateManager::AcceptBlockHeader(const HashedHeader& hashed, BlockValid
     return true;
 }
 
-void ChainstateManager::CacheRejectedHeaderPreimage(const uint256& preimage)
-{
-    AssertLockHeld(cs_main);
-    if (!m_rejected_header_preimages.insert(preimage).second) return;
-    m_rejected_header_preimage_order.push_back(preimage);
-    if (m_rejected_header_preimage_order.size() <= MAX_REJECTED_HEADER_PREIMAGES) return;
-    m_rejected_header_preimages.erase(m_rejected_header_preimage_order.front());
-    m_rejected_header_preimage_order.pop_front();
-}
-
 bool ChainstateManager::ProcessBlockHeader(const CBlockHeader& block, BlockValidationState& state, CBlockIndex** ppindex, bool min_pow_checked, const uint256* known_pow_hash)
 {
     AssertLockHeld(cs_main);
-
-    const uint256 preimage{GetHeaderPreimageId(block)};
-    if (m_rejected_header_preimages.contains(preimage)) {
-        return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate-invalid");
-    }
 
     // Duplicate discovery is deliberately keyed by the local preimage id, so
     // receiving an indexed header never spends another CTAM round trip.
@@ -4478,16 +4463,13 @@ bool ChainstateManager::ProcessBlockHeader(const CBlockHeader& block, BlockValid
     }
 
     if (block.hashPrevBlock.IsNull()) {
-        if (preimage != GetHeaderPreimageId(GetParams().GenesisBlock())) {
+        if (GetHeaderPreimageId(block) != GetHeaderPreimageId(GetParams().GenesisBlock())) {
             return state.Invalid(BlockValidationResult::BLOCK_MISSING_PREV, "prev-blk-not-found");
         }
         return AcceptBlockHeader({block, GetConsensus().hashGenesisBlock}, state, ppindex, min_pow_checked);
     }
 
-    if (!CheckBlockHeader(block, state, GetConsensus())) {
-        if (state.IsInvalid()) CacheRejectedHeaderPreimage(preimage);
-        return false;
-    }
+    if (!CheckBlockHeader(block, state, GetConsensus())) return false;
 
     CBlockIndex* pindexPrev{m_blockman.LookupBlockIndex(block.hashPrevBlock)};
     if (pindexPrev == nullptr) {
@@ -4496,7 +4478,6 @@ bool ChainstateManager::ProcessBlockHeader(const CBlockHeader& block, BlockValid
         return state.Invalid(BlockValidationResult::BLOCK_MISSING_PREV, "prev-blk-not-found");
     }
     if (pindexPrev->nStatus & BLOCK_FAILED_MASK) {
-        CacheRejectedHeaderPreimage(preimage);
         return state.Invalid(BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
     }
 
@@ -4504,11 +4485,6 @@ bool ChainstateManager::ProcessBlockHeader(const CBlockHeader& block, BlockValid
     if (!ContextualCheckBlockHeader(block, state, m_blockman, *this, pindexPrev,
                                     /*fCheckPOW=*/known_pow_hash == nullptr,
                                     known_pow_hash == nullptr ? &pow_hash : nullptr)) {
-        // A header from too far in the future becomes valid as time passes, so
-        // its rejection is not remembered; every other invalid header is.
-        if (state.IsInvalid() && state.GetResult() != BlockValidationResult::BLOCK_TIME_FUTURE) {
-            CacheRejectedHeaderPreimage(preimage);
-        }
         return false;
     }
     if (known_pow_hash) pow_hash = *known_pow_hash;

@@ -28,6 +28,12 @@ checks it again. The same cache turns the test's next resubmission,
   drop the cache. Cheap to medium; a resubmitted header costs a CTAM round
   trip again if the cache goes.
 
+Answered 2026-12-27: answer with the reason, `time-too-old`. Done: the cache is
+gone, a refused header is checked again as Core does, and `mining_basic.py`
+passes. Only a header refused for its proof of work costs a round trip again.
+The cache also kept refusing a header after its invalid parent was
+reconsidered; `rpc_invalidateblock.py` checks that it is accepted.
+
 ## 2. `feature_config_args.py` skipped whole at its testnet4 step
 
 The framework now gives every node its CTAM server on the command line, so

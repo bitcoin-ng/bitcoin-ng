@@ -10,6 +10,20 @@ how the node reaches the state that digest needs, and what the header looks like
 
 ---
 
+## 2026-12-27
+
+### A refused header is checked again
+
+- **The cache of refused headers is gone.** `ChainstateManager::ProcessBlockHeader` checks a
+  resubmitted header again and answers with its reason, such as `time-too-old`, where it answered
+  `duplicate-invalid`. Every peer that sends such a header is punished, not only the first. A header
+  refused for its proof of work costs a CTAM round trip each time it is sent; every other refusal
+  comes before that call.
+- **A header whose parent is reconsidered is accepted.** The cache kept refusing it after
+  `reconsiderblock`.
+- **Tests.** `mining_basic.py` passes; `rpc_invalidateblock.py` has a case for the reconsidered
+  parent.
+
 ## 2026-12-19
 
 ### A running node repairs at most two epochs

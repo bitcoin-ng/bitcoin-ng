@@ -4,7 +4,7 @@ Status: done
 GIP: [GIP-0003 on the CTAM server 1.0](../../gip/GIP-0003-mem-hard-ctam1/README.md)
 Related: [the run of 2026-11-08 20:56](../../gip/GIP-0003-mem-hard-ctam1/tests/reports/2026-11-08-2056-functional.md),
 [issue 0010](../0010-finish-header-identity-change.md),
-[issue 0011](../0011-core-log-lines-and-sizes.md), [issue 0012](../0012-mining-basic-bad-height.md)
+[issue 0011](../0011-core-log-lines-and-sizes.md), [issue 0012](0012-mining-basic-bad-height.md)
 
 The run of 20:56 left 24 failures. These ones carry an expectation that a
 test or the framework can derive from BNG's own chain or code, without a
