@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) 2017-present The Bitcoin Core developers
+# Copyright (c) 2026-present The BNG developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test various command line arguments and configuration file parameters."""
@@ -479,16 +480,19 @@ class ConfArgsTest(BitcoinTestFramework):
             self.start_node(0)
         self.stop_node(0)
 
-        self.log.debug("Testnet4 node will not log the deprecation warning")
-        self.nodes[0].chain = 'testnet4'
-        self.nodes[0].replace_in_config([('testnet=', 'testnet4='), ('[test]', '[testnet4]')])
-        with self.nodes[0].assert_debug_log([], unexpected_msgs=[t3_warning_log]):
-            self.start_node(0)
-        self.stop_node(0)
+        # TODO: enable this step again when the signet and testnet4 tests are
+        # reactivated. It is commented out while testnet4 has no CTAM server.
+        # self.log.debug("Testnet4 node will not log the deprecation warning")
+        # self.nodes[0].chain = 'testnet4'
+        # self.nodes[0].replace_in_config([('testnet=', 'testnet4='), ('[test]', '[testnet4]')])
+        # with self.nodes[0].assert_debug_log([], unexpected_msgs=[t3_warning_log]):
+        #     self.start_node(0)
+        # self.stop_node(0)
 
         self.log.debug("Reset to regtest")
         self.nodes[0].chain = 'regtest'
-        self.nodes[0].replace_in_config([('testnet4=', 'regtest='), ('[testnet4]', '[regtest]')])
+        # With the testnet4 step enabled: [('testnet4=', 'regtest='), ('[testnet4]', '[regtest]')]
+        self.nodes[0].replace_in_config([('testnet=', 'regtest='), ('[test]', '[regtest]')])
 
     def run_test(self):
         self.test_log_buffer()

@@ -100,9 +100,12 @@ The imported coins enter the chain as transactions in its first blocks, the impo
 - Each import block carries import transactions. An import transaction has no inputs and creates live outputs; the fund's output is created the same way.
 - An import transaction MUST NOT appear above block N, and the import transactions of blocks 1 to N MUST create exactly `21000000 * COIN`.
 - An imported output and the fund's output are spendable at once: no maturity period applies to an import transaction's outputs.
-- The import blocks are mined by the project before the public launch and published with it. Their timestamps MUST leave the difficulty rules undisturbed: spaced at the target from a genesis time set that far before launch, or exempt from retargeting.
+- The import blocks are mined by the project before the public launch and published with it.
+- An import block is under every size and weight limit of an ordinary block. No limit is raised for the import, in consensus, in the network protocol or in block storage.
+- The import blocks' timestamps are spaced at the 10-minute target, and the genesis time is set that far before the launch, so the difficulty rules see an ordinary rate of blocks. No block is exempt from retargeting.
 - The content of the import blocks is fixed before launch. A node MUST refuse an import block that differs from it.
-- The number of import blocks, their size limit, how their content is pinned, the order of the outputs, and whether they pay a block reward are [open questions](#open-questions).
+- The number of import blocks follows from the number of live outputs: about 26,000 outputs fit in a block, so about 385 blocks for every 10 million outputs.
+- How their content is pinned, the order of the outputs, and whether they pay a block reward are [open questions](#open-questions).
 
 ## Backwards Compatibility
 BNG has no deployed network, so nothing running breaks. Mainnet's genesis block changes, and with it every mainnet block id and everything derived from the genesis.
@@ -118,7 +121,8 @@ Regtest and the test networks have no import blocks unless a later GIP says othe
 - **Dormant holders.** A holder who has not moved coins since April 2024 gets nothing for them on BNG, and has no later claim. Moving the coins on Bitcoin before the snapshot block makes them live. Whether the cutoff and the snapshot block are announced before the snapshot is taken is an [open question](#open-questions), since it decides who can do that.
 - **The fund's size.** Coins unmoved since April 2024 are a large part of Bitcoin's supply, so the fund is the largest holding on BNG from genesis, held by one key and spendable at once. The safety of that key, and the market's trust in how it is used, carry that risk.
 - **Hidden time locks.** A lock on a Bitcoin height inside a hashed script would stay closed for years on a chain that starts at height 0, unless a rule translates the height.
-- **The import blocks' size.** The live outputs are several gigabytes. Within the ordinary block weight limit they take thousands of blocks; larger import blocks need an exception to that limit, which every node then has to validate and store.
+- **The import blocks' number.** The live outputs take hundreds to thousands of ordinary blocks, which every new node downloads and validates once.
+- **The backdated genesis.** The genesis time lies before the launch by the import blocks' span, about a week for every 1,008 blocks. [GIP-0006](../GIP-0006-pre-genesis-checks/README.md) fixes the genesis time, and it MUST account for that span.
 - **The import blocks' content.** Whoever mines the import blocks chooses nothing: their content is pinned, and a block that differs is invalid.
 
 ## Deployment / Activation
@@ -158,9 +162,9 @@ Functional tests MUST include:
 - **The dust threshold.** In satoshis.
 - **Hidden height locks.** Whether a lock on a block height is evaluated against BNG's height plus the snapshot height, so that it opens after about as many blocks as on Bitcoin, and whether visibly locked outputs are then imported under the same rule.
 - **The fund's script.** The key or keys behind it, and whether it is a single key or a multisignature.
-- **The import blocks.** Their number and size limit, their timestamps, how their content is pinned (in the genesis block or in the chain parameters), the order of the outputs, and whether they pay a block reward.
+- **The import blocks.** How their content is pinned (in the genesis block or in the chain parameters), the order of the outputs, and whether they pay a block reward.
 - **Announcing the cutoff.** Whether the cutoff and the snapshot block are published before the snapshot is taken.
 - **The class sizes.** The value in each class, measured for block 840,000.
 
 ## Changelog
-- 2026-12-27: drafted; dormant outputs are excluded at genesis, with no claim window; the fund is 21 million coins less the live outputs; the import is carried by the chain's first blocks; live outputs are claimable until block 210,000, and unclaimed ones are frozen
+- 2026-12-27: drafted; dormant outputs are excluded at genesis, with no claim window; the fund is 21 million coins less the live outputs; the import is carried by the chain's first blocks; live outputs are claimable until block 210,000, and unclaimed ones are frozen; the import blocks are of ordinary size, mined before launch, under a backdated genesis
