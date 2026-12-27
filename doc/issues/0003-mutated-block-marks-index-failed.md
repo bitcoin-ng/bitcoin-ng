@@ -1,6 +1,6 @@
 # 0003 — A mutated copy of a block may mark the honest block invalid
 
-Status: todo, needs a debug run
+Status: todo
 GIP: [GIP-0003 on the CTAM server 1.0](../gip/GIP-0003-mem-hard-ctam1/README.md)
 Related: `test/functional/p2p_invalid_block.py` (CVE-2012-2459)
 
@@ -19,7 +19,25 @@ failed, so the honest block with the same header is accepted later. A node
 that does not ask for the honest block has, most likely, marked that index
 failed.
 
-## Steps
+## What the run of 2026-12-27 showed
+
+The index is not marked failed. The node recognizes the mutated copy
+("Block mutated: bad-txns-duplicate") and returns from the `block` message
+handler (`src/net_processing.cpp`) without removing its request for that
+block from the peer. Core removes it there
+(`RemoveBlockRequest(pblock->GetHash(), ...)`); the line went with
+`GetHash()`. The block stays in flight from that peer, so when the honest
+block's header arrives the node asks for nothing.
+
+A peer without `noban` is disconnected for the mutated block, which clears
+its requests; the block is then fetched from another peer. The request stays
+stuck only for a peer the node may not disconnect, as in the test.
+
+Seen in the same log, not yet explained: the node asked the `noban` peer 939
+times in 125 ms for the block with a duplicated input, which fails
+`CheckBlock` each time without its index being marked failed.
+
+## Steps (superseded by the finding above: remove the request for a mutated block)
 
 1. Run `p2p_invalid_block.py` alone with `-debug=validation` and read where
    the index of the mutated block gets `BLOCK_FAILED_VALID`.
