@@ -12,6 +12,14 @@ how the node reaches the state that digest needs, and what the header looks like
 
 ## 2026-12-27
 
+### A mutated block frees its request
+
+- **The `block` message handler removes the request for a block it finds mutated**, as Core does.
+  The honest block has the same header, and the node asked for nothing while the mutated copy's
+  request stayed in flight. The index is found by the header's bytes, without a CTAM round trip.
+- **Tests.** `p2p_invalid_block.py` passes over both transports
+  ([issue 0003](../../issues/archive/0003-mutated-block-marks-index-failed.md)).
+
 ### A refused header is checked again
 
 - **The cache of refused headers is gone.** `ChainstateManager::ProcessBlockHeader` checks a

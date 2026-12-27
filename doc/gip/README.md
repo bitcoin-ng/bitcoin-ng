@@ -7,7 +7,7 @@ changes.
 `GIP-0001`, with the proposal at `GIP-0001-<slug>/README.md`. The slug is for humans; the ID is what
 anything else refers to.
 
-**Next free ID: `GIP-0011`.**
+**Next free ID: `GIP-0013`.**
 
 ## Proposals
 
@@ -23,6 +23,8 @@ anything else refers to.
 | [GIP-0008](GIP-0008-bng-public-test-network/README.md) | drafted | BNG-Owned Public Test Network ("bngsignet") |
 | [GIP-0009](GIP-0009-history-mmr-root/README.md) | drafted | History MMR Root Commitment |
 | [GIP-0010](GIP-0010-cheap-work-discovery/README.md) | drafted | Cheap Work Discovery for Header Sync |
+| [GIP-0011](GIP-0011-genesis-state-utxo-import/README.md) | drafted | Genesis State from Bitcoin's UTXO Set, and the Foundation Fund |
+| [GIP-0012](GIP-0012-post-quantum-signatures/README.md) | drafted | Post-Quantum Signatures with ML-DSA |
 
 ## Status vocabulary
 

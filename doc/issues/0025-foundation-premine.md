@@ -1,10 +1,10 @@
 # 0025 — Pre-mine coins for a future BNG foundation
 
-Status: backlog, an idea to be written up as a GIP
-GIP: [GIP-0006 Pre-Genesis Checks](../gip/GIP-0006-pre-genesis-checks/README.md)
+Status: backlog, drafted as GIP-0011
+GIP: [GIP-0011 Genesis State from Bitcoin's UTXO Set, and the Foundation Fund](../gip/GIP-0011-genesis-state-utxo-import/README.md)
 
-Pre-mine coins for a future BNG foundation. Nothing beyond the idea is
-written yet.
+Pre-mine coins for a future BNG foundation. The design is drafted in GIP-0011, with its open
+questions.
 
 ## Done when
 

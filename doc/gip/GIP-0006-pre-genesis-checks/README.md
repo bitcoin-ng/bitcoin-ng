@@ -28,7 +28,7 @@ Requirements:
 - the final `genesis.nTime` value MUST match the launch decision recorded by the project
 - any asserted genesis hash or derived constants affected by the timestamp MUST be regenerated and rechecked
 - `consensus.dual_pow_epoch` MUST equal the final genesis time, so week one still adjusts energy
-- the stored alternate mainnet chain of `mining_mainnet.py` MUST be mined again against the final genesis, and the test MUST pass on it; every stored nonce is solved against the old genesis
+- `mining_mainnet.py` is disabled: it skips unless run with `--generate`, because its data file holds no BNG chain. It MUST be enabled again here, after [GIP-0011](../GIP-0011-genesis-state-utxo-import/README.md) and [GIP-0012](../GIP-0012-post-quantum-signatures/README.md) are implemented: its alternate mainnet chain MUST be mined against the final genesis, the skip MUST be removed, and the test MUST pass on that chain ([issue 0031](../../issues/0031-mining-mainnet-bng-scenario.md))
 
 This GIP does not itself choose the timestamp. It requires that the placeholder be replaced with the final launch value before genesis is considered frozen.
 
@@ -74,7 +74,7 @@ This GIP has no post-launch activation logic.
 It is satisfied when all of the following are true before mainnet release:
 
 1. the final genesis timestamp has been chosen and committed
-2. affected genesis assertions have been regenerated and verified, and `mining_mainnet.py` passes on a chain mined against the final genesis
+2. affected genesis assertions have been regenerated and verified, and `mining_mainnet.py` is enabled again and passes on a chain mined against the final genesis
 3. placeholder DNS seeds have been replaced with real operators or intentionally removed
 4. release documentation reflects the final launch-state decision
 
@@ -103,3 +103,4 @@ Minimum verification for this GIP should include:
 ## Changelog
 - 2026-03-23: drafted
 - 2026-11-08: require `dual_pow_epoch` to match the final genesis time, and the alternate mainnet chain of `mining_mainnet.py` to be mined again against it
+- 2026-12-27: `mining_mainnet.py` is disabled until the final genesis; enabling it again is a check of this GIP, after GIP-0011 and GIP-0012

@@ -4525,6 +4525,12 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                            /*check_witness_root=*/DeploymentActiveAfter(prev_block, m_chainman, Consensus::DEPLOYMENT_SEGWIT))) {
             LogDebug(BCLog::NET, "Received mutated block from peer=%d\n", peer->m_id);
             Misbehaving(*peer, "mutated block");
+            // The honest block has the same header, so free its request. The
+            // index is found by the header's bytes, without a CTAM round trip.
+            LOCK(cs_main);
+            if (const CBlockIndex* known{m_chainman.m_blockman.LookupBlockIndexByHeader(*pblock)}) {
+                RemoveBlockRequest(known->GetBlockHash(), pfrom.GetId());
+            }
             return;
         }
 

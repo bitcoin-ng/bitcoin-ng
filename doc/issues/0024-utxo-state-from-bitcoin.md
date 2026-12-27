@@ -1,10 +1,10 @@
 # 0024 — Preallocate UTXO state from the Bitcoin chain
 
-Status: backlog, an idea to be written up as a GIP
-GIP: [GIP-0006 Pre-Genesis Checks](../gip/GIP-0006-pre-genesis-checks/README.md)
+Status: backlog, drafted as GIP-0011
+GIP: [GIP-0011 Genesis State from Bitcoin's UTXO Set, and the Foundation Fund](../gip/GIP-0011-genesis-state-utxo-import/README.md)
 
 Carry UTXO-related state over from the Bitcoin chain into BNG's genesis
-state. Nothing beyond the idea is written yet.
+state. The design is drafted in GIP-0011, with its open questions.
 
 ## Done when
 

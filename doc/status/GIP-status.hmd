@@ -28,15 +28,17 @@ cards
 | format(as = Markdown)
 ```
 <!-- hql:output hash=2ade2189c663 status=ok -->
-| gip      | title                                       | status       | implemented |
-| -------- | ------------------------------------------- | ------------ | ----------- |
-| GIP-0001 | Network Identity and Rebranding             | implemented  | yes         |
-| GIP-0002 | Replay Attack Protection                    | implemented  | yes         |
-| GIP-0003 | GIP-0003 on the CTAM server 1.0             | architecture | no          |
-| GIP-0004 | CTAM REST Mining Interface                  | implemented  | yes         |
-| GIP-0005 | Script Reserved No-Op Opcodes               | drafted      | no          |
-| GIP-0006 | Pre-Genesis Checks                          | drafted      | no          |
-| GIP-0008 | BNG-Owned Public Test Network ("bngsignet") | drafted      | no          |
-| GIP-0009 | History MMR Root Commitment                 | drafted      | no          |
-| GIP-0010 | Cheap Work Discovery for Header Sync        | drafted      | no          |
+| gip      | title                                                          | status       | implemented |
+| -------- | -------------------------------------------------------------- | ------------ | ----------- |
+| GIP-0001 | Network Identity and Rebranding                                | implemented  | yes         |
+| GIP-0002 | Replay Attack Protection                                       | implemented  | yes         |
+| GIP-0003 | GIP-0003 on the CTAM server 1.0                                | architecture | no          |
+| GIP-0004 | CTAM REST Mining Interface                                     | implemented  | yes         |
+| GIP-0005 | Script Reserved No-Op Opcodes                                  | drafted      | no          |
+| GIP-0006 | Pre-Genesis Checks                                             | drafted      | no          |
+| GIP-0008 | BNG-Owned Public Test Network ("bngsignet")                    | drafted      | no          |
+| GIP-0009 | History MMR Root Commitment                                    | drafted      | no          |
+| GIP-0010 | Cheap Work Discovery for Header Sync                           | drafted      | no          |
+| GIP-0011 | Genesis State from Bitcoin's UTXO Set, and the Foundation Fund | drafted      | no          |
+| GIP-0012 | Post-Quantum Signatures with ML-DSA                            | drafted      | no          |
 <!-- /hql:output -->

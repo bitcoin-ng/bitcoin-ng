@@ -180,10 +180,14 @@ server held another network's chain.
 
 ## mutated-block-marks-index-failed
 
-- **Class** `CONSENSUS`, **cost** medium, **issue** [0003](../../../issues/0003-mutated-block-marks-index-failed.md).
-- **State** open.
+- **Class** `CLIENT`, **cost** cheap,
+  **issue** [0003](../../../issues/archive/0003-mutated-block-marks-index-failed.md).
+- **State** fixed 2026-12-27.
 - `p2p_invalid_block`: after its mutated copies are rejected, the honest
-  block's header arrives and the node never asks for the block.
+  block's header arrives and the node never asks for the block. The index was
+  not marked failed: the `block` message handler (`src/net_processing.cpp`)
+  returned on a mutated block without removing its request, so the block
+  stayed in flight from that peer. It removes the request now, as Core does.
 
 ## low-work-prefilter-off
 
@@ -196,11 +200,14 @@ server held another network's chain.
 ## mainnet-scenario-is-bitcoins
 
 - **Class** `ARCHIVE`, **cost** deep, **issue** [0031](../../../issues/0031-mining-mainnet-bng-scenario.md).
-- **State** open; question 12 of
+- **State** blocked 2026-12-27: the test skips until its chain is mined on the
+  final mainnet genesis, a check of
+  [GIP-0006](../../GIP-0006-pre-genesis-checks/README.md) after GIP-0011 and
+  GIP-0012. Question 12 of
   [issue 0032](../../../issues/0032-test-questions-for-the-user.md) answered
   2026-11-08: energy at 1008, memory +1 at 2016, mined once.
-- `mining_mainnet` replays a Bitcoin-difficulty mainnet chain mined on the old
-  genesis; BNG's mainnet needs its own scenario.
+- `mining_mainnet` is rewritten for BNG's schedule, but its data file still
+  holds a Bitcoin-difficulty mainnet chain mined on the old genesis.
 
 ## conf-rewrite-loses-server
 

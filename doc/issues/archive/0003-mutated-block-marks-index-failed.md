@@ -1,7 +1,7 @@
 # 0003 — A mutated copy of a block may mark the honest block invalid
 
-Status: todo
-GIP: [GIP-0003 on the CTAM server 1.0](../gip/GIP-0003-mem-hard-ctam1/README.md)
+Status: done
+GIP: [GIP-0003 on the CTAM server 1.0](../../gip/GIP-0003-mem-hard-ctam1/README.md)
 Related: `test/functional/p2p_invalid_block.py` (CVE-2012-2459)
 
 ## What was seen
@@ -33,18 +33,19 @@ A peer without `noban` is disconnected for the mutated block, which clears
 its requests; the block is then fetched from another peer. The request stays
 stuck only for a peer the node may not disconnect, as in the test.
 
-Seen in the same log, not yet explained: the node asked the `noban` peer 939
-times in 125 ms for the block with a duplicated input, which fails
-`CheckBlock` each time without its index being marked failed.
+Seen in the same log: the node asked the `noban` peer 939 times in 125 ms
+for the block with a duplicated input. `ProcessNewBlock` runs `CheckBlock`
+before `AcceptBlock` and never marks a block that fails it invalid, as in
+Core, so only disconnecting the peer ends the requests.
 
-## Steps (superseded by the finding above: remove the request for a mutated block)
+## Steps
 
-1. Run `p2p_invalid_block.py` alone with `-debug=validation` and read where
-   the index of the mutated block gets `BLOCK_FAILED_VALID`.
-2. Compare BNG's order of block checks with Core's. BNG runs every cheap
-   check before the CTAM round trip, which may have moved the mutation check.
-3. Fix so a mutated block never marks its header's index failed.
+1. Remove the request for a mutated block, as Core does.
 
 ## Done when
 
 `p2p_invalid_block.py` passes over both transports.
+
+Done 2026-12-27: the `block` message handler removes the request, finding the
+index by the header's bytes. `p2p_invalid_block.py` passes over both
+transports.

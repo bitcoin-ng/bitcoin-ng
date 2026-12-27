@@ -25,6 +25,10 @@ block 1's target at the end.
 ``--generate`` mines the chain instead of replaying it, on ``--miners`` CTAM
 servers of its own that split each block's nonce range, and writes the data
 file.
+
+Without ``--generate`` the test skips: the data file holds no BNG chain until
+one is mined on the final mainnet genesis (GIP-0006, after GIP-0011 and
+GIP-0012).
 """
 
 from concurrent.futures import ThreadPoolExecutor
@@ -40,7 +44,7 @@ from test_framework.blocktools import (
     target_str,
 )
 from test_framework.messages import CBlock
-from test_framework.test_framework import BitcoinTestFramework
+from test_framework.test_framework import BitcoinTestFramework, SkipTest
 from test_framework.util import assert_equal
 
 from ctam_server_bootstrap import (  # noqa: E402 (path set by test_framework)
@@ -189,6 +193,10 @@ class MiningMainnetTest(BitcoinTestFramework):
             default=8,
             help='CTAM servers mining in parallel with --generate (default: %(default)s)',
         )
+
+    def skip_test_if_missing_module(self):
+        if not self.options.generate:
+            raise SkipTest("no BNG mainnet chain is mined yet: GIP-0006, after GIP-0011 and GIP-0012")
 
     def mine(self, height, prev_hash, genesis_time, offset, nonce):
         """Submit block ``height``; solve it first when ``nonce`` is None. Return its id and nonce."""

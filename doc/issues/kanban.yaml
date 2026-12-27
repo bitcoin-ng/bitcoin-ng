@@ -18,7 +18,7 @@ board:
     { name: "blocked", description: "Issues waiting on a decision, on another issue, or on ctam." },
     { name: "done", description: "Issues that are complete; their files move to archive/." }
   ]
-  last_id: 36 # incremented when an issue is added
+  last_id: 37 # incremented when an issue is added
   items:
     backlog:
       - id: "0033"
@@ -60,6 +60,9 @@ board:
       - id: "0014"
         title: A memory dial at its floor stalls difficulty recovery
         file: 0014-memory-dial-floor-stalls-recovery.md
+      - id: "0037"
+        title: Ignore a deep fork from an inbound peer
+        file: 0037-inbound-fork-depth-limit.md
       - id: "0017"
         title: Bound what a peer can make the node do during header presync
         file: 0017-bound-header-presync.md
@@ -85,12 +88,6 @@ board:
       - id: "0005"
         title: "`already-mining` makes the node give up the search"
         file: 0005-already-mining-gives-up.md
-      - id: "0003"
-        title: A mutated copy of a block may mark the honest block invalid
-        file: 0003-mutated-block-marks-index-failed.md
-      - id: "0031"
-        title: "A BNG mainnet scenario for `mining_mainnet.py`"
-        file: 0031-mining-mainnet-bng-scenario.md
     doing: []
     blocked:
       - id: "0032"
@@ -108,4 +105,7 @@ board:
       - id: "0007"
         title: Sort the server's refusal of a seventeenth branch
         file: 0007-seventeenth-branch-refusal.md
+      - id: "0031"
+        title: "A BNG mainnet scenario for `mining_mainnet.py`"
+        file: 0031-mining-mainnet-bng-scenario.md
     done: []

@@ -67,9 +67,13 @@ class DualPowTest(BitcoinTestFramework):
         """Mine one block whose header time is exactly ``timestamp``."""
         node = self.nodes[0]
         node.setmocktime(timestamp)
+        ahead = node.getmininginfo()["next"]
         block_hash = self.generate(node, 1, sync_fun=self.no_op)[0]
         header = node.getblockheader(block_hash)
         assert_equal(header["time"], timestamp)
+        # getmininginfo announced this block's work requirement, boundaries included.
+        for key in ("height", "bits", "target", "difficulty", "major_work_ctx_size"):
+            assert_equal(ahead[key], header[key])
         return header
 
     def mine_to(self, height, first_time):

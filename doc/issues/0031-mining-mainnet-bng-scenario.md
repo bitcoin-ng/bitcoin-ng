@@ -1,6 +1,6 @@
 # 0031 — A BNG mainnet scenario for `mining_mainnet.py`
 
-Status: in progress
+Status: blocked
 GIP: [GIP-0003 on the CTAM server 1.0](../gip/GIP-0003-mem-hard-ctam1/README.md)
 Related: [`../gip/GIP-0003-mem-hard-ctam1/tests/causes.md`](../gip/GIP-0003-mem-hard-ctam1/tests/causes.md) (`mainnet-scenario-is-bitcoins`)
 
@@ -29,6 +29,16 @@ exists to make `next` differ from the tip at a retarget. Decided 2026-11-08:
 next `nBits`, as `major_work_ctx_size`, the name `getblocktemplate` already
 uses. `NextEmptyBlockIndex` (`src/rpc/server_util.cpp:137-149`) fills only
 `nBits` today.
+
+## Blocked
+
+Decided 2026-12-27: the chain is not mined now. [GIP-0011](../gip/GIP-0011-genesis-state-utxo-import/README.md)
+changes mainnet's genesis and puts the import blocks directly above it, and
+[GIP-0012](../gip/GIP-0012-post-quantum-signatures/README.md) changes the
+outputs a block can pay to, so a chain mined before them is discarded.
+`mining_mainnet.py` skips unless run with `--generate`. Enabling it again is
+a check of [GIP-0006](../gip/GIP-0006-pre-genesis-checks/README.md): mine the
+chain on the final genesis, remove the skip, and run the assertions.
 
 ## Steps
 
@@ -67,7 +77,7 @@ Done 2026-12-04:
 Not done:
 
 - The chain is not mined, and `data/mainnet_alt.json` still holds Bitcoin's
-  chain, so `mining_mainnet.py` still fails. One release `ctam` server hashes
+  chain, so `mining_mainnet.py` skips. One release `ctam` server hashes
   about 1450 headers a second (measured 2026-12-04), and a block at
   `0x1f00ffff` takes about 65 000 tries, so the chain costs about
   25 CPU-hours. The user decides when to run it.
