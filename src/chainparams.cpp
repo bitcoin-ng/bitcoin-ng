@@ -48,6 +48,7 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
     if (HasTestOption(args, "bip94")) options.enforce_bip94 = true;
     if (HasTestOption(args, "powretargeting")) options.pow_retargeting = true;
+    if (HasTestOption(args, "nomindifficulty")) options.allow_min_difficulty_blocks = false;
 
     for (const std::string& option : args.GetArgs("-test")) {
         constexpr std::string_view prefix{"epochblocks="};

@@ -610,7 +610,7 @@ public:
         consensus.ctam_resize_seed_blob_sha256 = "b3f09ab7f70f41be49037cb9bf9901ce45066e66b59e2590e5bb06d74edf63e1";
         consensus.ctam_init_b0_with_random_blob_seed = true;
         consensus.ctam_trunk_s0_tag = "BNG/CTAM/TrunkS0/1";
-        consensus.fPowAllowMinDifficultyBlocks = true;
+        consensus.fPowAllowMinDifficultyBlocks = opts.allow_min_difficulty_blocks;
         consensus.enforce_BIP94 = opts.enforce_bip94;
         // Frozen difficulty by default (upstream regtest behaviour); GIP-0003
         // retargeting of both dials only behind the -test=powretargeting opt-in.

@@ -147,6 +147,9 @@ public:
         //! GIP-0003: enable the dual-difficulty retarget (nBits / nMajorWorkCtxSize)
         //! on regtest; default keeps upstream frozen difficulty (fPowNoRetargeting).
         bool pow_retargeting{false};
+        //! Whether regtest allows min-difficulty blocks. -test=nomindifficulty
+        //! clears it, so the low-work header prefilter runs as on mainnet.
+        bool allow_min_difficulty_blocks{true};
         //! GIP-0003: blocks per epoch, the retarget interval. Sets
         //! nPowTargetTimespan and dual_pow_week_seconds to epoch_blocks *
         //! nPowTargetSpacing. Set by -test=epochblocks=<n>.
